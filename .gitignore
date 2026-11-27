@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.worktrees/
+.workbench/projects/*/captures/
+*.log

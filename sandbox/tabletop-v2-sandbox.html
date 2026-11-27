@@ -1,0 +1,1342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DSH Workbench v2 · 开源自包含交互沙盘（角色工坊 + 虚拟光标版）</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --sidebar: #f1f3f6;
+    --surface: #ffffff;
+    --surface-2: #f8f9fb;
+    --border: #e5e8ef;
+    --border-strong: #cfd6e3;
+    --text: #181d27;
+    --text-2: #556075;
+    --text-3: #8c96a9;
+    --accent: #3b66f5;
+    --accent-soft: #eef3ff;
+    --green: #16a34a;
+    --green-soft: #ecfdf3;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --shadow-sm: 0 2px 8px rgba(16, 24, 40, 0.05);
+    --shadow-md: 0 10px 28px rgba(16, 24, 40, 0.11), 0 2px 6px rgba(16, 24, 40, 0.05);
+    --shadow-lg: 0 18px 46px rgba(16, 24, 40, 0.17), 0 4px 12px rgba(16, 24, 40, 0.07);
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; font-family: var(--font);
+    background: var(--bg); color: var(--text);
+    font-size: 13px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ==================== 1. 干净原生 DSH 界面 ==================== */
+  .dsh-shell { display: flex; width: 100%; height: 100%; position: relative; z-index: 1; }
+  .dsh-sidebar {
+    width: 224px; flex-shrink: 0; background: var(--sidebar);
+    border-right: 1px solid var(--border); display: flex; flex-direction: column;
+    padding: 12px 10px; user-select: none;
+  }
+  .dsh-brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px 14px; font-weight: 600; font-size: 14px; }
+  .dsh-brand-dot {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: linear-gradient(135deg, #3b66f5, #6366f1); color: #fff;
+    font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+  .nav-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; border-radius: 8px; color: var(--text-2);
+    cursor: pointer; font-size: 13px; transition: background .12s;
+  }
+  .nav-item:hover { background: rgba(0,0,0,0.04); color: var(--text); }
+  .nav-item.active { background: #fff; color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+  .nav-section { font-size: 11px; color: var(--text-3); padding: 14px 10px 5px; font-weight: 600; }
+  .sidebar-spacer { flex: 1; }
+  .sidebar-footer {
+    border-top: 1px solid var(--border); padding: 10px 8px 2px;
+    font-size: 11.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 4px;
+  }
+  .sidebar-footer-row { display: flex; justify-content: space-between; }
+
+  .dsh-main { flex: 1; display: flex; flex-direction: column; background: var(--surface); position: relative; min-width: 0; }
+  .dsh-topbar {
+    height: 46px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px; flex-shrink: 0; background: #fff;
+  }
+  .dsh-chat-title { font-weight: 600; font-size: 13.5px; }
+  .dsh-native-ctx { font-size: 11.5px; color: var(--text-3); }
+
+  .chat-scroll { flex: 1; overflow-y: auto; padding: 28px 0 20px; }
+  .chat-inner { max-width: 700px; margin: 0 auto; padding: 0 24px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { display: flex; flex-direction: column; gap: 4px; }
+  .msg.user { align-items: flex-end; }
+  .msg.assistant { align-items: flex-start; }
+  .msg.system { align-items: center; }
+  .msg-meta { font-size: 11px; color: var(--text-3); padding: 0 4px; }
+  .msg-bubble { padding: 10px 14px; border-radius: 12px; max-width: 88%; font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; }
+  .msg.user .msg-bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant .msg-bubble { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 4px; }
+  .msg.system .msg-bubble { background: var(--surface-2); border: 1px dashed var(--border-strong); color: var(--text-2); font-size: 11.5px; padding: 6px 12px; border-radius: 999px; }
+  .msg-replies { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .reply-pill {
+    border: 1px solid #c7d8ff; background: #fff; color: var(--accent);
+    border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .reply-pill:hover { background: var(--accent-soft); }
+  .code-snippet { background: #181d27; color: #e2e8f0; border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; margin-top: 6px; overflow-x: auto; line-height: 1.5; }
+
+  .composer-wrap { padding: 10px 24px 20px; flex-shrink: 0; }
+  .composer {
+    max-width: 700px; margin: 0 auto; border: 1px solid var(--border-strong);
+    border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm);
+    padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer textarea { border: none; outline: none; resize: none; width: 100%; font-family: var(--font); font-size: 13.5px; color: var(--text); min-height: 40px; max-height: 110px; background: transparent; }
+  .composer-bar { display: flex; align-items: center; justify-content: space-between; }
+  .composer-native-hint { font-size: 11.5px; color: var(--text-3); }
+  .send-btn { background: var(--text); color: #fff; border: none; border-radius: 8px; padding: 5px 15px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+
+  /* ==================== 2. 透明叠加层 + 语义锚点虚拟光标层 ==================== */
+  .tabletop-overlay { position: fixed; inset: 0; z-index: 100; pointer-events: none; }
+  .cursor-overlay { position: fixed; inset: 0; z-index: 860; pointer-events: none; overflow: hidden; }
+
+  /* Figma 式多代理虚拟光标（纯 SVG + CSS 弹簧曲线，零重型引擎） */
+  .agent-cursor {
+    position: fixed; left: 0; top: 0; pointer-events: none;
+    transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+    display: flex; align-items: flex-start; gap: 3px;
+    will-change: transform;
+  }
+  .agent-cursor svg { width: 18px; height: 18px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.22)); flex-shrink: 0; }
+  .cursor-pill {
+    margin-top: 12px; padding: 2px 8px; border-radius: 999px;
+    color: #fff; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.16);
+    display: flex; align-items: center; gap: 5px;
+  }
+  .cursor-action { font-weight: 400; opacity: 0.92; max-width: 155px; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 活工单实时填写表格 */
+  .live-draft-box {
+    border: 1.5px solid #93c5fd; border-radius: 10px; background: #f8fbff;
+    padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+    box-shadow: 0 4px 16px rgba(59,102,245,0.1);
+  }
+  .draft-grid { display: grid; grid-template-columns: 74px 1fr; gap: 5px 8px; align-items: center; font-size: 11.5px; }
+  .draft-label { color: var(--text-3); font-weight: 600; }
+  .draft-cell {
+    background: #fff; border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px; min-height: 26px; color: var(--text);
+    transition: border-color .2s, background .2s, box-shadow .2s;
+  }
+  .draft-cell.filling {
+    border-color: var(--accent); background: #eef3ff;
+    box-shadow: 0 0 0 2px rgba(59,102,245,0.15);
+  }
+  .draft-cell.filled { border-color: #bbf7d0; background: #f7fef9; }
+
+  .wb-panel {
+    position: absolute; pointer-events: auto;
+    background: rgba(255, 255, 255, 0.97); backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: var(--shadow-md); display: flex; flex-direction: column;
+    overflow: hidden; min-width: 280px; min-height: 200px;
+  }
+  .wb-panel.focused { box-shadow: var(--shadow-lg); border-color: #a6bdfb; }
+  .wb-panel.dragging, .wb-panel.resizing { transition: none; user-select: none; }
+  .wb-panel-header {
+    height: 36px; flex-shrink: 0; padding: 0 8px 0 12px;
+    background: var(--surface-2); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; cursor: grab; user-select: none;
+  }
+  .wb-panel.dragging .wb-panel-header { cursor: grabbing; }
+  .wb-panel-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ext-badge { font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: var(--purple-soft); color: var(--purple); }
+  .icon-btn { width: 24px; height: 24px; border-radius: 6px; border: none; background: transparent; color: var(--text-3); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+  .icon-btn:hover { background: rgba(0,0,0,0.05); color: var(--text); }
+  .wb-panel-body { flex: 1; overflow-y: auto; padding: 12px; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+  .wb-resize-handle { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; }
+  .wb-resize-handle::after { content: ""; width: 7px; height: 7px; border-right: 2px solid #b0b8c9; border-bottom: 2px solid #b0b8c9; border-radius: 1px; }
+
+  .jit-hint { background: var(--accent-soft); border: 1px solid #d5e2ff; color: #1e40af; border-radius: 8px; padding: 7px 10px; font-size: 11.5px; line-height: 1.5; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .jit-close { border: none; background: rgba(59,102,245,0.12); color: var(--accent); border-radius: 5px; padding: 2px 7px; font-size: 11px; cursor: pointer; flex-shrink: 0; font-weight: 500; }
+
+  .empty-guide { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 22px 18px; gap: 10px; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--surface-2); }
+  .empty-icon { font-size: 26px; }
+  .empty-title { font-weight: 600; font-size: 13px; color: var(--text); }
+  .empty-desc { font-size: 12px; color: var(--text-2); max-width: 320px; line-height: 1.65; }
+
+  /* ==================== 3. 右下角单抽屉 & 左下角外测切换 ==================== */
+  .drawer-anchor { position: fixed; right: 18px; bottom: 18px; z-index: 900; pointer-events: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .drawer-trigger { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.9); backdrop-filter: blur(8px); border: 1px solid var(--border); box-shadow: var(--shadow-sm); color: var(--text-2); font-size: 12px; font-weight: 500; cursor: pointer; user-select: none; }
+  .drawer-trigger:hover { background: #fff; border-color: var(--border-strong); color: var(--text); box-shadow: var(--shadow-md); }
+  .drawer-dot { font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 0 6px; border-radius: 999px; }
+  .drawer-popover { width: 300px; background: rgba(255,255,255,0.98); backdrop-filter: blur(14px); border: 1px solid var(--border-strong); border-radius: 13px; box-shadow: var(--shadow-lg); padding: 11px; display: none; flex-direction: column; gap: 9px; }
+  .drawer-popover.open { display: flex; }
+  .drawer-group-title { font-size: 11px; font-weight: 600; color: var(--text-3); display: flex; justify-content: space-between; align-items: center; padding: 0 2px; }
+  .drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .drawer-tile { padding: 8px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 2px; }
+  .drawer-tile:hover { border-color: var(--accent); background: #fff; }
+  .drawer-tile.active { border-color: var(--accent); background: var(--accent-soft); }
+  .drawer-tile-top { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 12px; color: var(--text); }
+  .drawer-tile-sub { font-size: 10.5px; color: var(--text-3); }
+  .drawer-footer { border-top: 1px solid var(--border); padding-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .text-link { border: none; background: transparent; color: var(--text-2); font-size: 11.5px; cursor: pointer; padding: 3px 6px; border-radius: 6px; }
+  .text-link:hover { background: var(--surface-2); color: var(--text); }
+
+  .sim-anchor { position: fixed; left: 238px; bottom: 16px; z-index: 880; pointer-events: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .sim-toggle { font-size: 11px; padding: 4px 9px; border-radius: 999px; background: rgba(254, 252, 232, 0.92); border: 1px dashed #eab308; color: #854d0e; cursor: pointer; user-select: none; }
+  .sim-popover { width: 292px; background: #fffef5; border: 1px solid #fde047; border-radius: 10px; box-shadow: var(--shadow-md); padding: 10px; display: none; flex-direction: column; gap: 6px; font-size: 11.5px; color: #713f12; }
+  .sim-popover.open { display: flex; }
+  .sim-btn { border: 1px solid #e5d27b; background: #fff; color: #713f12; border-radius: 7px; padding: 5px 8px; font-size: 11.5px; cursor: pointer; text-align: left; }
+  .sim-btn:hover { background: #fef9c3; }
+
+  /* ==================== 4. 通用组件与角色工坊 ==================== */
+  .toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--border-strong); background: #fff; color: var(--text); border-radius: 7px; padding: 4px 10px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+  .btn:hover { background: var(--surface-2); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.success { background: var(--green); border-color: var(--green); color: #fff; }
+  .btn.sm { padding: 2px 8px; font-size: 11px; }
+  select.select, input.field { border: 1px solid var(--border-strong); border-radius: 7px; padding: 4px 8px; font-size: 12px; background: #fff; color: var(--text); outline: none; width: 100%; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
+  .badge.blue { background: var(--accent-soft); color: var(--accent); }
+  .badge.green { background: var(--green-soft); color: var(--green); }
+  .badge.amber { background: var(--amber-soft); color: var(--amber); }
+  .badge.red { background: var(--red-soft); color: var(--red); }
+  .badge.gray { background: #eef0f4; color: var(--text-2); }
+  .badge.purple { background: var(--purple-soft); color: var(--purple); }
+
+  .sandbox-stage { flex: 1; min-height: 195px; border: 1px solid var(--border); border-radius: 9px; background: #f8fafc; overflow: hidden; display: flex; flex-direction: column; }
+  .sandbox-iframe-mock { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .mini-app-frame { flex: 1; border: 1px dashed #cbd5e1; border-radius: 8px; background: #fff; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .sandbox-caption { font-size: 11.5px; color: var(--text-2); padding: 8px 10px; background: var(--surface-2); border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+
+  .bp-node { border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .bp-node.child { margin-left: 14px; border-left: 3px solid #cbd5e1; }
+  .bp-node.done { border-left-color: var(--green); }
+  .bp-node.in-progress { border-left-color: var(--accent); }
+  .bp-node-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; }
+  .bp-node-title { font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+  .bp-vision { font-size: 12px; color: var(--text-2); background: var(--surface-2); padding: 7px 9px; border-radius: 7px; line-height: 1.55; }
+
+  .zone-header { font-size: 11px; font-weight: 600; color: var(--text-3); display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 0; }
+  .ticket-card { border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .ticket-card:hover { border-color: var(--border-strong); }
+  .ticket-card.attention { border-color: #fcd34d; background: #fffdf6; }
+  .ticket-row-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+  .ticket-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .ticket-name { font-weight: 600; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ticket-hover-act { opacity: 0; transition: opacity .12s; display: flex; gap: 4px; flex-shrink: 0; }
+  .ticket-card:hover .ticket-hover-act, .ticket-card.expanded .ticket-hover-act { opacity: 1; }
+  .ticket-sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pulse { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .pulse.green { background: var(--green); }
+  .pulse.blue { background: var(--accent); animation: pulseAnim 1.6s infinite; }
+  .pulse.amber { background: var(--amber); animation: pulseAnim 1.2s infinite; }
+  .pulse.gray { background: #cbd5e1; }
+  @keyframes pulseAnim {
+    0% { box-shadow: 0 0 0 0 rgba(59,102,245,.4); }
+    70% { box-shadow: 0 0 0 5px rgba(59,102,245,0); }
+    100% { box-shadow: 0 0 0 0 rgba(59,102,245,0); }
+  }
+  .expand-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; font-size: 11.5px; display: flex; flex-direction: column; gap: 4px; }
+  .step-line { display: flex; align-items: center; gap: 6px; color: var(--text-2); padding: 2px 4px; border-radius: 5px; }
+  .step-line.done { color: var(--green); }
+  .step-line.active { color: var(--accent); font-weight: 600; background: rgba(59,102,245,0.08); }
+  .directive-tag { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 4px 7px; border-radius: 6px; font-size: 11px; font-family: var(--mono); }
+  .prose-verdict { background: #fafafa; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.68; color: var(--text); white-space: pre-wrap; max-height: 210px; overflow-y: auto; }
+
+  .event-item { display: flex; gap: 7px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border); background: #fff; font-size: 11.5px; align-items: flex-start; }
+  .event-item.clickable { cursor: pointer; }
+  .event-item.clickable:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .event-time { font-family: var(--mono); color: var(--text-3); font-size: 10.5px; flex-shrink: 0; margin-top: 2px; }
+  .event-body { flex: 1; min-width: 0; color: var(--text-2); }
+
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 6px; flex-wrap: wrap; }
+  .tab-btn { border: none; background: transparent; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; color: var(--text-2); cursor: pointer; font-weight: 500; }
+  .tab-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .mini-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: #fff; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .mini-card.child-role { margin-left: 16px; border-left: 3px solid #c4b5fd; }
+  .mini-card.graduated { opacity: 0.58; border-style: dashed; }
+  .form-box { border: 1px solid #c7d8ff; background: #f8fbff; border-radius: 9px; padding: 10px; display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+  .check-row { display: flex; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-2); }
+
+  .minichat-modal {
+    position: fixed; width: 390px; max-width: calc(100vw - 32px);
+    background: #fff; border: 1.5px solid var(--accent);
+    border-radius: 13px; box-shadow: var(--shadow-lg);
+    z-index: 950; pointer-events: auto; display: none; flex-direction: column; overflow: hidden;
+  }
+  .minichat-modal.open { display: flex; }
+  .minichat-head { padding: 9px 12px; background: var(--accent-soft); border-bottom: 1px solid #d5e2ff; display: flex; justify-content: space-between; align-items: center; }
+  .minichat-body { padding: 10px 12px; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  .minichat-input { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border); background: var(--surface-2); }
+  .minichat-input input { flex: 1; border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 9px; font-size: 12px; outline: none; }
+
+  .toast { position: fixed; left: 50%; top: 54px; transform: translateX(-50%); background: #181d27; color: #fff; padding: 6px 13px; border-radius: 999px; font-size: 12px; box-shadow: var(--shadow-md); z-index: 1000; opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<!-- ==================== 1. 干净原生 DSH 界面 ==================== -->
+<div class="dsh-shell">
+  <aside class="dsh-sidebar">
+    <div class="dsh-brand">
+      <div class="dsh-brand-dot">DS</div>
+      <span>DeepSeek Harness</span>
+    </div>
+    <div class="nav-item" onclick="resetToNewUser()"><span>＋ 新会话</span></div>
+    <div class="nav-item" onclick="openPanel('wb.settings', null, { pinned: true });settingsTab='roles';renderAllPanels()"><span>🧩 插件与角色工坊</span></div>
+    <div class="nav-item"><span>⏱ 自动化任务</span></div>
+    <div class="nav-item"><span>📊 上下文洞察</span></div>
+
+    <div class="nav-section">工作区 · my-workspace</div>
+    <div class="nav-item active" id="projBtn-main" onclick="switchProject('main')"><span id="sidebarProjName">新会话（首次打开）</span></div>
+    <div class="nav-item" id="projBtn-chem" onclick="switchProject('chem-nmr')"><span>示例：核磁谱图分析</span></div>
+    <div class="nav-item" onclick="dismissUnpinnedPanels();toast('日常小活：不建蓝图、零打扰')"><span>日常：改一份周报格式</span></div>
+
+    <div class="sidebar-spacer"></div>
+    <div class="sidebar-footer">
+      <div class="sidebar-footer-row"><span>今日费用</span><b>¥0.42</b></div>
+      <div class="sidebar-footer-row"><span>账户余额</span><b>¥73.48</b></div>
+    </div>
+  </aside>
+
+  <main class="dsh-main">
+    <header class="dsh-topbar">
+      <div class="dsh-chat-title" id="topProjectTitle">新会话</div>
+      <div class="dsh-native-ctx" id="nativeCtxHint">DSH 原生上下文：12%</div>
+    </header>
+
+    <div class="chat-scroll" id="chatScroll">
+      <div class="chat-inner" id="chatInner"></div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea id="chatInput" placeholder="直接说话即可……（试试：「帮我建一个论文文献速读员角色」「演示主控实时填单和虚拟光标」「这插件怎么用？」）" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendRouterChat();}"></textarea>
+        <div class="composer-bar">
+          <span class="composer-native-hint">无需背快捷键或啃 README，直接问主控即可</span>
+          <button class="send-btn" onclick="sendRouterChat()">发送</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ==================== 2. 透明面板叠加层 & 语义锚点虚拟光标层 ==================== -->
+<div class="tabletop-overlay" id="tabletop"></div>
+<div class="cursor-overlay" id="cursorOverlay"></div>
+
+<!-- ==================== 3. 右下角单抽屉 ==================== -->
+<div class="drawer-anchor">
+  <div class="drawer-popover" id="drawerPopover">
+    <div class="drawer-group-title">
+      <span>核心面板</span>
+      <button class="text-link" onclick="closeAllPanels()">全收起</button>
+    </div>
+    <div class="drawer-grid" id="drawerCoreGrid"></div>
+
+    <div class="drawer-group-title">
+      <span>外部插件面板</span>
+      <span style="font-size:10px;color:var(--purple)">开放接入</span>
+    </div>
+    <div class="drawer-grid" id="drawerExtGrid"></div>
+
+    <div class="drawer-footer">
+      <button class="text-link" onclick="openPanel('wb.settings', null, { pinned: true });settingsTab='roles';renderAllPanels();toggleDrawer()">🎭 角色工坊与设置</button>
+      <div>
+        <button class="text-link" onclick="saveCurrentLayout()">存布局</button>
+        <button class="text-link" onclick="restoreSavedLayout()">还原</button>
+      </div>
+    </div>
+  </div>
+
+  <button class="drawer-trigger" id="drawerTrigger" onclick="toggleDrawer()">
+    <span>抽屉</span>
+    <span class="drawer-dot" id="drawerCount" style="display:none">0</span>
+  </button>
+</div>
+
+<!-- ==================== 4. 左下角折叠外测切换条（非正式插件 UI） ==================== -->
+<div class="sim-anchor">
+  <div class="sim-popover" id="simPopover">
+    <div style="font-weight:700;display:flex;justify-content:space-between">
+      <span>🧪 外测模式切换（非正式 UI）</span>
+      <span style="cursor:pointer" onclick="toggleSim()">×</span>
+    </div>
+    <button class="sim-btn" onclick="resetToNewUser();toggleSim()">🆕 重置为：新用户首次打开（空状态）</button>
+    <button class="sim-btn" onclick="loadSampleProject(true);toggleSim()">🚀 载入：大工程进行中完整示例</button>
+    <button class="sim-btn" onclick="runLiveDraftAnimation();toggleSim()">✨ 演示：主控虚拟光标实时填工单 + 多代理并行</button>
+    <button class="sim-btn" onclick="openPanel('wb.settings', null, { pinned: true });settingsTab='roles';showRoleForm=true;renderAllPanels();toggleSim()">🎭 打开角色工坊（新建特化角色）</button>
+    <button class="sim-btn" onclick="simulateFullCycle();toggleSim()">▶ 模拟后台：交工 → 自动硬检 → QA 体验报告</button>
+    <button class="sim-btn" onclick="simulatePressureRotation();toggleSim()">🔄 模拟后台：DSH 水位达阈值静默转生</button>
+  </div>
+  <button class="sim-toggle" onclick="toggleSim()">🧪 外测状态切换 ▴</button>
+</div>
+
+<!-- ==================== 5. 实时干预弹窗 ==================== -->
+<div class="minichat-modal" id="miniChatModal">
+  <div class="minichat-head">
+    <div>
+      <div style="font-weight:700;font-size:12.5px;color:var(--accent)" id="miniChatTitle">实时干预</div>
+      <div style="font-size:11px;color:var(--text-2)">补充或修改要求（自动写入工单，QA 验收时同步可见）</div>
+    </div>
+    <button class="icon-btn" onclick="closeMiniChat()">×</button>
+  </div>
+  <div class="minichat-body" id="miniChatBody"></div>
+  <div class="minichat-input">
+    <input id="miniChatInput" placeholder="直接对正在干活的代理说..." onkeydown="if(event.key==='Enter')sendMiniChat()" />
+    <button class="btn primary" onclick="sendMiniChat()">发送</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const STORAGE_KEY = "dsh-workbench-v2-roles-layout";
+
+let zCounter = 120;
+let activeMiniTicketId = null;
+let settingsTab = "roles";
+let bpTab = "tree"; // "tree" | "scratchpad"
+let eventFilter = "all";
+let showRoleForm = false;
+let draftTimers = [];
+let draftPaused = false;
+
+// 活跃虚拟光标表：agentId -> { name, color, anchorId, action }
+const activeCursors = new Map();
+
+const state = {
+  hasProject: false,
+  envConfigured: false,
+  projectId: "main",
+  projectName: "新会话",
+  stateRev: 1,
+  dismissedHints: {},
+  liveDraft: null, // { activeField, module, roleName, roleMeta, goal, mounts, paused }
+  sessions: {
+    coordinator: { gen: 1, pressure: 12, threshold: 65 },
+    qa: { gen: 1, pressure: 10, threshold: 75 }
+  },
+  setup: { dshHome: "C:\\Users\\demo\\.dsh", workspace: "C:\\Users\\demo\\workspace" },
+  preview: { currentVersionId: null, approvedVersionId: null, versions: [] },
+  blueprint: [],
+  scratchpad: [], // 讨论草稿本（未定型想法缓冲区，防压缩/转生遗忘，不污染正式蓝图）
+  tickets: [],
+  events: [],
+  // 统一可继承角色树（大类管通用隔离与硬检，子类管专职固定工作流）
+  roles: [
+    {
+      id: "coordinator", category: "coordinator", extends: null, name: "主控代理（规划与派单）", icon: "🧭", color: "#3b66f5",
+      tools: ["wb_surface", "wb_blueprint", "wb_preview", "wb_ticket", "wb_ask_qa"],
+      knowledge: ["本机能力目录（防不查就编）", "当前蓝图", "生效避坑记录"],
+      runtime: { preset: "standard", isolation: "none", preCheck: "无" },
+      workflowSteps: ["对齐需求与原型", "展开蓝图节点", "流式填单并指派角色"],
+      qaHint: "—（只规划与派单，不直接改业务代码）"
+    },
+    {
+      id: "qa", category: "qa", extends: null, name: "QA 验收代理（常驻黑盒）", icon: "🔍", color: "#d97706",
+      tools: ["浏览器/界面实操", "影子环境黑盒调用", "wb_review", "wb_retrospective"],
+      knowledge: ["当前蓝图", "已定稿原型", "用户追加变更记录", "避坑记录"],
+      runtime: { preset: "standard（物理禁读源码）", isolation: "shadow-dir", preCheck: "无" },
+      workflowSteps: ["按使用说明真机实测", "对照蓝图与原型判降级", "输出体验长文 + 空闲复盘"],
+      qaHint: "核心路径未实测一律标 blocked，禁止放行 pass。"
+    },
+    {
+      id: "worker.dev", category: "worker", extends: null, name: "代码开发（大类角色）", icon: "💻", color: "#7c3aed",
+      tools: ["读写隔离工作区", "终端测试", "wb_submit"],
+      knowledge: ["对应蓝图节点", "本机能力目录"],
+      runtime: { preset: "cordis", isolation: "git-worktree", preCheck: "npm run typecheck && npm test" },
+      workflowSteps: [], // 大类角色不绑死步骤，自由发挥
+      qaHint: "在隔离环境打开应用实测交互，不读源码。"
+    },
+    {
+      id: "worker.dev.plugin", category: "worker", extends: "worker.dev", name: "DSH 插件构建员（专职子角色）", icon: "🧩", color: "#6d28d9",
+      tools: ["继承代码开发", "esbuild 构建", "dsh-hot-reloader 检查"],
+      knowledge: ["DSH 客户端接口规范", "本机插件能力目录"],
+      runtime: { preset: "cordis", isolation: "git-worktree", preCheck: "npm run build && npm test" },
+      workflowSteps: ["核对宿主槽位与契约", "编写模块化 TS 代码", "esbuild 编译并跑单测", "提交黑盒使用说明"],
+      qaHint: "刷新真实 DSH 客户端测拖拽/缩放与零侵入表现。"
+    },
+    {
+      id: "worker.chem", category: "worker", extends: null, name: "科研与化学（大类角色）", icon: "⚗️", color: "#059669",
+      tools: ["化学引擎 MCP", "化合物结构库", "wb_submit"],
+      knowledge: ["化合物库索引", "化学绘图避坑"],
+      runtime: { preset: "standard", isolation: "none", preCheck: "无" },
+      workflowSteps: [],
+      qaHint: "以专业软件实开截图对照为准。"
+    },
+    {
+      id: "worker.chem.nmr", category: "worker", extends: "worker.chem", name: "核磁谱图核对员（高重复专职）", icon: "📈", color: "#0d9488",
+      tools: ["核磁解析工具", "Mnova 导出读取", "化合物结构库"],
+      knowledge: ["历史峰位归属标准"],
+      runtime: { preset: "standard", isolation: "none", preCheck: "核对峰位/峰宽/基线三项齐全" },
+      workflowSteps: ["读取原始谱图与分子式", "匹配特征峰与耦合常数", "生成标准化归属表", "导出截图交 QA 对照"],
+      qaHint: "必须打开 Mnova 原图逐峰复核，不认纯数值自算。"
+    }
+  ],
+  capabilities: [
+    { name: "dsh-peak-queue", autoPath: "plugins/dsh-peak-queue", hashStatus: "自动发现", note: "谷价定时发送队列面板，已自动接入抽屉。" },
+    { name: "dsh-chem-ui", autoPath: "plugins/dsh-chem-ui", hashStatus: "自动发现", note: "化学分子结构预览面板，做科研项目时按需呼出。" },
+    { name: "dsh-computer-use", autoPath: "plugins/dsh-computer-use", hashStatus: "自动发现", note: "供 QA 验收代理进行真实界面点击与截图验证。" },
+    { name: "literature-search", autoPath: "mcp/literature-search", hashStatus: "自动发现", note: "本地文献与 PDF 全文检索工具，适合挂给文献速读角色。" }
+  ],
+  lessons: [
+    { id: "ls-01", scope: "global", when: "给执行代理派单时", pitfall: "只写抽象目标、漏附定稿原型链接", doInstead: "建单时直接附原型链接与关键前提，具体做法交由执行代理。", status: "active" }
+  ],
+  messages: [],
+  peakQueueItems: [{ title: "夜间批量整理 12 篇文献摘要", eta: "00:30 谷价自动发" }],
+  chemFormula: "α-D-Glucopyranose (C6H12O6)"
+};
+
+// ==================== PanelProvider 注册表 ====================
+const PANEL_REGISTRY = new Map();
+const openPanels = new Map();
+function registerPanel(spec) { PANEL_REGISTRY.set(spec.id, spec); }
+
+registerPanel({ id: "wb.preview", title: "原型沙盘", shortTitle: "原型沙盘", desc: "先看效果 · 再定稿", whenToShow: "查看产物草稿、可交互原型或对比定稿版本", icon: "🏔", group: "core", defaultRect: { x: 244, y: 60, w: 455, h: 405 }, render: renderPreviewPanel });
+registerPanel({ id: "wb.blueprint", title: "蓝图与草稿本", shortTitle: "蓝图", desc: "正式设计 · 讨论草稿", whenToShow: "查看大工程模块拆解、正式蓝图，或查看/记录讨论中未定型的临时草稿想法", icon: "📐", group: "core", defaultRect: { x: 716, y: 60, w: 430, h: 435 }, render: renderBlueprintPanel });
+registerPanel({ id: "wb.tasks", title: "任务看板", shortTitle: "任务看板", desc: "实时填单 · 虚拟光标", whenToShow: "查看任务进度、主控实时填单过程、或中途插话改要求", icon: "📋", group: "core", defaultRect: { x: 244, y: 58, w: 475, h: 500 }, render: renderTasksPanel });
+registerPanel({ id: "wb.events", title: "事件流", shortTitle: "事件流", desc: "后台实时动作", whenToShow: "查看代理正在调什么工具、QA 是否在验收", icon: "⚡", group: "core", defaultRect: { x: 736, y: 60, w: 405, h: 410 }, render: renderEventsPanel });
+registerPanel({ id: "wb.settings", title: "角色工坊与设置", shortTitle: "角色与设置", desc: "角色树/环境/能力/避坑", whenToShow: "新建或编辑特化角色、配置环境变量、查看已发现插件能力或避坑记录", icon: "🎭", group: "hidden", defaultRect: { x: 380, y: 78, w: 505, h: 475 }, render: renderSettingsPanel });
+
+registerPanel({ id: "ext.peak-queue", title: "谷价队列", shortTitle: "谷价队列", desc: "外部插件面板", whenToShow: "查看谷价发送排队任务", icon: "⏰", group: "plugin", defaultRect: { x: 790, y: 140, w: 330, h: 245 }, render: renderPeakQueuePanel });
+registerPanel({ id: "ext.chem-ui", title: "化学画板", shortTitle: "化学画板", desc: "外部插件面板", whenToShow: "查看分子结构或化学画板", icon: "⚗️", group: "plugin", defaultRect: { x: 310, y: 150, w: 350, h: 270 }, render: renderChemPanel });
+
+// ==================== 语义锚点虚拟光标引擎（纯 DOM + SVG + 弹簧过渡） ====================
+function setAgentCursor(agentId, info) {
+  if (!info) activeCursors.delete(agentId);
+  else activeCursors.set(agentId, info);
+  syncCursorsDOM();
+}
+function clearAllCursors() {
+  activeCursors.clear();
+  syncCursorsDOM();
+}
+function syncCursorsDOM() {
+  const layer = document.getElementById("cursorOverlay");
+  for (const el of Array.from(layer.children)) {
+    if (!activeCursors.has(el.dataset.agentId)) el.remove();
+  }
+  activeCursors.forEach((info, agentId) => {
+    const anchor = document.querySelector(`[data-cursor-anchor="${info.anchorId}"]`);
+    let el = layer.querySelector(`[data-agent-id="${agentId}"]`);
+    if (!anchor) {
+      if (el) el.style.opacity = "0";
+      return;
+    }
+    const r = anchor.getBoundingClientRect();
+    // 落在目标格子右侧微偏上，不遮挡文字本身
+    const x = Math.min(window.innerWidth - 150, Math.max(12, r.right - 22));
+    const y = Math.min(window.innerHeight - 40, Math.max(12, r.top + Math.min(12, r.height / 2)));
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "agent-cursor";
+      el.dataset.agentId = agentId;
+      el.innerHTML = `
+        <svg viewBox="0 0 24 24" fill="${info.color}">
+          <path d="M4 2l16 9.5-7 1.8-3.8 6.7L4 2z" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
+        <div class="cursor-pill" style="background:${info.color}">
+          <span class="c-name"></span>
+          <span class="cursor-action c-act"></span>
+        </div>`;
+      layer.appendChild(el);
+    }
+    el.querySelector(".c-name").textContent = info.name;
+    el.querySelector(".c-act").textContent = info.action || "";
+    el.style.opacity = "1";
+    el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  });
+}
+
+// ==================== 演示：主控虚拟光标实时填单 + 多代理并行工作流 ====================
+function clearDraftTimers() { draftTimers.forEach(clearTimeout); draftTimers = []; }
+
+function runLiveDraftAnimation() {
+  clearDraftTimers();
+  draftPaused = false;
+  if (!state.hasProject) loadSampleProject(false);
+  presentSurface([{ id: "wb.tasks" }, { id: "wb.events" }]);
+
+  // 先让正在跑的检索执行代理也亮起一枚并行光标，展现「多光标同屏」
+  const searchTk = state.tickets.find(t => t.id === "t-search");
+  if (searchTk) {
+    searchTk.location = "in-progress";
+    searchTk.expandedLevel = 1;
+    setAgentCursor("worker-search", { name: "代码开发 · 检索员", color: "#7c3aed", anchorId: "step-t-search-1", action: "编写中文分词索引" });
+  }
+
+  state.liveDraft = {
+    activeField: "module",
+    module: "",
+    roleName: "",
+    roleMeta: "",
+    goal: "",
+    mounts: "",
+    paused: false
+  };
+  renderAllPanels();
+
+  const timeline = [
+    { ms: 200, fn: () => {
+      state.liveDraft.activeField = "module";
+      state.liveDraft.module = "一键静态打包与自动部署";
+      setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-module", action: "选择蓝图节点" });
+      pushEvent("coordinator", "开始拟定工单：锁定蓝图模块「一键静态打包与自动部署」");
+      renderAllPanels();
+    }},
+    { ms: 1050, fn: () => {
+      state.liveDraft.activeField = "role";
+      state.liveDraft.roleName = "🧩 DSH 插件构建员（继承：代码开发）";
+      state.liveDraft.roleMeta = "自动带出：cordis · git-worktree · 固定 4 步构建流";
+      setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-role", action: "指派专职角色" });
+      pushEvent("coordinator", "指派角色「DSH 插件构建员」→ 自动装配工具面与隔离驱动");
+      renderAllPanels();
+    }},
+    { ms: 2000, fn: () => {
+      state.liveDraft.activeField = "goal";
+      state.liveDraft.goal = "提供单条打包命令输出离线静态站点，并自动扫描死链与缺失图片。";
+      setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-goal", action: "填写目标说明..." });
+      // 同时移动另一个并行光标到下一步，演示多光标协作感！
+      setAgentCursor("worker-search", { name: "代码开发 · 检索员", color: "#7c3aed", anchorId: "step-t-search-2", action: "运行 vitest 检索测试" });
+      renderAllPanels();
+    }},
+    { ms: 3150, fn: () => {
+      state.liveDraft.activeField = "mounts";
+      state.liveDraft.mounts = "定稿原型 v2 (sha:e94c82fa) · 能力目录 · 生效避坑 1 条";
+      setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-mounts", action: "机械挂载真值指针" });
+      renderAllPanels();
+    }},
+    { ms: 4200, fn: () => {
+      // 拟单完成 → 滑入施工中，释放主控光标，启动新执行代理光标！
+      state.liveDraft = null;
+      setAgentCursor("coordinator", null);
+      const pub = state.tickets.find(t => t.id === "t-publish");
+      if (pub) {
+        pub.location = "in-progress";
+        pub.roleId = "worker.dev.plugin";
+        pub.expandedLevel = 1;
+        pub.lastAction = "DSH 插件构建员已接单，按固定 4 步工作流施工中";
+        pub.steps = [
+          { text: "核对宿主槽位与打包契约", status: "done" },
+          { text: "编写静态打包与死链检测模块", status: "active" },
+          { text: "esbuild 编译并跑前置单测", status: "pending" },
+          { text: "提交黑盒使用说明交 QA", status: "pending" }
+        ];
+        pub.recentEvents = [`${nowTime(true)} [Role:DSH插件构建员] 已自动创建独立 git worktree`];
+      }
+      pushEvent("engine", "活工单填写完毕 → 自动移入施工中，派发「DSH 插件构建员」并行施工", "t-publish");
+      renderAllPanels();
+      setAgentCursor("worker-publish", { name: "DSH 插件构建员", color: "#6d28d9", anchorId: "step-t-publish-1", action: "按固定流程步骤 2/4 施工" });
+      setAgentCursor("qa-live", { name: "QA 验收代理", color: "#d97706", anchorId: "ticket-t-ui", action: "黑盒体验已达标 ✓" });
+      toast("填单完成！现在有多个虚拟光标实时停在各自步骤上（试着拖动面板看光标自动跟随）");
+    }},
+    { ms: 8500, fn: () => {
+      // 自动淡出演示光标，保持长期静谧
+      setAgentCursor("qa-live", null);
+    }}
+  ];
+
+  timeline.forEach(item => {
+    draftTimers.push(setTimeout(() => { if (!draftPaused) item.fn(); }, item.ms));
+  });
+}
+
+function togglePauseDraft() {
+  if (!state.liveDraft) return;
+  draftPaused = !draftPaused;
+  state.liveDraft.paused = draftPaused;
+  if (draftPaused) {
+    clearDraftTimers();
+    setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-" + state.liveDraft.activeField, action: "已暂停 · 等你修改" });
+    toast("已暂停派单，你可以当场修改工单目标再放行");
+  } else {
+    state.liveDraft = null;
+    setAgentCursor("coordinator", null);
+    toast("已取消本次草稿");
+  }
+  renderAllPanels();
+}
+
+// ==================== 首启态 & 示例工程 ====================
+function resetToNewUser() {
+  clearDraftTimers(); clearAllCursors(); openPanels.clear();
+  state.hasProject = false; state.envConfigured = false; state.liveDraft = null;
+  state.projectId = "main"; state.projectName = "新会话";
+  state.sessions.coordinator = { gen: 1, pressure: 12, threshold: 65 };
+  state.sessions.qa = { gen: 1, pressure: 10, threshold: 75 };
+  state.dismissedHints = {};
+  state.preview = { currentVersionId: null, approvedVersionId: null, versions: [] };
+  state.blueprint = []; state.scratchpad = []; state.tickets = []; state.events = [];
+  bpTab = "tree";
+  state.messages = [{
+    role: "assistant", time: nowTime(false),
+    text: "你好！工作台插件已就绪——平时聊小事零打扰，桌面保持和原生 DSH 一样干净。\n\n遇到复杂工程时，我会按需把「原型沙盘 / 蓝图 / 任务看板」等面板递到你眼前；派单与并行施工时，你可以直观看到活工单被一栏栏填满，以及各个特化角色在步骤上的实时虚拟光标。\n\n检测到你是首次使用，想先从哪一步体验？",
+    replies: [
+      { label: "✨ 直接看「虚拟光标实时填单」演示", action: "liveDraft" },
+      { label: "🎭 试试一句话自创一个特化角色", action: "createRole" },
+      { label: "好，帮我 10 秒自动配好环境", action: "setup" },
+      { label: "这插件怎么用？3 句话讲清楚", action: "help" }
+    ]
+  }];
+  document.getElementById("sidebarProjName").textContent = "新会话（首次打开）";
+  updateNativeHint(); renderChat(); renderAllPanels();
+}
+
+function loadSampleProject(openPanelsNow = false) {
+  state.hasProject = true; state.projectId = "main"; state.projectName = "示例：个人知识库网站改版";
+  state.sessions.coordinator.pressure = 56;
+  state.preview = {
+    currentVersionId: "pv-v2", approvedVersionId: "pv-v2",
+    versions: [
+      { id: "pv-v1", label: "v1 初稿 · 传统三栏固定页面", sha: "a19f02c8", nodeId: "node-ui", desc: "早期方案：所有导航和工具栏常驻占满屏幕，阅读拥挤。" },
+      { id: "pv-v2", label: "v2 定稿 · 极简阅读主页 + 按需侧浮窗", sha: "e94c82fa", nodeId: "node-ui", desc: "默认居中纯净阅读，需要目录/检索时按需唤起浮窗，用完即收。" },
+      { id: "pv-chem", label: "跨领域示例 · ¹H NMR 谱图校对", sha: "c02a8811", nodeId: "node-search", desc: "任意专业领域都可挂接可交互原件。" }
+    ]
+  };
+  state.blueprint = [
+    { id: "node-root", parentId: null, title: "个人知识库网站改版", vision: "把静态笔记站点升级成支持全文检索、浮窗对照阅读和一键发布的轻量化知识库。", dependsOn: [], expanded: false },
+    { id: "node-ui", parentId: "node-root", title: "极简阅读主页与按需浮窗", vision: "默认居中单栏阅读，零多余按钮；点目录或检索时呼出可拖拽浮窗。", previewRef: "pv-v2", dependsOn: [], expanded: true },
+    { id: "node-search", parentId: "node-root", title: "毫秒级本地全文检索", vision: "输入关键词实时高亮正文与段落上下文，支持中英文模糊匹配。", dependsOn: ["node-ui"], expanded: false },
+    { id: "node-publish", parentId: "node-root", title: "一键静态打包与自动部署", vision: "单命令生成离线静态站点并自动校验死链与图片完整性。", dependsOn: ["node-search"], expanded: false }
+  ];
+  state.scratchpad = [
+    { id: "sp-1", at: "20:10", text: "后期也许需要加一个「离线导出 PDF 电子书」功能，但目前还没定要不要做进第一版。", status: "draft" },
+    { id: "sp-2", at: "20:14", text: "暗色主题的配色标准待定——等主页排版定型后再单独讨论。", status: "draft" }
+  ];
+  state.tickets = [
+    {
+      id: "t-ui", title: "极简阅读主页与浮窗目录", nodeId: "node-ui", roleId: "worker.dev", location: "done",
+      lastAction: "QA 黑盒体验通过，已自动合并代码", updatedAt: "10 分钟前", attention: false, expandedLevel: 0,
+      steps: [{ text: "居中单栏排版", status: "done" }, { text: "按需浮窗目录", status: "done" }],
+      recentEvents: ["[QA] 真机交互实测 pass → 自动合并"], amendments: [],
+      review: {
+        verdict: "pass", missing_blocks: [],
+        prose: "【真实用户视角体验报告】\n我作为不看代码的普通用户打开了新主页：文章居中排布非常清爽，没有任何多余按钮干扰阅读。点右下角目录开关呼出浮窗，拖动和缩放都很跟手，点关闭就立刻恢复安静阅读。\n\n【对照蓝图与定稿原型】\n和已定稿的原型 v2 完全一致。\n\n【还缺哪一块】\n无（当前模块已完整达标）。"
+      }
+    },
+    {
+      id: "t-search", title: "毫秒级本地全文检索与高亮", nodeId: "node-search", roleId: "worker.dev", location: "in-progress",
+      lastAction: "代码开发角色正在编写中文分词索引", updatedAt: "刚刚", attention: true, expandedLevel: 1,
+      steps: [
+        { text: "扫描 Markdown 目录生成倒排索引", status: "done" },
+        { text: "实现中文分词与模糊匹配", status: "active" },
+        { text: "运行单测并提交 QA 体验", status: "pending" }
+      ],
+      recentEvents: ["[执行代理] 编辑 src/search/indexer.ts", "[执行代理] vitest 检索测试 4/5 通过"],
+      amendments: [], review: null
+    },
+    {
+      id: "t-publish", title: "一键打包与死链自动检测", nodeId: "node-publish", roleId: "worker.dev.plugin", location: "backlog",
+      lastAction: "待派 · 指派角色：DSH 插件构建员", updatedAt: "刚刚", attention: false, expandedLevel: 0,
+      steps: [], recentEvents: [], amendments: [], review: null
+    }
+  ];
+  state.events = [
+    { id: 1, time: nowTime(true), role: "qa", ticketId: "t-ui", text: "完成「极简阅读主页」黑盒体验（pass），已自动合并" },
+    { id: 2, time: nowTime(true), role: "engine", ticketId: "t-search", text: "按角色「代码开发」自动创建 git worktree 并派发执行代理" },
+    { id: 3, time: nowTime(true), role: "worker", ticketId: "t-search", text: "正在编写中文分词与高亮逻辑（步骤 2/3）" }
+  ];
+  document.getElementById("sidebarProjName").textContent = "示例：个人知识库改版";
+  updateNativeHint();
+  if (openPanelsNow) {
+    presentSurface([{ id: "wb.preview" }, { id: "wb.tasks" }]);
+    setAgentCursor("worker-search", { name: "代码开发 · 检索员", color: "#7c3aed", anchorId: "step-t-search-1", action: "编写中文分词" });
+  } else {
+    renderAllPanels();
+  }
+}
+
+function dismissHint(key) { state.dismissedHints[key] = true; renderAllPanels(); }
+function roleOf(id) { return state.roles.find(r => r.id === id); }
+
+function deriveNodeStatus(nodeId) {
+  const related = state.tickets.filter(t => t.nodeId === nodeId);
+  if (!related.length) {
+    const ch = state.blueprint.filter(n => n.parentId === nodeId);
+    if (ch.length) {
+      const d = ch.filter(c => deriveNodeStatus(c.id).code === "done").length;
+      return { code: d === ch.length ? "done" : "in-progress", label: `${d}/${ch.length}`, cls: d === ch.length ? "green" : "blue" };
+    }
+    return { code: "backlog", label: "未拆单", cls: "gray" };
+  }
+  if (related.some(t => t.location === "in-review")) return { code: "in-review", label: "QA 验收中", cls: "amber" };
+  if (related.some(t => t.location === "in-progress")) return { code: "in-progress", label: "施工中", cls: "blue" };
+  if (related.every(t => t.location === "done")) return { code: "done", label: "验收达标", cls: "green" };
+  return { code: "backlog", label: "待派", cls: "gray" };
+}
+
+function nowTime(withSec) { const d = new Date(); const p = n => String(n).padStart(2, "0"); return withSec ? `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` : `${p(d.getHours())}:${p(d.getMinutes())}`; }
+function pushEvent(role, text, ticketId = null) { state.stateRev += 1; state.events.unshift({ id: Date.now() + Math.random(), time: nowTime(true), role, ticketId, text }); if (state.events.length > 40) state.events.pop(); }
+
+// ==================== 面板渲染 ====================
+function renderPreviewPanel() {
+  if (!state.preview.versions.length) {
+    return `<div class="empty-guide"><div class="empty-icon">🏔</div><div class="empty-title">大工程开工前的「效果草稿纸」</div><div class="empty-desc">复杂项目先在这里放能点能看的交互草稿，你满意点「确认定稿」后再拆工单。<br/><span style="color:var(--text-3)">（日常小活不用开这里）</span></div><button class="btn primary sm" onclick="loadSampleProject(false);openPanel('wb.preview')">▶ 加载 30 秒示例</button></div>`;
+  }
+  const pv = state.preview, cur = pv.versions.find(v => v.id === pv.currentVersionId) || pv.versions[0], ok = pv.approvedVersionId === cur.id;
+  const hint = !state.dismissedHints.preview ? `<div class="jit-hint"><span>💡 切换版本对比效果，满意后点右上角「确认定稿」锁定到蓝图。</span><button class="jit-close" onclick="dismissHint('preview')">知道了</button></div>` : "";
+  const visual = cur.id === "pv-v1"
+    ? `<div class="mini-app-frame" style="background:#fef2f2;border-color:#fca5a5"><div style="font-size:11.5px;font-weight:600;color:#b91c1c">v1 初稿：传统三栏塞满屏幕</div><div style="font-size:11px;color:#991b1b">满屏导航和挂件干扰阅读。</div></div>`
+    : cur.id === "pv-chem"
+    ? `<div class="mini-app-frame" style="background:#f0fdf4;border-color:#86efac"><div style="font-size:11.5px;font-weight:600;color:#15803d">跨领域原件：¹H NMR 峰位校对</div><svg viewBox="0 0 360 80" style="width:100%;height:80px;background:#fff;border:1px solid #dcfce7;border-radius:6px"><polyline fill="none" stroke="#16a34a" stroke-width="1.6" points="10,68 65,68 72,16 79,68 130,68 138,32 146,68 230,68 236,12 242,68 350,68"/><circle cx="72" cy="16" r="4" fill="#dc2626" style="cursor:pointer" onclick="toast('用户指认：δ 5.18 ppm 异头氢')"/></svg></div>`
+    : `<div class="mini-app-frame" style="background:#eff6ff;border-color:#93c5fd"><div style="font-size:11.5px;font-weight:600;color:#1d4ed8">v2 定稿：极简居中阅读 + 按需侧浮窗</div><div style="flex:1;background:#fff;border:1px solid #bfdbfe;border-radius:7px;position:relative;min-height:92px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:11.5px">默认纯净阅读 · 按需唤起浮窗</div></div>`;
+  return `${hint}<div class="toolbar-row"><select class="select" style="flex:1" onchange="switchPreviewVersion(this.value)">${pv.versions.map(v => `<option value="${v.id}" ${v.id === cur.id ? "selected" : ""}>${v.label}</option>`).join("")}</select>${ok ? `<span class="badge green">✓ 已定稿</span>` : `<button class="btn sm success" onclick="approvePreviewVersion('${cur.id}')">确认定稿</button>`}</div><div class="sandbox-stage"><div class="sandbox-iframe-mock">${visual}</div><div class="sandbox-caption"><span>${cur.desc}</span><span style="font-family:var(--mono);color:var(--text-3)">${cur.sha}</span></div></div>`;
+}
+
+function renderBlueprintPanel() {
+  const activeDrafts = state.scratchpad.filter(s => s.status === "draft");
+  const tabsHtml = `
+    <div class="tabs">
+      <button class="tab-btn ${bpTab === "tree" ? "active" : ""}" onclick="bpTab='tree';renderAllPanels()">📐 正式蓝图（已定稿）</button>
+      <button class="tab-btn ${bpTab === "scratchpad" ? "active" : ""}" onclick="bpTab='scratchpad';renderAllPanels()">📝 草稿本（未定型${activeDrafts.length ? " · " + activeDrafts.length : ""}）</button>
+    </div>`;
+
+  if (bpTab === "scratchpad") {
+    if (!activeDrafts.length) {
+      return `${tabsHtml}<div class="empty-guide"><div class="empty-icon">📝</div><div class="empty-title">讨论中的「防遗忘草稿本」</div><div class="empty-desc">还没定下来的想法、灵感、待决问题，主控会先随手记在这里，绝不往正式蓝图里乱塞半成品；上下文压缩或自动转生时也会原样带走。<br/>试试在对话框说：「先记一下，后面可能要加导出 PDF」</div><button class="btn sm" onclick="addScratchNote('后期可能支持一键导出 PDF 报告（待定）')">＋ 体验记一条草稿</button></div>`;
+    }
+    return `
+      ${tabsHtml}
+      <div style="font-size:11px;color:var(--text-3)">未定型讨论先暂存此处（随转生自动携带）；你确认定稿后再点「迁入正式蓝图」，绝不污染蓝图。</div>
+      ${activeDrafts.map(d => `
+        <div class="mini-card" data-cursor-anchor="draft-note-${d.id}">
+          <div class="toolbar-row">
+            <span class="badge amber">未定型草稿</span>
+            <span style="font-family:var(--mono);font-size:10.5px;color:var(--text-3)">${d.at}</span>
+          </div>
+          <div style="color:var(--text);font-size:12px;line-height:1.55">${d.text}</div>
+          <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:2px">
+            <button class="text-link" onclick="discardScratchNote('${d.id}')">丢弃</button>
+            <button class="btn sm success" onclick="promoteScratchToBlueprint('${d.id}')">→ 确认迁入蓝图</button>
+          </div>
+        </div>`).join("")}
+      <div style="display:flex;gap:6px;margin-top:2px">
+        <input class="field" id="quickScratchInput" placeholder="随手补一条未定型想法..." onkeydown="if(event.key==='Enter')submitQuickScratch()" />
+        <button class="btn sm" onclick="submitQuickScratch()">记下</button>
+      </div>`;
+  }
+
+  if (!state.blueprint.length) {
+    return `${tabsHtml}<div class="empty-guide"><div class="empty-icon">📐</div><div class="empty-title">大工程的「正式结构拆解图」</div><div class="empty-desc">只收录你明确确认定稿的模块设计；还没想清楚的临时想法会先放进旁边的「草稿本」，避免蓝图被半成品塞乱。</div><button class="btn sm" onclick="loadSampleProject(false);openPanel('wb.blueprint')">▶ 查看示例蓝图</button></div>`;
+  }
+  return tabsHtml + state.blueprint.map(n => {
+    const st = deriveNodeStatus(n.id), isChild = n.parentId !== null;
+    return `<div class="bp-node ${isChild ? "child" : ""} ${st.code}"><div class="bp-node-head" onclick="toggleBpNode('${n.id}')"><div class="bp-node-title"><span>${n.expanded ? "▾" : "▸"}</span><span>${n.title}</span></div><span class="badge ${st.cls}">${st.label}</span></div>${n.expanded ? `<div class="bp-vision">${n.vision}</div>${isChild ? `<div style="display:flex;justify-content:flex-end;gap:6px">${n.previewRef ? `<button class="btn sm" onclick="inspectPreview('${n.previewRef}')">看原件</button>` : ""}<button class="btn sm" onclick="createTicketFromNode('${n.id}')">＋ 拆任务</button></div>` : ""}` : ""}</div>`;
+  }).join("");
+}
+
+function addScratchNote(text) {
+  const id = "sp-" + Date.now().toString(36).slice(-4);
+  state.scratchpad.unshift({ id, at: nowTime(false), text, status: "draft" });
+  bpTab = "scratchpad";
+  presentSurface([{ id: "wb.blueprint", focus: { tab: "scratchpad" } }]);
+  pushEvent("coordinator", `随手记入草稿本（未污染正式蓝图）：${text}`);
+  setAgentCursor("coordinator", { name: "主控代理", color: "#3b66f5", anchorId: "draft-note-" + id, action: "暂存至草稿本" });
+  setTimeout(() => setAgentCursor("coordinator", null), 2200);
+  renderAllPanels();
+}
+function submitQuickScratch() {
+  const inp = document.getElementById("quickScratchInput");
+  if (!inp || !inp.value.trim()) return;
+  addScratchNote(inp.value.trim());
+}
+function discardScratchNote(id) {
+  const d = state.scratchpad.find(x => x.id === id);
+  if (d) d.status = "discarded";
+  renderAllPanels(); toast("已清理该条草稿");
+}
+function promoteScratchToBlueprint(id) {
+  const d = state.scratchpad.find(x => x.id === id);
+  if (!d) return;
+  if (!state.blueprint.length) {
+    state.blueprint.push({ id: "node-root", parentId: null, title: state.projectName === "新会话" ? "当前大工程" : state.projectName, vision: "经确认定稿的正式蓝图根节点。", dependsOn: [], expanded: false });
+  }
+  d.status = "promoted";
+  const title = d.text.slice(0, 14) + (d.text.length > 14 ? "…" : "");
+  state.blueprint.push({
+    id: "node-" + Date.now().toString(36).slice(-4),
+    parentId: "node-root",
+    title,
+    vision: `【经确认从草稿本迁入 · 原话依据】${d.text}`,
+    dependsOn: [],
+    expanded: true
+  });
+  bpTab = "tree";
+  pushEvent("coordinator", `经确认将草稿带依据迁入正式蓝图：「${title}」`);
+  renderAllPanels();
+  toast("已带讨论依据正式迁入蓝图，草稿本已自动清理！");
+}
+
+function renderTasksPanel() {
+  if (!state.tickets.length && !state.liveDraft) {
+    return `<div class="empty-guide"><div class="empty-icon">📋</div><div class="empty-title">实时填单与多代理进度台</div><div class="empty-desc">主控派单时，你会在这里看到一张活工单被实时填满，随后各个专职角色带着虚拟光标在各自步骤上并行推进。</div><button class="btn primary sm" onclick="runLiveDraftAnimation()">✨ 观看 5 秒实时填单与虚拟光标</button></div>`;
+  }
+  const active = state.tickets.filter(t => t.location === "in-progress" || t.location === "in-review").sort((a, b) => (b.attention ? 1 : 0) - (a.attention ? 1 : 0));
+  const backlog = state.tickets.filter(t => t.location === "backlog");
+  const done = state.tickets.filter(t => t.location === "done");
+
+  const draftHtml = state.liveDraft ? `
+    <div class="live-draft-box">
+      <div class="toolbar-row">
+        <span style="font-weight:700;font-size:12px;color:var(--accent)">✍️ 主控代理正在拟定工单（可视化工作流）</span>
+        <button class="btn sm" onclick="togglePauseDraft()">${state.liveDraft.paused ? "取消草稿" : "⏸ 暂停拦下"}</button>
+      </div>
+      <div class="draft-grid">
+        <div class="draft-label">所属模块</div>
+        <div class="draft-cell ${state.liveDraft.activeField === "module" ? "filling" : state.liveDraft.module ? "filled" : ""}" data-cursor-anchor="draft-module">${state.liveDraft.module || "<span style='color:var(--text-3)'>待填入...</span>"}</div>
+        <div class="draft-label">指派角色</div>
+        <div class="draft-cell ${state.liveDraft.activeField === "role" ? "filling" : state.liveDraft.roleName ? "filled" : ""}" data-cursor-anchor="draft-role">${state.liveDraft.roleName ? `<b>${state.liveDraft.roleName}</b><div style="font-size:10.5px;color:var(--text-2)">${state.liveDraft.roleMeta}</div>` : "<span style='color:var(--text-3)'>匹配角色树...</span>"}</div>
+        <div class="draft-label">目标说明</div>
+        <div class="draft-cell ${state.liveDraft.activeField === "goal" ? "filling" : state.liveDraft.goal ? "filled" : ""}" data-cursor-anchor="draft-goal">${state.liveDraft.goal || "<span style='color:var(--text-3)'>撰写目标形状...</span>"}</div>
+        <div class="draft-label">自动挂载</div>
+        <div class="draft-cell ${state.liveDraft.activeField === "mounts" ? "filling" : state.liveDraft.mounts ? "filled" : ""}" data-cursor-anchor="draft-mounts">${state.liveDraft.mounts || "<span style='color:var(--text-3)'>等待机械挂载...</span>"}</div>
+      </div>
+    </div>` : "";
+
+  const hint = !state.dismissedHints.tasks && !state.liveDraft ? `<div class="jit-hint"><span>💡 点任务行展开进度或读 QA 长散文报告；悬停点「实时干预」可插话；点右上角可再看一遍实时填单动画。</span><button class="jit-close" onclick="dismissHint('tasks')">知道了</button></div>` : "";
+
+  const card = (t) => {
+    const r = roleOf(t.roleId);
+    const pulseCls = t.location === "in-progress" ? "blue" : t.location === "in-review" ? "amber" : t.location === "done" ? "green" : "gray";
+    const isOpen = t.expandedLevel > 0;
+    return `
+      <div class="ticket-card ${t.attention && t.location !== "done" ? "attention" : ""} ${isOpen ? "expanded" : ""}" data-cursor-anchor="ticket-${t.id}">
+        <div class="ticket-row-main" onclick="cycleExpand('${t.id}')">
+          <div class="ticket-left">
+            <span class="pulse ${pulseCls}"></span>
+            <span class="ticket-name">${t.title}</span>
+            ${r ? `<span class="badge purple">${r.icon} ${r.name.split("（")[0]}</span>` : ""}
+          </div>
+          <div class="ticket-hover-act" onclick="event.stopPropagation()">
+            ${t.location === "backlog" ? `<button class="btn sm primary" onclick="dispatchTicket('${t.id}')">派单</button>` : ""}
+            ${t.location === "in-progress" ? `<button class="btn sm primary" onclick="openMiniChat('${t.id}')">实时干预</button>` : ""}
+            ${t.location === "done" ? `<button class="btn sm" onclick="reworkTicket('${t.id}')">打回</button>` : ""}
+          </div>
+        </div>
+        <div class="ticket-sub">${t.lastAction} · ${t.updatedAt}</div>
+        ${t.amendments.length && isOpen ? `<div class="directive-tag">${t.amendments[t.amendments.length - 1]}</div>` : ""}
+
+        ${t.location === "in-progress" && t.expandedLevel >= 1 ? `
+          <div class="expand-box">
+            ${t.steps.map((s, i) => `<div class="step-line ${s.status}" data-cursor-anchor="step-${t.id}-${i}">${s.status === "done" ? "☑" : s.status === "active" ? "▶" : "☐"} ${s.text}</div>`).join("")}
+            ${t.expandedLevel === 1 ? `<div style="text-align:right"><button class="text-link" onclick="cycleExpand('${t.id}')">查看底层动作 ▾</button></div>` : ""}
+          </div>` : ""}
+
+        ${t.location === "in-progress" && t.expandedLevel >= 2 ? `<div class="expand-box" style="font-family:var(--mono);font-size:11px">${t.recentEvents.map(ev => `<div>${ev}</div>`).join("")}</div>` : ""}
+
+        ${t.location === "done" && t.expandedLevel >= 1 && t.review ? `<div class="prose-verdict"><b>verdict:</b> ${t.review.verdict}  |  <b>missing_blocks:</b> []
+────────────────────
+${t.review.prose}</div>` : ""}
+      </div>`;
+  };
+
+  return `
+    ${draftHtml}
+    ${hint}
+    <div class="zone-header"><span>进行中（${active.length}）</span><button class="text-link" onclick="runLiveDraftAnimation()">✨ 演示实时填单</button></div>
+    ${active.length ? active.map(card).join("") : `<div style="font-size:11.5px;color:var(--text-3)">无进行中任务</div>`}
+    <div class="zone-header" style="margin-top:4px"><span>待派（${backlog.length}）</span>${backlog.length ? `<button class="text-link" onclick="dispatchAllBacklog()">全部派出</button>` : ""}</div>
+    ${backlog.map(card).join("")}
+    <div class="zone-header" style="margin-top:4px"><span>已完成（${done.length}）· 点击读 QA 体验报告</span></div>
+    ${done.map(card).join("")}
+  `;
+}
+
+function renderEventsPanel() {
+  if (!state.events.length) {
+    return `<div class="empty-guide"><div class="empty-icon">⚡</div><div class="empty-title">后台动作的「透明玻璃窗」</div><div class="empty-desc">多个角色并行施工或 QA 体验验收时，这里实时滚屏播报，绝不黑箱。</div></div>`;
+  }
+  const roles = { all: "全部", coordinator: "主控", worker: "执行", qa: "QA", engine: "系统", user: "干预" };
+  const badgeMap = { coordinator: "blue", worker: "purple", qa: "amber", engine: "gray", user: "red" };
+  const list = state.events.filter(e => eventFilter === "all" || e.role === eventFilter);
+  return `<div style="display:flex;gap:4px;flex-wrap:wrap">${Object.entries(roles).map(([k, v]) => `<button class="btn sm ${eventFilter === k ? "primary" : ""}" onclick="eventFilter='${k}';renderAllPanels()">${v}</button>`).join("")}</div>${list.map(e => {
+    const canTalk = e.ticketId && (state.tickets.find(t => t.id === e.ticketId) || {}).location === "in-progress";
+    return `<div class="event-item ${canTalk ? "clickable" : ""}" ${canTalk ? `onclick="openMiniChat('${e.ticketId}')"` : ""}><span class="event-time">${e.time}</span><span class="badge ${badgeMap[e.role] || "gray"}">${roles[e.role] || e.role}</span><div class="event-body">${e.text}</div></div>`;
+  }).join("")}`;
+}
+
+function renderSettingsPanel() {
+  return `
+    <div class="tabs">
+      <button class="tab-btn ${settingsTab === "roles" ? "active" : ""}" onclick="settingsTab='roles';renderAllPanels()">🎭 角色工坊</button>
+      <button class="tab-btn ${settingsTab === "capabilities" ? "active" : ""}" onclick="settingsTab='capabilities';renderAllPanels()">能力目录</button>
+      <button class="tab-btn ${settingsTab === "lessons" ? "active" : ""}" onclick="settingsTab='lessons';renderAllPanels()">避坑记录</button>
+      <button class="tab-btn ${settingsTab === "setup" ? "active" : ""}" onclick="settingsTab='setup';renderAllPanels()">环境体检</button>
+    </div>
+    ${settingsTab === "roles" ? `
+      <div class="toolbar-row">
+        <span style="font-size:11.5px;color:var(--text-2)">统一角色树（合并场景环境 + 专职固定工作流）</span>
+        <button class="btn sm primary" onclick="showRoleForm=!showRoleForm;renderAllPanels()">${showRoleForm ? "收起表单" : "＋ 新建特化角色"}</button>
+      </div>
+      ${showRoleForm ? `
+        <div class="form-box">
+          <b style="color:var(--accent)">1 分钟可视化建角色（或直接在对话框让主控代建）</b>
+          <input class="field" id="newRoleName" placeholder="角色名称，如：论文文献速读员" />
+          <select class="select" id="newRoleParent">
+            <option value="worker.dev">继承基类：代码开发（git-worktree + 单测硬检）</option>
+            <option value="worker.chem">继承基类：科研与化学（无隔离 + 截图对照）</option>
+            <option value="">不继承（独立轻任务专职角色）</option>
+          </select>
+          <div class="check-row">
+            <span>按需挂载工具：</span>
+            <label><input type="checkbox" class="nr-tool" value="文献库检索" checked /> 文献库检索</label>
+            <label><input type="checkbox" class="nr-tool" value="PDF 精读" checked /> PDF 精读</label>
+            <label><input type="checkbox" class="nr-tool" value="化学引擎 MCP" /> 化学引擎</label>
+            <label><input type="checkbox" class="nr-tool" value="终端单测" /> 终端单测</label>
+          </div>
+          <input class="field" id="newRoleSteps" placeholder="可选固定工作流步骤（用 -> 分隔），如：检索原文 -> 提炼结论 -> 生成对比表" />
+          <div style="display:flex;justify-content:flex-end;gap:6px">
+            <button class="btn sm" onclick="showRoleForm=false;renderAllPanels()">取消</button>
+            <button class="btn sm primary" onclick="saveNewRoleFromForm()">保存并立刻生效</button>
+          </div>
+        </div>` : ""}
+      ${state.roles.map(r => `
+        <div class="mini-card ${r.extends ? "child-role" : ""}">
+          <div class="toolbar-row">
+            <b>${r.icon} ${r.name}</b>
+            <span class="badge ${r.category === "coordinator" ? "blue" : r.category === "qa" ? "amber" : "purple"}">${r.extends ? "继承自 " + (roleOf(r.extends) || {}).name.split("（")[0] : r.runtime.isolation}</span>
+          </div>
+          <div style="font-size:11px;color:var(--text-2)"><b>工具面：</b>${r.tools.join(" · ")}</div>
+          <div style="font-size:11px;color:var(--text-2)"><b>必挂知识：</b>${r.knowledge.join(" · ")}</div>
+          ${r.workflowSteps.length ? `<div style="font-size:11px;color:var(--accent)"><b>固定步骤流：</b>${r.workflowSteps.join(" → ")}</div>` : `<div style="font-size:11px;color:var(--text-3)">步骤模式：自由拆解（场景级通用角色）</div>`}
+        </div>`).join("")}`
+    : settingsTab === "capabilities" ? state.capabilities.map(a => `<div class="mini-card"><div class="toolbar-row"><b>${a.name}</b><span class="badge green">${a.hashStatus}</span></div><div style="font-family:var(--mono);font-size:11px;color:var(--text-3)">${a.autoPath}</div><div style="color:var(--text-2)">${a.note}</div></div>`).join("")
+    : settingsTab === "lessons" ? state.lessons.map(ls => `<div class="mini-card"><div class="toolbar-row"><span class="badge amber">${ls.scope}</span><span class="badge gray">生效中</span></div><div style="color:var(--text-2)"><b>旧坑：</b>${ls.pitfall}</div><div style="color:var(--green)"><b>正向绕法：</b>${ls.doInstead}</div></div>`).join("")
+    : `<div class="mini-card" style="background:var(--accent-soft);border-color:#c7d8ff"><div class="toolbar-row"><b style="color:var(--accent)">${state.envConfigured ? "✓ 环境已就绪" : "首次环境体检（wb_doctor）"}</b><button class="btn sm primary" onclick="runAgentGuidedSetup()">让 Agent 帮我配好</button></div><div style="font-size:11.5px;color:var(--text-2)">DSH_HOME：${state.setup.dshHome} · Git Worktree 可用 · 订阅 DSH 原生水位后台静默转生</div></div>`}
+  `;
+}
+
+function saveNewRoleFromForm() {
+  const name = (document.getElementById("newRoleName").value || "").trim();
+  if (!name) return toast("请填写角色名称");
+  const parent = document.getElementById("newRoleParent").value || null;
+  const tools = Array.from(document.querySelectorAll(".nr-tool:checked")).map(c => c.value);
+  const rawSteps = (document.getElementById("newRoleSteps").value || "").trim();
+  const steps = rawSteps ? rawSteps.split(/->|→/).map(s => s.trim()).filter(Boolean) : [];
+  state.roles.push({
+    id: "worker.custom." + Date.now().toString(36).slice(-4),
+    category: "worker", extends: parent, name: name + "（自建角色）", icon: "⚡", color: "#0ea5e9",
+    tools: tools.length ? tools : ["按需工具"], knowledge: ["能力目录"],
+    runtime: { preset: "standard", isolation: parent === "worker.dev" ? "git-worktree" : "none", preCheck: "继承父级" },
+    workflowSteps: steps, qaHint: "按最终交付物实测验证。"
+  });
+  showRoleForm = false;
+  pushEvent("user", `在角色工坊新建特化角色「${name}」`);
+  renderAllPanels();
+  toast(`已创建角色「${name}」，派单时即可直接指派！`);
+}
+
+function renderPeakQueuePanel() { return `<div style="font-size:11px;color:var(--purple)">外部插件 dsh-peak-queue</div>` + state.peakQueueItems.map(it => `<div class="mini-card"><b>${it.title}</b><span style="font-size:11px;color:var(--text-3)">${it.eta}</span></div>`).join(""); }
+function renderChemPanel() { return `<div style="font-size:11px;color:var(--purple)">外部插件 dsh-chem-ui</div><div style="border:1px solid var(--border);border-radius:8px;padding:12px;text-align:center;background:#fff"><svg viewBox="0 0 220 90" style="width:180px;height:80px"><polygon points="65,28 105,16 145,28 145,62 105,74 65,62" fill="none" stroke="#181d27" stroke-width="2"/><circle cx="145" cy="28" r="9" fill="#fff"/><text x="140" y="32" font-size="11" font-weight="700" fill="#dc2626">O</text></svg><div style="font-weight:600;font-size:12px">${state.chemFormula}</div></div>`; }
+
+// ==================== 后台自动流转 & 引导 ====================
+function updateNativeHint() { document.getElementById("topProjectTitle").textContent = state.projectName; document.getElementById("nativeCtxHint").textContent = `DSH 原生上下文：${state.sessions.coordinator.pressure}%`; }
+function runAgentGuidedSetup() {
+  state.envConfigured = true;
+  state.messages.push({ role: "user", time: nowTime(false), text: "好，帮我自动体检并配好本地环境。" });
+  state.messages.push({ role: "assistant", time: nowTime(false), text: `已完成环境体检并写入 ~/.dsh/workbench/.env 与 config.json（DSH_HOME ✓ · Git Worktree ✓ · 角色树就绪 ✓）。`, replies: [{ label: "✨ 观看虚拟光标实时填单演示", action: "liveDraft" }] });
+  renderChat(); renderAllPanels(); toast("环境变量已由 Agent 自动配齐");
+}
+function createSampleLiteratureRoleByChat() {
+  if (!state.roles.some(r => r.id === "worker.lit")) {
+    state.roles.push({
+      id: "worker.lit", category: "worker", extends: null, name: "论文文献速读员（对话创建）", icon: "📚", color: "#0284c7",
+      tools: ["literature-search", "PDF 全文读取", "wb_submit"],
+      knowledge: ["本机文献库索引", "速读模板规范"],
+      runtime: { preset: "standard", isolation: "none", preCheck: "校验页码引用齐全" },
+      workflowSteps: ["检索目标文献与 SI", "提炼实验条件与核心结论", "生成带页码的对比速读卡"],
+      qaHint: "抽查结论与原 PDF 页码是否逐条对得上。"
+    });
+  }
+  presentSurface([{ id: "wb.settings", focus: { tab: "roles" } }]);
+  state.messages.push({ role: "assistant", time: nowTime(false), text: "已经按你的话直接建好特化角色 **「📚 论文文献速读员」**（只挂载文献检索与 PDF 工具，固化了 3 步提取工作流）并写入 `~/.dsh/workbench/roles/`，右侧「角色工坊」已经摆出来供你确认。" });
+  renderChat();
+}
+function handleQuickReply(action) {
+  if (action === "setup") runAgentGuidedSetup();
+  else if (action === "liveDraft") runLiveDraftAnimation();
+  else if (action === "createRole") {
+    state.messages.push({ role: "user", time: nowTime(false), text: "帮我建一个「论文文献速读员」角色，只给文献库和 PDF 工具，固定走检索→提炼→出卡三步。" });
+    createSampleLiteratureRoleByChat();
+  } else if (action === "help") {
+    state.messages.push({ role: "user", time: nowTime(false), text: "这插件怎么用？3 句话讲清楚。" });
+    presentSurface([{ id: "wb.preview" }, { id: "wb.tasks" }]);
+    state.messages.push({ role: "assistant", time: nowTime(false), text: "3 句话上手：\n1. **平时零打扰**：聊小事桌面完全干净，和原生 DSH 一样。\n2. **大工程可视化协作**：先在「原型沙盘」确认效果，再由主控实时填单派给不同「角色」并行干活（可直观看到虚拟光标进度、随时点任务插话），干完由独立 QA 替你真用一遍。\n3. **定制角色或找面板都靠说话**：不用啃 README，想看什么面板或想造一个专职高重复角色，直接在这里说，我帮你摆出来或建好。" });
+    renderChat();
+  }
+}
+
+function rotateSession(role, reason) {
+  const label = role === "coordinator" ? "主控代理" : "QA 验收代理", s = state.sessions[role];
+  pushEvent("engine", `后台静默触发 ${label} 自动转生（${reason}）`);
+  setTimeout(() => {
+    s.gen += 1; s.pressure = 14; updateNativeHint();
+    state.messages.push({ role: "system", time: nowTime(false), text: `${label} 已在后台静默刷新为干净上下文（${reason}）` });
+    renderChat(); renderAllPanels(); toast(`${label} 已后台静默转生`);
+  }, 500);
+}
+function simulatePressureRotation() { state.sessions.coordinator.pressure = 68; updateNativeHint(); setTimeout(() => rotateSession("coordinator", "DSH 原生上下文水位达 68%"), 350); }
+function switchProject(pid) {
+  if (pid === state.projectId) return;
+  state.projectId = pid;
+  document.getElementById("projBtn-main").classList.toggle("active", pid === "main");
+  document.getElementById("projBtn-chem").classList.toggle("active", pid === "chem-nmr");
+  if (pid === "chem-nmr") { if (!state.hasProject) loadSampleProject(false); state.projectName = "示例：核磁谱图分析"; presentSurface([{ id: "wb.preview", focus: { versionId: "pv-chem" } }, { id: "ext.chem-ui" }]); rotateSession("coordinator", "切换工程 → 核磁谱图分析"); }
+  else { state.projectName = state.hasProject ? "示例：个人知识库网站改版" : "新会话"; rotateSession("coordinator", "切换工程 → " + state.projectName); }
+  updateNativeHint();
+}
+
+// ==================== 浮窗引擎 + wb_surface ====================
+function openPanel(id, rectOverride, opts = {}) {
+  const spec = PANEL_REGISTRY.get(id); if (!spec) return;
+  const existing = openPanels.get(id);
+  const pinned = opts.pinned !== undefined ? opts.pinned : (existing ? existing.pinned : !opts.autoPresented);
+  const autoPresented = opts.autoPresented !== undefined ? opts.autoPresented : (existing ? existing.autoPresented : false);
+  if (!existing) openPanels.set(id, { ...(rectOverride || clampRect(spec.defaultRect)), z: ++zCounter, pinned, autoPresented });
+  else if (rectOverride) openPanels.set(id, { ...clampRect(rectOverride), z: ++zCounter, pinned, autoPresented });
+  else { existing.z = ++zCounter; if (opts.pinned !== undefined) existing.pinned = opts.pinned; }
+  renderAllPanels();
+}
+function togglePinPanel(id) { const p = openPanels.get(id); if (!p) return; p.pinned = !p.pinned; p.autoPresented = !p.pinned; renderAllPanels(); toast(p.pinned ? "已钉住 📌" : "已取消钉住"); }
+function presentSurface(items, { dismissUnpinned = true } = {}) {
+  if (dismissUnpinned) {
+    const keepIds = new Set(items.map(it => it.id));
+    for (const [id, meta] of Array.from(openPanels.entries())) { if (!meta.pinned && !keepIds.has(id)) openPanels.delete(id); }
+  }
+  const vw = window.innerWidth, vh = window.innerHeight, sideW = Math.min(440, Math.max(300, Math.floor((vw - 245) * 0.34))), maxH = Math.max(340, vh - 110);
+  items.forEach((it, idx) => {
+    const spec = PANEL_REGISTRY.get(it.id); if (!spec) return;
+    if (it.focus) {
+      if (it.id === "wb.preview" && it.focus.versionId) state.preview.currentVersionId = it.focus.versionId;
+      if (it.id === "wb.blueprint" && it.focus.tab) bpTab = it.focus.tab;
+      if (it.id === "wb.settings" && it.focus.tab) settingsTab = it.focus.tab;
+      if (it.id === "wb.tasks" && it.focus.ticketId) { const tk = state.tickets.find(t => t.id === it.focus.ticketId); if (tk) tk.expandedLevel = it.focus.expand || 1; }
+    }
+    const existing = openPanels.get(it.id); if (existing && existing.pinned) { existing.z = ++zCounter; return; }
+    const onRight = items.length === 1 || idx % 2 === 1, off = Math.floor(idx / 2) * 30, h = Math.min(spec.defaultRect.h, maxH);
+    openPanel(it.id, onRight ? { x: vw - sideW - 18 - off, y: 56 + off, w: sideW, h } : { x: 240 + off, y: 56 + off, w: sideW, h }, { autoPresented: true, pinned: false });
+  });
+  renderAllPanels();
+}
+function dismissUnpinnedPanels() { let c = 0; for (const [id, meta] of Array.from(openPanels.entries())) { if (!meta.pinned) { openPanels.delete(id); c += 1; } } renderAllPanels(); return c; }
+function closeAllPanels() { openPanels.clear(); clearAllCursors(); renderAllPanels(); }
+function closePanel(id) { openPanels.delete(id); renderAllPanels(); }
+function togglePanel(id) { openPanels.has(id) ? closePanel(id) : openPanel(id, null, { pinned: true, autoPresented: false }); }
+
+function clampRect(r) {
+  const vw = window.innerWidth, vh = window.innerHeight, w = Math.min(Math.max(280, r.w), vw - 30), h = Math.min(Math.max(200, r.h), vh - 70);
+  return { x: Math.min(Math.max(12, r.x), vw - w - 12), y: Math.min(Math.max(52, r.y), vh - h - 16), w, h };
+}
+
+function renderAllPanels() {
+  const container = document.getElementById("tabletop");
+  for (const el of Array.from(container.children)) { if (!openPanels.has(el.dataset.panelId)) el.remove(); }
+  let maxZ = 0; openPanels.forEach(p => { if (p.z > maxZ) maxZ = p.z; });
+  openPanels.forEach((rect, id) => {
+    const spec = PANEL_REGISTRY.get(id); if (!spec) return;
+    let el = container.querySelector(`[data-panel-id="${id}"]`);
+    if (!el) {
+      el = document.createElement("section"); el.className = "wb-panel"; el.dataset.panelId = id;
+      el.innerHTML = `<div class="wb-panel-header"><div class="wb-panel-title"><span>${spec.icon}</span><span>${spec.title}</span>${spec.group === "plugin" ? `<span class="ext-badge">插件</span>` : ""}<span class="auto-tag" style="font-size:10px;color:var(--text-3);font-weight:400"></span></div><div style="display:flex;gap:2px"><button class="icon-btn pin-btn" title="钉住/取消钉住" onclick="togglePinPanel('${id}')">📌</button><button class="icon-btn" title="收回抽屉" onclick="closePanel('${id}')">×</button></div></div><div class="wb-panel-body"></div><div class="wb-resize-handle"></div>`;
+      bindPanelDragResize(el, id);
+      el.querySelector(".wb-panel-body").addEventListener("scroll", syncCursorsDOM);
+      container.appendChild(el);
+    }
+    el.style.left = rect.x + "px"; el.style.top = rect.y + "px"; el.style.width = rect.w + "px"; el.style.height = rect.h + "px";
+    el.style.zIndex = rect.z; el.classList.toggle("focused", rect.z === maxZ);
+    const pinBtn = el.querySelector(".pin-btn"); if (pinBtn) pinBtn.style.opacity = rect.pinned ? "1" : "0.35";
+    const autoTag = el.querySelector(".auto-tag"); if (autoTag) autoTag.textContent = rect.pinned ? "" : "· 临时呈递";
+    const body = el.querySelector(".wb-panel-body"); const sc = body.scrollTop;
+    body.innerHTML = spec.render(); body.scrollTop = sc;
+  });
+  renderDrawer();
+  requestAnimationFrame(syncCursorsDOM);
+}
+
+function bindPanelDragResize(el, id) {
+  el.addEventListener("mousedown", () => {
+    const rect = openPanels.get(id);
+    if (rect) { rect.z = ++zCounter; el.style.zIndex = rect.z; document.querySelectorAll(".wb-panel").forEach(p => p.classList.toggle("focused", p === el)); }
+  });
+  el.querySelector(".wb-panel-header").addEventListener("mousedown", (e) => {
+    if (e.target.closest("button")) return;
+    const rect = openPanels.get(id); if (!rect) return;
+    const sx = e.clientX, sy = e.clientY, ox = rect.x, oy = rect.y; el.classList.add("dragging");
+    const mv = (ev) => { const n = clampRect({ x: ox + ev.clientX - sx, y: oy + ev.clientY - sy, w: rect.w, h: rect.h }); rect.x = n.x; rect.y = n.y; el.style.left = n.x + "px"; el.style.top = n.y + "px"; syncCursorsDOM(); };
+    const up = () => { el.classList.remove("dragging"); window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); autoPersistLayout(); syncCursorsDOM(); };
+    window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+  });
+  el.querySelector(".wb-resize-handle").addEventListener("mousedown", (e) => {
+    e.stopPropagation(); const rect = openPanels.get(id); if (!rect) return;
+    const sx = e.clientX, sy = e.clientY, ow = rect.w, oh = rect.h; el.classList.add("resizing");
+    const mv = (ev) => { const n = clampRect({ x: rect.x, y: rect.y, w: ow + ev.clientX - sx, h: oh + ev.clientY - sy }); rect.w = n.w; rect.h = n.h; el.style.width = n.w + "px"; el.style.height = n.h + "px"; syncCursorsDOM(); };
+    const up = () => { el.classList.remove("resizing"); window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); autoPersistLayout(); syncCursorsDOM(); };
+    window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+  });
+}
+
+function renderDrawer() {
+  const coreItems = [], extItems = [];
+  PANEL_REGISTRY.forEach(spec => {
+    if (spec.group === "hidden") return;
+    const isOpen = openPanels.has(spec.id);
+    const html = `<button class="drawer-tile ${isOpen ? "active" : ""}" onclick="togglePanel('${spec.id}')"><div class="drawer-tile-top"><span>${spec.icon} ${spec.shortTitle}</span><span>${isOpen ? "●" : "+"}</span></div><div class="drawer-tile-sub">${spec.desc}</div></button>`;
+    if (spec.group === "core") coreItems.push(html); else extItems.push(html);
+  });
+  document.getElementById("drawerCoreGrid").innerHTML = coreItems.join("");
+  document.getElementById("drawerExtGrid").innerHTML = extItems.join("");
+  const dot = document.getElementById("drawerCount"); dot.style.display = openPanels.size > 0 ? "inline" : "none"; dot.textContent = String(openPanels.size);
+}
+
+function toggleDrawer() { document.getElementById("drawerPopover").classList.toggle("open"); }
+function toggleSim() { document.getElementById("simPopover").classList.toggle("open"); }
+function autoPersistLayout() { const d = {}; openPanels.forEach((v, k) => { d[k] = v; }); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (_) {} }
+function saveCurrentLayout() { autoPersistLayout(); toast("已保存当前布局"); }
+function restoreSavedLayout() { try { const raw = localStorage.getItem(STORAGE_KEY); if (!raw) return toast("暂无已存布局"); openPanels.clear(); Object.entries(JSON.parse(raw)).forEach(([k, v]) => { if (PANEL_REGISTRY.has(k)) openPanels.set(k, { ...clampRect(v), z: ++zCounter, pinned: true }); }); renderAllPanels(); toast("已还原布局"); } catch (_) {} }
+
+// ==================== 业务交互 ====================
+function switchPreviewVersion(v) { state.preview.currentVersionId = v; renderAllPanels(); }
+function approvePreviewVersion(v) { state.preview.approvedVersionId = v; state.dismissedHints.preview = true; pushEvent("user", "确认定稿原型版本 " + v); renderAllPanels(); toast("已确认定稿并锁定至蓝图"); }
+function inspectPreview(v) { state.preview.currentVersionId = v; openPanel("wb.preview"); }
+function toggleBpNode(id) { const n = state.blueprint.find(x => x.id === id); if (n) { n.expanded = !n.expanded; renderAllPanels(); } }
+function createTicketFromNode(nodeId) {
+  const n = state.blueprint.find(x => x.id === nodeId), tid = "t-" + Date.now().toString(36).slice(-4);
+  state.tickets.push({ id: tid, title: `${n.title} · 新任务`, nodeId, roleId: "worker.dev", location: "backlog", lastAction: "刚从蓝图拆入待派", updatedAt: nowTime(false), attention: false, expandedLevel: 0, steps: [{ text: "按蓝图与定稿原型实现", status: "active" }], recentEvents: [], amendments: [], review: null });
+  pushEvent("coordinator", `从蓝图「${n.title}」拆出新任务`, tid); openPanel("wb.tasks");
+}
+function dispatchTicket(tid) {
+  const t = state.tickets.find(x => x.id === tid); if (!t || t.location !== "backlog") return;
+  t.location = "in-progress"; t.expandedLevel = 1; t.lastAction = "已按指派角色自动配置环境并施工中"; t.updatedAt = nowTime(false);
+  if (!t.steps.length) t.steps = [{ text: "读取蓝图与定稿原型", status: "done" }, { text: "在隔离工作区施工", status: "active" }];
+  t.recentEvents = [`${nowTime(true)} [IsolationDriver] 创建独立隔离工作区`];
+  pushEvent("coordinator", `派发任务「${t.title}」`, tid); renderAllPanels();
+}
+function dispatchAllBacklog() { state.tickets.filter(t => t.location === "backlog").forEach(t => dispatchTicket(t.id)); }
+function cycleExpand(tid) { const t = state.tickets.find(x => x.id === tid); if (!t) return; t.expandedLevel = t.location === "in-progress" ? (t.expandedLevel + 1) % 3 : (t.expandedLevel ? 0 : 1); renderAllPanels(); }
+function reworkTicket(tid) { const t = state.tickets.find(x => x.id === tid); if (!t) return; t.location = "in-progress"; t.attention = true; t.lastAction = "已打回原执行代理继续修"; renderAllPanels(); }
+function simulateFullCycle() {
+  if (!state.hasProject) loadSampleProject(false);
+  openPanel("wb.tasks");
+  const t = state.tickets.find(x => x.location === "in-progress") || state.tickets.find(x => x.location === "backlog");
+  if (!t) return toast("所有示例任务均已验收完成");
+  if (t.location === "backlog") dispatchTicket(t.id);
+  t.location = "in-review"; t.lastAction = "前置硬检全绿 → 自动转交常驻黑盒 QA"; renderAllPanels();
+  setAgentCursor("qa-live", { name: "QA 验收代理", color: "#d97706", anchorId: "ticket-" + t.id, action: "影子环境黑盒实测中..." });
+  setTimeout(() => {
+    t.location = "done"; t.expandedLevel = 1; t.lastAction = "QA 黑盒体验通过（pass）";
+    t.review = { verdict: "pass", missing_blocks: [], prose: "【真实用户视角体验报告】\n我在影子环境里亲自完整走了一遍：功能响应流畅，完全符合定稿原型与蓝图目标。\n\n【还缺哪一块】\n无（当前模块已达标）。" };
+    setAgentCursor("qa-live", null);
+    pushEvent("qa", `「${t.title}」黑盒体验通过（pass）`, t.id);
+    state.messages.push({ role: "assistant", time: nowTime(false), text: `「${t.title}」已由 QA 体验验收通过（pass），代码已自动合并。` });
+    renderChat(); renderAllPanels(); toast("后台验收闭环完成");
+  }, 950);
+}
+
+function openMiniChat(tid) {
+  const t = state.tickets.find(x => x.id === tid); if (!t) return;
+  activeMiniTicketId = tid; state.dismissedHints.tasks = true;
+  const m = document.getElementById("miniChatModal");
+  m.style.left = Math.max(255, Math.floor(window.innerWidth / 2 - 195)) + "px";
+  m.style.top = Math.max(80, Math.floor(window.innerHeight / 2 - 170)) + "px";
+  m.classList.add("open"); renderMiniChat(); document.getElementById("miniChatInput").focus();
+}
+function closeMiniChat() { document.getElementById("miniChatModal").classList.remove("open"); activeMiniTicketId = null; }
+function renderMiniChat() {
+  const t = state.tickets.find(x => x.id === activeMiniTicketId); if (!t) return;
+  document.getElementById("miniChatTitle").textContent = `实时干预 · ${t.title}`;
+  document.getElementById("miniChatBody").innerHTML = t.amendments.length ? t.amendments.map(d => `<div class="directive-tag">${d}</div>`).join("") : `<div style="color:var(--text-3)">发出的原话会自动写入工单并实时插话，QA 验收时同步核对。</div>`;
+}
+function sendMiniChat() {
+  const inp = document.getElementById("miniChatInput"); const raw = inp.value.trim(); if (!raw || !activeMiniTicketId) return;
+  const t = state.tickets.find(x => x.id === activeMiniTicketId); if (!t) return;
+  t.amendments.push(`[用户追加 | ${nowTime(true)}] ${raw}`); t.recentEvents.unshift(`${nowTime(true)} [实时插话] ${raw}`);
+  pushEvent("user", `实时干预「${t.title}」：${raw}`, t.id);
+  inp.value = ""; renderMiniChat(); renderAllPanels(); toast("已写入工单并实时插话");
+}
+
+function renderChat() {
+  document.getElementById("chatInner").innerHTML = state.messages.map(m => `
+    <div class="msg ${m.role}">
+      ${m.role !== "system" ? `<div class="msg-meta">${m.role === "user" ? "你" : "主控代理"} · ${m.time}</div>` : ""}
+      <div class="msg-bubble">${m.text}${m.code ? `<pre class="code-snippet">${m.code}</pre>` : ""}${m.replies ? `<div class="msg-replies">${m.replies.map(r => `<button class="reply-pill" onclick="handleQuickReply('${r.action}')">${r.label}</button>`).join("")}</div>` : ""}</div>
+    </div>`).join("");
+  const sc = document.getElementById("chatScroll"); sc.scrollTop = sc.scrollHeight;
+}
+
+function sendRouterChat() {
+  const ta = document.getElementById("chatInput"); const text = ta.value.trim(); if (!text) return;
+  state.messages.push({ role: "user", time: nowTime(false), text }); ta.value = "";
+
+  if (/先记一下|暂存|记在草稿|还没定|先记着|记下来/.test(text)) {
+    const cleanText = text.replace(/^(先记一下|暂存|记在草稿|先记着|记下来)[：:，,\s]*/, "") || text;
+    addScratchNote(cleanText);
+    state.messages.push({ role: "assistant", time: nowTime(false), text: `已随手记入「草稿本」（没有塞进正式蓝图），上下文压缩或会话转生时会自动带走。\n等我们讨论定型后，在右侧草稿条点「→ 确认迁入蓝图」或告诉我定稿，我再带依据正式落进蓝图。` });
+    renderChat(); return;
+  }
+  if (/怎么用|上手|教程|介绍/.test(text)) { handleQuickReply("help"); return; }
+  if (/配.*环境|环境变量|体检|doctor/i.test(text)) { runAgentGuidedSetup(); return; }
+  if (/实时填单|虚拟光标|动画|派一张/.test(text)) {
+    state.messages.push({ role: "assistant", time: nowTime(false), text: "好的，正在为你演示主控实时逐栏填单与多代理虚拟光标并行推进（你一边拖动任务看板，光标都会自动跟着吸附）：" });
+    renderChat(); runLiveDraftAnimation(); return;
+  }
+  if (/建一个.*角色|新建.*角色|文献速读|特化角色/.test(text)) { createSampleLiteratureRoleByChat(); return; }
+  if (/接入.*抽屉|第三方.*插件|registerPanel/i.test(text)) {
+    state.messages.push({ role: "assistant", time: nowTime(false), text: "第三方插件调用一行 `registerPanel` 即可接入抽屉并被我按语义自动呈递：", code: `workbench.registerPanel({\n  id: "my-plugin.panel",\n  title: "我的面板",\n  group: "plugin",\n  whenToShow: "用户询问相关数据时自动摆出",\n  defaultSize: { w: 360, h: 300 },\n  render: (ctx) => h(MyPanel, { ctx })\n});` });
+    renderChat(); return;
+  }
+  if (/看完了|收起|日常|干净|好了/.test(text)) {
+    const n = dismissUnpinnedPanels(); clearAllCursors();
+    state.messages.push({ role: "assistant", time: nowTime(false), text: n > 0 ? `已收起 ${n} 块临时面板（钉住 📌 的保留），回到安静对话。` : "桌面已经是干净的了。" });
+    renderChat(); return;
+  }
+
+  const picks = [];
+  if (/谷价|排队|夜间/.test(text)) picks.push({ id: "ext.peak-queue" });
+  if (/糖环|分子|化学|结构图/.test(text)) picks.push({ id: "ext.chem-ui" });
+  if (/核磁|谱图|nmr/i.test(text)) { if (!state.hasProject) loadSampleProject(false); picks.push({ id: "wb.preview", focus: { versionId: "pv-chem" } }); }
+  else if (/原型|沙盘|草稿/.test(text)) picks.push({ id: "wb.preview" });
+  if (/草稿|未定型|笔记本/.test(text)) picks.push({ id: "wb.blueprint", focus: { tab: "scratchpad" } });
+  else if (/蓝图|拆解|规划/.test(text)) picks.push({ id: "wb.blueprint", focus: { tab: "tree" } });
+  if (/进度|任务|做到哪|看板|插话|干预/.test(text)) picks.push({ id: "wb.tasks", focus: { ticketId: "t-search", expand: 1 } });
+  if (/刚才|事件|日志|在干嘛/.test(text)) picks.push({ id: "wb.events" });
+  if (/角色|工坊/.test(text)) picks.push({ id: "wb.settings", focus: { tab: "roles" } });
+  else if (/踩.*坑|避坑|教训/.test(text)) picks.push({ id: "wb.settings", focus: { tab: "lessons" } });
+  else if (/能力|有什么插件/.test(text)) picks.push({ id: "wb.settings", focus: { tab: "capabilities" } });
+
+  if (picks.length > 0) {
+    presentSurface(picks);
+    const names = picks.map(p => (PANEL_REGISTRY.get(p.id) || {}).title || p.id).join(" + ");
+    state.messages.push({ role: "assistant", time: nowTime(false), text: `已把 **${names}** 摆到桌面上给你看。想留着就点标题栏 📌；看完说「看完了」自动收回。` });
+  } else {
+    state.messages.push({ role: "assistant", time: nowTime(false), text: "收到！你可以试试说：「演示主控实时填单和虚拟光标」「帮我建一个论文文献速读员角色」「谷价队列排着什么」「看完了」。" });
+  }
+  renderChat();
+}
+
+let toastTimer = null;
+function toast(msg) { const el = document.getElementById("toast"); el.textContent = msg; el.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2500); }
+window.addEventListener("resize", () => { openPanels.forEach((r, id) => { const n = clampRect(r); r.x = n.x; r.y = n.y; r.w = n.w; r.h = n.h; }); renderAllPanels(); });
+
+resetToNewUser();
+</script>
+</body>
+</html>

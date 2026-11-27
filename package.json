@@ -1,0 +1,41 @@
+{
+  "name": "dsh-workbench-v2",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Composable multi-agent workbench plugin for DeepSeek Harness (chassis + zero-coupling parts).",
+  "license": "MIT",
+  "main": "loader/index.js",
+  "exports": {
+    ".": "./loader/index.js",
+    "./contracts": "./core/contracts.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check:parts": "node scripts/check-parts.mjs",
+    "test": "vitest run",
+    "build": "node scripts/build.mjs",
+    "verify": "npm run typecheck && npm run check:parts && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

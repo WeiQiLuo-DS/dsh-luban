@@ -1,0 +1,119 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type {
+  IsolationDriver,
+  KernelRuntime,
+  KnowledgeSource,
+  MountedPartReport,
+  PanelProvider,
+  PartDefinition,
+  PartEnv,
+  RoleProvider,
+  WorkbenchChassis,
+  WorkbenchToolDef,
+} from "./contracts.ts";
+import { TimelineStore } from "./timeline.ts";
+
+export interface CreateKernelOptions {
+  workspaceDir: string;
+  timelinePath?: string;
+  homeDir?: string;
+  config?: Record<string, unknown>;
+  parts: PartDefinition[];
+  disabledParts?: string[];
+  signal?: AbortSignal;
+}
+
+export async function createKernel(opts: CreateKernelOptions): Promise<KernelRuntime> {
+  const ownController = new AbortController();
+  const signal = opts.signal ?? ownController.signal;
+  const timeline = new TimelineStore(
+    opts.timelinePath ?? join(opts.workspaceDir, ".workbench", "timeline.jsonl"),
+  );
+
+  const panels = new Map<string, PanelProvider>();
+  const roles = new Map<string, RoleProvider>();
+  const isolations = new Map<string, IsolationDriver>();
+  const knowledge = new Map<string, KnowledgeSource>();
+  const tools = new Map<string, WorkbenchToolDef>();
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  signal.addEventListener("abort", () => listeners.clear(), { once: true });
+
+  const chassis: WorkbenchChassis = {
+    signal,
+    timeline,
+    registerPanel: (p) => panels.set(p.id, p),
+    registerRole: (r) => roles.set(r.id, r),
+    registerIsolation: (d) => isolations.set(d.id, d),
+    registerKnowledge: (k) => knowledge.set(k.id, k),
+    registerTool: (t) => tools.set(t.name, t),
+    emit: (event, payload) => {
+      for (const fn of listeners.get(event) ?? []) fn(payload);
+    },
+    on: (event, listener) => {
+      if (signal.aborted) return () => {};
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+      return () => set?.delete(listener);
+    },
+    getPanels: () => [...panels.values()],
+    getRoles: () => [...roles.values()],
+    getIsolations: () => [...isolations.values()],
+    getKnowledgeSources: () => [...knowledge.values()],
+    getTools: () => [...tools.values()],
+  };
+
+  const env: PartEnv = {
+    workspaceDir: opts.workspaceDir,
+    homeDir: opts.homeDir ?? join(homedir(), ".dsh", "workbench"),
+    config: opts.config ?? {},
+  };
+
+  const disabled = new Set(opts.disabledParts ?? []);
+  const reports: MountedPartReport[] = [];
+
+  for (const part of opts.parts) {
+    const meta = {
+      id: part.id,
+      name: part.name,
+      summary: part.summary,
+      requires: part.requires,
+      provides: part.provides,
+      standalone: part.standalone,
+    };
+    if (disabled.has(part.id)) {
+      reports.push({ ...meta, status: "disabled" });
+      continue;
+    }
+    const ready = part.isReady ? await part.isReady(env) : true;
+    if (!ready) {
+      reports.push({ ...meta, status: "not-ready" });
+      continue;
+    }
+    await part.mount(chassis, env);
+    reports.push({ ...meta, status: "active" });
+  }
+
+  return {
+    async handleTool(name, args, callCtx) {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Unknown workbench tool: ${name}`);
+      return tool.execute(args, {
+        actor: callCtx?.actor,
+        role: callCtx?.role,
+        workspaceDir: opts.workspaceDir,
+      });
+    },
+    listParts: () => reports.map((r) => ({ ...r })),
+    getChassis: () => chassis,
+    async dispose() {
+      if (!opts.signal && !ownController.signal.aborted) ownController.abort();
+      listeners.clear();
+    },
+  };
+}

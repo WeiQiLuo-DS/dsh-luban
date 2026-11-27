@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-workbench-v2
+      name: dsh-workbench-v2
+      inject: [tools]
