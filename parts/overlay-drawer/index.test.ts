@@ -1,0 +1,449 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  PanelProvider,
+  TimelineReaderWriter,
+  WorkbenchChassis,
+  WorkbenchToolDef,
+} from "../../core/contracts.ts";
+import {
+  API_PREFIX,
+  CORE_PANELS,
+  SurfaceController,
+  mountWebServerBridge,
+  overlayDrawerPart,
+} from "./index.ts";
+
+interface PanelResult {
+  panelId: string;
+  pinned: boolean;
+  focus?: Record<string, unknown>;
+  rect: { x: number; y: number; w: number; h: number };
+  zIndex: number;
+}
+interface StateResult {
+  panels: PanelResult[];
+  cursors: Record<string, Record<string, unknown>>;
+  liveDraft: { ticketId: string; field: string; value: unknown; fields: Record<string, unknown> } | null;
+}
+type Run = (args: Record<string, unknown>) => Promise<unknown>;
+
+const makeChassis = () => {
+  const panels = new Map<string, PanelProvider>();
+  const tools = new Map<string, WorkbenchToolDef>();
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  const emitted: Array<{ event: string; payload: unknown }> = [];
+  const now = new Date().toISOString();
+  const timeline: TimelineReaderWriter = {
+    append: (input) => ({ ...input, id: "e1", seq: 1, recordedAt: now, validFrom: now }),
+    readAll: () => [],
+    readSince: () => [],
+  };
+  const chassis: WorkbenchChassis = {
+    signal: new AbortController().signal,
+    timeline,
+    registerPanel: (panel) => { panels.set(panel.id, panel); },
+    registerRole: () => {},
+    registerIsolation: () => {},
+    registerKnowledge: () => {},
+    registerTool: (tool) => { tools.set(tool.name, tool); },
+    emit: (event, payload) => {
+      emitted.push({ event, payload });
+      for (const listener of listeners.get(event) ?? []) listener(payload);
+    },
+    on: (event, listener) => {
+      let set = listeners.get(event);
+      if (!set) { set = new Set(); listeners.set(event, set); }
+      set.add(listener);
+      return () => set!.delete(listener);
+    },
+    getPanels: () => [...panels.values()],
+    getRoles: () => [],
+    getIsolations: () => [],
+    getKnowledgeSources: () => [],
+    getTools: () => [...tools.values()],
+  };
+  return { chassis, panels, tools, emitted };
+};
+
+const mountPart = async () => {
+  const fake = makeChassis();
+  await overlayDrawerPart.mount(fake.chassis, { workspaceDir: "", homeDir: "", config: {} });
+  const tool = fake.tools.get("wb_surface");
+  if (!tool) throw new Error("wb_surface was not registered");
+  const run: Run = (args) => tool.execute(args, { actor: "coordinator", role: "coordinator", workspaceDir: "" });
+  return { ...fake, run };
+};
+
+const intersects = (a: PanelResult["rect"], b: PanelResult["rect"]): boolean =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const lastState = (emitted: Array<{ event: string; payload: unknown }>, event: string): StateResult =>
+  emitted.filter((entry) => entry.event === event).pop()!.payload as StateResult;
+
+const pluginPanel: PanelProvider = {
+  id: "plugin.chem",
+  title: "化学画板",
+  group: "plugin",
+  icon: "⚗️",
+  whenToShow: "用户询问分子结构或需要画化学结构时",
+  focusSchema: { smiles: "要展示的 SMILES" },
+  defaultSize: { w: 350, h: 280 },
+  render: (ctx) => ({ panelId: "plugin.chem", ctx }),
+};
+
+afterEach(() => {
+  // Every test builds isolated in-memory state; no timers or files to clean up.
+});
+
+describe("core panels and semantic catalog", () => {
+  it("registers exactly the four core panels with show hints, focus schemas, and sizes", async () => {
+    const { chassis, run } = await mountPart();
+    expect(chassis.getPanels().map((panel) => panel.id)).toEqual([
+      "prototype-preview",
+      "blueprint",
+      "task-board",
+      "activity-stream",
+    ]);
+    for (const panel of CORE_PANELS) {
+      expect(panel.group).toBe("core");
+      expect(panel.whenToShow.trim().length).toBeGreaterThan(0);
+      expect(panel.focusSchema).toBeTruthy();
+      expect(panel.defaultSize.w).toBeGreaterThan(0);
+      expect(panel.defaultSize.h).toBeGreaterThan(0);
+    }
+    const catalog = (await run({ action: "catalog" })) as Array<Record<string, unknown>>;
+    expect(catalog.map((entry) => entry.id)).toEqual(CORE_PANELS.map((panel) => panel.id));
+    expect(catalog[0]).toEqual({
+      id: "prototype-preview",
+      title: "原型沙盘",
+      group: "core",
+      whenToShow: CORE_PANELS[0].whenToShow,
+      focusSchema: CORE_PANELS[0].focusSchema,
+    });
+  });
+
+  it("rejects unknown panels and missing ids cleanly", async () => {
+    const { run } = await mountPart();
+    await expect(run({ action: "present", panelId: "ghost" })).rejects.toThrow(/ghost/);
+    await expect(run({ action: "present" })).rejects.toThrow(/panelId/);
+    await expect(run({ action: "bogus", panelId: "task-board" })).rejects.toThrow(/bogus/);
+  });
+});
+
+describe("dynamic surface presentation", () => {
+  it("presents one to two panels with alternating non-overlapping rects and focus", async () => {
+    const { run } = await mountPart();
+    const first = (await run({
+      action: "present",
+      panelId: "prototype-preview",
+      focus: { versionId: "pv-v2" },
+    })) as PanelResult;
+    const second = (await run({ action: "present", panelId: "task-board" })) as PanelResult;
+    const third = (await run({ action: "present", panelId: "activity-stream" })) as PanelResult;
+
+    expect(first.focus).toEqual({ versionId: "pv-v2" });
+    expect(first.pinned).toBe(false);
+    expect(first.rect).toEqual({ x: 969, y: 56, w: 455, h: 405 });
+    const panels = [first, second, third];
+    for (let a = 0; a < panels.length; a += 1) {
+      for (let b = a + 1; b < panels.length; b += 1) {
+        expect(intersects(panels[a].rect, panels[b].rect)).toBe(false);
+      }
+      expect(panels[a].rect.x).toBeGreaterThanOrEqual(0);
+      expect(panels[a].rect.y).toBeGreaterThanOrEqual(0);
+      expect(panels[a].rect.x + panels[a].rect.w).toBeLessThanOrEqual(1440);
+      expect(panels[a].rect.y + panels[a].rect.h).toBeLessThanOrEqual(900);
+    }
+    expect(second.zIndex).toBeGreaterThan(first.zIndex);
+    expect(third.zIndex).toBeGreaterThan(second.zIndex);
+    expect(second.rect.x).toBeLessThan(first.rect.x);
+
+    const refocused = (await run({
+      action: "present",
+      panelId: "prototype-preview",
+      focus: { versionId: "pv-v3" },
+    })) as PanelResult;
+    expect(refocused.focus).toEqual({ versionId: "pv-v3" });
+    expect(refocused.rect).toEqual(first.rect);
+    expect(refocused.zIndex).toBeGreaterThan(third.zIndex);
+  });
+
+  it("keeps pinned panels through every automatic dismiss path", async () => {
+    const { run } = await mountPart();
+    await run({ action: "present", panelId: "task-board", pinned: true });
+    await run({ action: "present", panelId: "blueprint" });
+    await run({ action: "present", panelId: "activity-stream" });
+
+    const dismissed = (await run({ action: "dismiss" })) as { closed: string[]; state: StateResult };
+    expect(dismissed.closed).toEqual(["blueprint", "activity-stream"]);
+    expect(dismissed.state.panels.map((panel) => panel.panelId)).toEqual(["task-board"]);
+
+    const pinnedOnly = (await run({ action: "dismiss", panelId: "task-board" })) as {
+      closed: string[];
+      state: StateResult;
+    };
+    expect(pinnedOnly.closed).toEqual([]);
+    expect(pinnedOnly.state.panels).toHaveLength(1);
+
+    await run({ action: "pin", panelId: "task-board", pinned: false });
+    const cleared = (await run({ action: "dismiss" })) as { closed: string[]; state: StateResult };
+    expect(cleared.closed).toEqual(["task-board"]);
+    expect(cleared.state.panels).toEqual([]);
+  });
+});
+
+describe("external panel providers", () => {
+  it("presents a third-party provider through wb_surface and catalogs it", async () => {
+    const { chassis, run } = await mountPart();
+    chassis.registerPanel(pluginPanel);
+
+    const catalog = (await run({ action: "catalog" })) as Array<Record<string, unknown>>;
+    expect(catalog).toContainEqual({
+      id: "plugin.chem",
+      title: "化学画板",
+      group: "plugin",
+      whenToShow: pluginPanel.whenToShow,
+      focusSchema: pluginPanel.focusSchema,
+    });
+
+    const core = (await run({ action: "present", panelId: "task-board" })) as PanelResult;
+    const external = (await run({
+      action: "present",
+      panelId: "plugin.chem",
+      focus: { smiles: "CCO" },
+      pinned: true,
+    })) as PanelResult;
+    expect(external.panelId).toBe("plugin.chem");
+    expect(external.focus).toEqual({ smiles: "CCO" });
+    expect(external.pinned).toBe(true);
+    expect(intersects(core.rect, external.rect)).toBe(false);
+
+    const pinned = (await run({ action: "dismiss" })) as { closed: string[]; state: StateResult };
+    expect(pinned.closed).toEqual(["task-board"]);
+    expect(pinned.state.panels.map((panel) => panel.panelId)).toEqual(["plugin.chem"]);
+  });
+});
+
+describe("live cursors and the draft form", () => {
+  it("tracks agent.cursor and accumulates ticket.draft.field until cleared or switched", async () => {
+    const { chassis, emitted } = await mountPart();
+    chassis.emit("agent.cursor", { agent: "worker.dev", ticketId: "T-0001", action: "typing" });
+    const cursorState = lastState(emitted, "surface.cursor");
+    expect(cursorState.cursors["worker.dev"]).toMatchObject({ ticketId: "T-0001", action: "typing" });
+
+    chassis.emit("ticket.draft.field", { ticketId: "T-0001", field: "title", value: "Login page" });
+    chassis.emit("ticket.draft.field", { ticketId: "T-0001", field: "roleId", value: "worker.dev" });
+    const draftState = lastState(emitted, "surface.draft");
+    expect(draftState.liveDraft).toMatchObject({
+      ticketId: "T-0001",
+      field: "roleId",
+      value: "worker.dev",
+      fields: { title: "Login page", roleId: "worker.dev" },
+    });
+
+    chassis.emit("ticket.draft.field", { ticketId: "T-0002", field: "title", value: "Search" });
+    expect(lastState(emitted, "surface.draft").liveDraft).toMatchObject({
+      ticketId: "T-0002",
+      fields: { title: "Search" },
+    });
+
+    chassis.emit("agent.cursor", { agent: "worker.dev", cleared: true });
+    expect(lastState(emitted, "surface.cursor").cursors["worker.dev"]).toBeUndefined();
+  });
+
+  it("supports direct controller pin, move, and idempotent dismissal", () => {
+    const emits: string[] = [];
+    const controller = new SurfaceController({
+      getPanels: () => [pluginPanel],
+      emit: (event) => emits.push(event),
+    });
+    const panel = controller.present("plugin.chem", { focus: { smiles: "CCO" } });
+    expect(controller.getState().panels).toHaveLength(1);
+
+    controller.movePanel("plugin.chem", { x: 24, y: 64, w: 360, h: 300 });
+    expect(controller.getState().panels[0].rect).toEqual({ x: 24, y: 64, w: 360, h: 300 });
+
+    controller.setPinned("plugin.chem", true);
+    expect(controller.dismiss("plugin.chem")).toEqual([]);
+    expect(controller.dismiss()).toEqual([]);
+    expect(controller.getState().panels[0].panelId).toBe(panel.panelId);
+
+    expect(() => controller.movePanel("ghost", { x: 0, y: 0, w: 10, h: 10 })).toThrow(/ghost/);
+    expect(() => controller.present("ghost")).toThrow(/ghost/);
+    expect(emits.filter((event) => event === "surface.changed").length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+interface MockResponse {
+  res: {
+    statusCode: number;
+    setHeader: (name: string, value: string) => void;
+    write: (chunk: string) => boolean;
+    end: (chunk?: string) => void;
+    on: () => MockResponse["res"];
+  };
+  chunks: string[];
+  headers: Record<string, string>;
+  ended: () => boolean;
+  body: () => string;
+}
+
+const makeResponse = (): MockResponse => {
+  const chunks: string[] = [];
+  const headers: Record<string, string> = {};
+  let finished = false;
+  const res: MockResponse["res"] = {
+    statusCode: 0,
+    setHeader: (name, value) => { headers[name.toLowerCase()] = value; },
+    write: (chunk) => { chunks.push(chunk); return true; },
+    end: (chunk) => { if (chunk !== undefined) chunks.push(chunk); finished = true; },
+    on: () => res,
+  };
+  return { res, chunks, headers, ended: () => finished, body: () => chunks.join("") };
+};
+
+const makeRouteHost = () => {
+  const routes = new Map<string, (req: any, res: any) => unknown>();
+  const taps: Array<(html: string) => string> = [];
+  const registered: Array<{ kind: string; path: string }> = [];
+  return {
+    routes,
+    taps,
+    registered,
+    server: {
+      register: (route: { kind: "exact"; path: string; handler: (req: any, res: any) => unknown }) => {
+        registered.push({ kind: route.kind, path: route.path });
+        routes.set(route.path, route.handler);
+        return () => routes.delete(route.path);
+      },
+      tapIndex: (transform: (html: string) => string) => { taps.push(transform); },
+    },
+  };
+};
+
+const makeDeps = (signal: AbortSignal) => {
+  const listeners = new Set<(event: string, payload: unknown) => void>();
+  return {
+    listeners,
+    deps: {
+      getState: () => ({ panels: [{ panelId: "task-board" }], cursors: {}, liveDraft: null }),
+      handleSurface: (body: Record<string, unknown>) => ({
+        ok: true,
+        action: body.action,
+        panelId: body.panelId ?? null,
+      }),
+      listParts: () => [{ id: "overlay-drawer", status: "active" }],
+      onEvent: (listener: (event: string, payload: unknown) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      signal,
+    },
+  };
+};
+
+const request = (method: string, url: string, body?: unknown): Record<string, unknown> => ({ method, url, body });
+
+describe("webServer bridge", () => {
+  it("registers exact JSON routes and injects the API pointer into index.html", () => {
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, makeDeps(new AbortController().signal).deps);
+    expect(bridge.paths).toEqual([
+      `${API_PREFIX}/state`,
+      `${API_PREFIX}/parts`,
+      `${API_PREFIX}/surface`,
+      `${API_PREFIX}/events`,
+    ]);
+    expect(host.registered.every((route) => route.kind === "exact")).toBe(true);
+    expect(host.taps).toHaveLength(1);
+    const html = host.taps[0]("<html><head><title>x</title></head><body></body></html>");
+    expect(html).toContain(`window.__DSH_WORKBENCH_V2_API__ = "${API_PREFIX}"`);
+    expect(html.indexOf("<script>")).toBeLessThan(html.indexOf("</head>"));
+    const already = "<html><head><script>window.__DSH_WORKBENCH_V2_API__ = \"/x\";</script></head></html>";
+    expect(host.taps[0](already)).toBe(already);
+    bridge.dispose();
+  });
+
+  it("serves GET state/parts and POSTs surface actions as JSON", async () => {
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, makeDeps(new AbortController().signal).deps);
+    const state = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), state.res);
+    expect(state.res.statusCode).toBe(200);
+    expect(state.headers["content-type"]).toContain("application/json");
+    expect(JSON.parse(state.body())).toEqual({
+      panels: [{ panelId: "task-board" }],
+      cursors: {},
+      liveDraft: null,
+    });
+
+    const parts = makeResponse();
+    await host.routes.get(`${API_PREFIX}/parts`)!(request("GET", `${API_PREFIX}/parts`), parts.res);
+    expect(JSON.parse(parts.body())).toEqual([{ id: "overlay-drawer", status: "active" }]);
+
+    const surface = makeResponse();
+    await host.routes.get(`${API_PREFIX}/surface`)!(
+      request("POST", `${API_PREFIX}/surface`, { action: "present", panelId: "task-board" }),
+      surface.res,
+    );
+    expect(JSON.parse(surface.body())).toEqual({ ok: true, action: "present", panelId: "task-board" });
+
+    const badJson = makeResponse();
+    await host.routes.get(`${API_PREFIX}/surface`)!(
+      request("POST", `${API_PREFIX}/surface`, "{nope"),
+      badJson.res,
+    );
+    expect(badJson.res.statusCode).toBe(400);
+    expect(JSON.parse(badJson.body()).error).toMatch(/Invalid JSON/);
+
+    const wrongMethod = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("POST", `${API_PREFIX}/state`), wrongMethod.res);
+    expect(wrongMethod.res.statusCode).toBe(405);
+    expect(wrongMethod.headers["allow"]).toBe("GET");
+    bridge.dispose();
+  });
+
+  it("streams SSE events and closes every client automatically on signal.abort()", async () => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    const { deps, listeners } = makeDeps(abort.signal);
+    const bridge = mountWebServerBridge(host.server, deps);
+
+    const events = makeResponse();
+    await host.routes.get(`${API_PREFIX}/events`)!(
+      request("GET", `${API_PREFIX}/events`),
+      events.res,
+    );
+    expect(events.headers["content-type"]).toContain("text/event-stream");
+    expect(events.body()).toContain("retry:");
+    expect(listeners.size).toBe(1);
+
+    for (const listener of listeners) {
+      listener("surface.changed", { panels: [{ panelId: "task-board" }] });
+      listener("agent.cursor", { agent: "worker.dev" });
+    }
+    const stream = events.body();
+    expect(stream).toContain("event: surface.changed");
+    expect(stream).toContain('"panelId":"task-board"');
+    expect(stream).toContain("event: agent.cursor");
+    expect(events.ended()).toBe(false);
+
+    abort.abort();
+    expect(events.ended()).toBe(true);
+    expect(listeners.size).toBe(0);
+    bridge.dispose();
+  });
+
+  it("ends a new SSE connection immediately when the kernel signal is already aborted", async () => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    abort.abort();
+    const bridge = mountWebServerBridge(host.server, makeDeps(abort.signal).deps);
+    const events = makeResponse();
+    await host.routes.get(`${API_PREFIX}/events`)!(
+      request("GET", `${API_PREFIX}/events`),
+      events.res,
+    );
+    expect(events.ended()).toBe(true);
+    bridge.dispose();
+  });
+});
