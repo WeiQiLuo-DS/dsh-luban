@@ -1,4 +1,119 @@
+import { createHash } from "node:crypto";
 import type { CliRouterProfile } from "./profiles.ts";
+
+export interface DshMessageLike {
+  id?: string;
+  role?: string;
+  source?: { kind?: string; [k: string]: unknown };
+  content?: unknown;
+}
+
+const HUMAN_SOURCE_KINDS = new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal"]);
+const SYNTHETIC_USER_TEXT_RE = /^(?:<system-reminder>|Time sampled while preparing turn\b)/i;
+
+export function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "string") parts.push(block);
+    else if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
+      const t = (block as { text?: unknown }).text;
+      if (typeof t === "string" && t) parts.push(t);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+/**
+ * Distinguish real human user messages from DSH's synthetic `role: "user"` injections
+ * (`dsh-time-context` RequestUserInput with no `id`/`source`, `agent-instructions`,
+ * `model-selection`, `working-directory`, `action-cards`, `user-approval`).
+ */
+export function isRealHumanUserMessage(m: DshMessageLike | undefined | null): boolean {
+  if (!m || m.role !== "user") return false;
+  const kind = typeof m.source?.kind === "string" ? m.source.kind : "";
+  if (kind) {
+    if (!HUMAN_SOURCE_KINDS.has(kind)) return false;
+  } else if (!m.id) {
+    return false;
+  }
+  const txt = contentToText(m.content);
+  if (!txt || SYNTHETIC_USER_TEXT_RE.test(txt)) return false;
+  return true;
+}
+
+/** Stable conversation key derived from the first real human user message's immutable DSH id. */
+export function extractConversationKey(messages: DshMessageLike[] = []): string {
+  const firstUser =
+    messages.find((m) => isRealHumanUserMessage(m)) ??
+    messages.find((m) => m?.role === "user" && !SYNTHETIC_USER_TEXT_RE.test(contentToText(m.content)));
+  if (firstUser && typeof firstUser.id === "string" && firstUser.id.trim()) {
+    return firstUser.id.trim();
+  }
+  const text = firstUser ? contentToText(firstUser.content) : "default";
+  return createHash("sha1").update(text.slice(0, 256)).digest("hex").slice(0, 16);
+}
+
+/** Extract all real human user message(s) since the last assistant reply, filtering synthetic tail injections. */
+export function extractLatestUserText(messages: DshMessageLike[] = []): string {
+  const collected: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "assistant" && contentToText(m.content)) break;
+    if (isRealHumanUserMessage(m)) {
+      const txt = contentToText(m.content);
+      if (txt) collected.unshift(txt);
+    }
+  }
+  if (collected.length > 0) return collected.join("\n\n");
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "assistant" && contentToText(m.content)) break;
+    if (m?.role === "user") {
+      const txt = contentToText(m.content);
+      if (txt && !SYNTHETIC_USER_TEXT_RE.test(txt)) return txt;
+    }
+  }
+  return "";
+}
+
+/** Compact local 0ms title generator for DSH auxiliary `purpose` calls (saves external quota). */
+export function makeDeterministicTitle(messages: DshMessageLike[] = []): string {
+  const raw = extractLatestUserText(messages)
+    .replace(/[\r\n]+/g, " ")
+    .replace(/^#+\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "外部路由会话";
+  return raw.length <= 24 ? raw : `${raw.slice(0, 23)}…`;
+}
+
+export function buildFirstTurnPrompt(workspaceDir: string, messages: DshMessageLike[], latestUser: string): string {
+  const dialogue = messages.filter((m) => {
+    if (!m) return false;
+    if (m.role === "assistant") return Boolean(contentToText(m.content));
+    if (m.role === "user") return isRealHumanUserMessage(m);
+    return false;
+  });
+  let priorEnd = dialogue.length;
+  while (priorEnd > 0 && dialogue[priorEnd - 1]?.role === "user") priorEnd -= 1;
+  const historyLines = dialogue
+    .slice(0, priorEnd)
+    .slice(-6)
+    .map((m) => `[${m.role === "user" ? "用户" : "助手"}] ${contentToText(m.content).slice(0, 400)}`)
+    .filter((line) => line.length > 5);
+  const header = [
+    "[DSH 工作台外部路由桥接上下文]",
+    `当前 DSH 项目目录: ${workspaceDir}`,
+    "你正作为主控路由器在 DeepSeek Harness (DSH) 桌面端内与人类直接对话。",
+    "已通过 MCP 挂载 `dsh-workbench-v2` 工作台工具（wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault 等）：",
+    "- 需派发开发任务给 DSH 原生 Worker（Flash Max）时，请调用 `wb_ticket` 建单并启动，或用 `wb_surface` 推送浮动面板；",
+    "- 绝对红线：禁止私自结束/杀死任何非 DSH 的用户软件进程，遇到需要关闭任何软件必须先上报人类确认。",
+  ].join("\n");
+  const priorBlock = historyLines.length > 0 ? `\n\n[切入此路由前的最近对话摘录]\n${historyLines.join("\n")}` : "";
+  return `${header}${priorBlock}\n\n[用户当前消息]\n${latestUser}`;
+}
 
 export interface DshStreamChunk {
   type: "block-start" | "text-delta" | "reasoning-delta" | "block-end" | "usage" | "finish";

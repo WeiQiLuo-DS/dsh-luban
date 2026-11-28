@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentRuntimeDriver, PartDefinition, WorkbenchChassis } from "../../core/contracts.ts";
@@ -10,7 +9,17 @@ import {
   type CliModelEntry,
   type CliRouterProfile,
 } from "./profiles.ts";
+import {
+  buildFirstTurnPrompt,
+  extractConversationKey,
+  extractLatestUserText,
+  isRealHumanUserMessage,
+  makeDeterministicTitle,
+  type DshMessageLike,
+} from "./protocol.ts";
 import { ExternalCliSessionPool, type DshStreamChunk } from "./stream-session.ts";
+
+export { extractConversationKey, extractLatestUserText, isRealHumanUserMessage, makeDeterministicTitle, type DshMessageLike };
 
 export interface DshLlmAdapter {
   providerInfo: (provider: string) => { id: string; name: string };
@@ -55,12 +64,6 @@ export interface DshLlmAdapter {
   stream: (options: DshGenerateOptions) => AsyncGenerator<DshStreamChunk>;
 }
 
-export interface DshMessageLike {
-  id?: string;
-  role?: string;
-  content?: unknown;
-}
-
 export interface DshGenerateOptions {
   provider: string;
   model: string;
@@ -82,73 +85,6 @@ export interface ExternalRouterHub {
 }
 
 const HUB_KEY = Symbol.for("dsh-workbench-v2.external-router-hub");
-
-function contentToText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const block of content) {
-    if (typeof block === "string") parts.push(block);
-    else if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
-      const t = (block as { text?: unknown }).text;
-      if (typeof t === "string" && t) parts.push(t);
-    }
-  }
-  return parts.join("\n").trim();
-}
-
-/** Stable conversation key derived from the first user message's immutable DSH message id. */
-export function extractConversationKey(messages: DshMessageLike[] = []): string {
-  const firstUser = messages.find((m) => m?.role === "user");
-  if (firstUser && typeof firstUser.id === "string" && firstUser.id.trim()) {
-    return firstUser.id.trim();
-  }
-  const text = firstUser ? contentToText(firstUser.content) : "default";
-  return createHash("sha1").update(text.slice(0, 256)).digest("hex").slice(0, 16);
-}
-
-/** Extract the latest user turn text from DSH message history. */
-export function extractLatestUserText(messages: DshMessageLike[] = []): string {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.role === "user") {
-      const txt = contentToText(m.content);
-      if (txt) return txt;
-    }
-  }
-  return "";
-}
-
-/** Compact local 0ms title generator for DSH auxiliary `purpose` calls (saves external quota). */
-export function makeDeterministicTitle(messages: DshMessageLike[] = []): string {
-  const raw = extractLatestUserText(messages)
-    .replace(/[\r\n]+/g, " ")
-    .replace(/^#+\s*/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!raw) return "外部路由会话";
-  return raw.length <= 24 ? raw : `${raw.slice(0, 23)}…`;
-}
-
-function buildFirstTurnPrompt(workspaceDir: string, messages: DshMessageLike[], latestUser: string): string {
-  const historyLines: string[] = [];
-  const prior = messages.filter((m) => m?.role === "user" || m?.role === "assistant").slice(0, -1).slice(-6);
-  for (const m of prior) {
-    const txt = contentToText(m.content);
-    if (!txt) continue;
-    historyLines.push(`[${m.role === "user" ? "用户" : "助手"}] ${txt.slice(0, 400)}`);
-  }
-  const header = [
-    "[DSH 工作台外部路由桥接上下文]",
-    `当前 DSH 项目目录: ${workspaceDir}`,
-    "你正作为主控路由器在 DeepSeek Harness (DSH) 桌面端内与人类直接对话。",
-    "已通过 MCP 挂载 `dsh-workbench-v2` 工作台工具（wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault 等）：",
-    "- 需派发开发任务给 DSH 原生 Worker（Flash Max）时，请调用 `wb_ticket` 建单并启动，或用 `wb_surface` 推送浮动面板；",
-    "- 绝对红线：禁止私自结束/杀死任何非 DSH 的用户软件进程，遇到需要关闭任何软件必须先上报人类确认。",
-  ].join("\n");
-  const priorBlock = historyLines.length > 0 ? `\n\n[切入此路由前的最近对话摘录]\n${historyLines.join("\n")}` : "";
-  return `${header}${priorBlock}\n\n[用户当前消息]\n${latestUser}`;
-}
 
 async function* yieldSingleText(text: string): AsyncGenerator<DshStreamChunk> {
   yield { type: "block-start", index: 0, blockType: "text" };

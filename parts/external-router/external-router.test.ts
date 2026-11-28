@@ -15,7 +15,9 @@ import {
 import {
   externalRouterPart,
   extractConversationKey,
+  extractLatestUserText,
   getExternalRouterHub,
+  isRealHumanUserMessage,
   makeDeterministicTitle,
 } from "./index.ts";
 
@@ -255,7 +257,31 @@ rl.on("line", (line) => {
     await kernel2.dispose();
   });
 
-  it("derives stable conversation keys and clean deterministic titles", () => {
+  it("derives stable conversation keys, filters DSH synthetic user-role injections, and builds clean titles", () => {
+    const dshTurn1 = [
+      { id: "sys-1", role: "user", source: { kind: "agent-instructions" }, content: [{ type: "text", text: "<system-reminder>instructions</system-reminder>" }] },
+      { id: "wd-1", role: "user", source: { kind: "working-directory" }, content: [{ type: "text", text: "The working directory changed." }] },
+      { id: "human-1", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "别人是怎么实现这种桥接的？" }] },
+      // Ephemeral dsh-time-context RequestUserInput (no id, no source)
+      { role: "user", content: [{ type: "text", text: "Time sampled while preparing turn 1, step 1: 2026-11-28 18:30" }] },
+    ];
+    expect(isRealHumanUserMessage(dshTurn1[0])).toBe(false);
+    expect(isRealHumanUserMessage(dshTurn1[1])).toBe(false);
+    expect(isRealHumanUserMessage(dshTurn1[2])).toBe(true);
+    expect(isRealHumanUserMessage(dshTurn1[3])).toBe(false);
+    expect(extractConversationKey(dshTurn1)).toBe("human-1");
+    expect(extractLatestUserText(dshTurn1)).toBe("别人是怎么实现这种桥接的？");
+
+    const dshTurn2 = [
+      ...dshTurn1,
+      { id: "asst-1", role: "assistant", content: [{ type: "text", text: "这是第 1 轮回复" }] },
+      { id: "ms-1", role: "user", source: { kind: "model-selection" }, content: [{ type: "text", text: "Model changed" }] },
+      { id: "human-2", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "再试试第 2 轮正文" }] },
+      { role: "user", content: [{ type: "text", text: "Time sampled while preparing turn 2, step 1: 2026-11-28 18:51" }] },
+    ];
+    expect(extractConversationKey(dshTurn2)).toBe("human-1");
+    expect(extractLatestUserText(dshTurn2)).toBe("再试试第 2 轮正文");
+
     expect(extractConversationKey([{ id: "abc-1", role: "user", content: "hi" }])).toBe("abc-1");
     expect(makeDeterministicTitle([{ role: "user", content: "  ## 测试一个很长很长很长很长很长很长很长很长的标题  " }]).length).toBeLessThanOrEqual(24);
   });
