@@ -17,7 +17,9 @@ export const inject = ["tools"];
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STABLE_TOOLS_KEY = Symbol.for("dsh-workbench-v2.dynamic-tools");
+const STABLE_LLM_KEY = Symbol.for("dsh-workbench-v2.dynamic-llm");
 const DEFAULT_CONFIG_PATH = join(homedir(), ".dsh", "workbench-v2", "config.json");
+const RUNTIME_ENDPOINT_PATH = join(homedir(), ".dsh", "workbench-v2", "runtime-endpoint.json");
 
 async function loadDefineTool() {
   try {
@@ -70,9 +72,20 @@ function readUserConfig(configPath) {
     return {
       disabledParts: Array.isArray(raw.disabledParts) ? raw.disabledParts.filter((x) => typeof x === "string") : [],
       roleModels: raw.roleModels && typeof raw.roleModels === "object" && !Array.isArray(raw.roleModels) ? raw.roleModels : {},
+      externalRouters: Array.isArray(raw.externalRouters) ? raw.externalRouters : undefined,
       workspaceDir: typeof raw.workspaceDir === "string" && raw.workspaceDir.trim() ? raw.workspaceDir.trim() : undefined,
     };
   } catch { return { disabledParts: [], roleModels: {} }; }
+}
+
+function persistRuntimeEndpoint(apiBase, origin, filePath = RUNTIME_ENDPOINT_PATH) {
+  if (!apiBase) return;
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ apiBase, origin, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
+    renameSync(tmp, filePath);
+  } catch { /* best-effort */ }
 }
 
 function writeUserConfig(configPath, data) {
@@ -285,8 +298,60 @@ export function apply(ctx, config = {}) {
   let activeWorkspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? userCfg.workspaceDir ?? process.cwd();
   let lastHostSessionId = null;
   let hostSessionRuntime = null;
+  let hostWebServer = null;
+  let lastKnownApiBase = null;
+  let lastLlmSyncErrors = [];
   const pendingSpawnRoles = [];
   const sessionRoleCache = new Map();
+  if (!globalThis[STABLE_LLM_KEY]) globalThis[STABLE_LLM_KEY] = new Map();
+  const llmAdapterHandles = globalThis[STABLE_LLM_KEY];
+
+  /** Always prefer immortal `ctx.root.get("llm")` so effects never bind to a transient `ctx.inject` fork. */
+  const resolveLlmService = (fallback) =>
+    ctx?.root?.get?.("llm") ?? ctx?.get?.("llm") ?? ctx?.llm ?? fallback ?? null;
+
+  const resolveApiBase = () => {
+    if (hostWebServer) {
+      try {
+        const origin = typeof hostWebServer.getOrigin === "function"
+          ? hostWebServer.getOrigin()
+          : (typeof hostWebServer.port === "number" ? `http://${hostWebServer.host || "127.0.0.1"}:${hostWebServer.port}` : null);
+        if (origin) {
+          const apiBase = `${origin.replace(/\/+$/, "")}/api/workbench-v2`;
+          if (apiBase !== lastKnownApiBase) {
+            lastKnownApiBase = apiBase;
+            persistRuntimeEndpoint(apiBase, origin);
+          }
+          return apiBase;
+        }
+      } catch { /* webServer not listening yet */ }
+    }
+    return lastKnownApiBase;
+  };
+
+  function disposeHostLlmAdapters() {
+    for (const dispose of llmAdapterHandles.values()) {
+      try { dispose?.(); } catch { /* ignore */ }
+    }
+    llmAdapterHandles.clear();
+  }
+
+  function syncHostLlmAdapters(kernel, fallbackLlm) {
+    const llmSvc = resolveLlmService(fallbackLlm);
+    if (!llmSvc || typeof llmSvc.registerAdapter !== "function") return;
+    disposeHostLlmAdapters();
+    lastLlmSyncErrors = [];
+    const adapters = typeof kernel?.getLlmAdapters === "function" ? kernel.getLlmAdapters() : [];
+    for (const entry of adapters) {
+      if (!entry?.provider || !entry?.adapter) continue;
+      try {
+        const handle = llmSvc.registerAdapter([entry.provider], entry.adapter);
+        if (typeof handle === "function") llmAdapterHandles.set(entry.provider, handle);
+      } catch (err) {
+        lastLlmSyncErrors.push(`${entry.provider}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
 
   const toolsSvc = ctx?.root?.get?.("tools") ?? ctx?.get?.("tools") ?? ctx?.tools;
   if (!globalThis[STABLE_TOOLS_KEY]) globalThis[STABLE_TOOLS_KEY] = new Map();
@@ -349,17 +414,46 @@ export function apply(ctx, config = {}) {
     workspaceDir: activeWorkspaceDir,
     disabledParts: cfg.disabledParts,
     sessionRuntime: resolveSessionRuntime() ?? undefined,
-    config: { ...config, roleModels: cfg.roleModels, disabledParts: cfg.disabledParts },
+    config: {
+      ...config,
+      roleModels: cfg.roleModels,
+      disabledParts: cfg.disabledParts,
+      ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
+      pkgRoot: PKG_ROOT,
+      getApiBase: resolveApiBase,
+    },
   });
 
   const webServerHandlers = {
-    getConfig: () => ({
-      ...readUserConfig(configPath),
-      workspaceDir: activeWorkspaceDir,
-      lastSessionId: lastHostSessionId,
-      sessionControllerReady: Boolean(resolveSessionRuntime()),
-      configPath,
-    }),
+    getConfig: async () => {
+      const llmSvc = resolveLlmService();
+      let hostLlmProviders = [];
+      let registeredModelsCount = {};
+      try {
+        if (typeof llmSvc?.listProviders === "function") hostLlmProviders = llmSvc.listProviders();
+        if (typeof llmSvc?.listModels === "function") {
+          for (const pid of llmAdapterHandles.keys()) {
+            try {
+              const list = await llmSvc.listModels(pid);
+              registeredModelsCount[pid] = Array.isArray(list) ? list.length : 0;
+            } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+      return {
+        ...readUserConfig(configPath),
+        workspaceDir: activeWorkspaceDir,
+        lastSessionId: lastHostSessionId,
+        sessionControllerReady: Boolean(resolveSessionRuntime()),
+        llmReady: Boolean(llmSvc && typeof llmSvc.registerAdapter === "function"),
+        registeredLlmProviders: [...llmAdapterHandles.keys()],
+        registeredModelsCount,
+        hostLlmProviders,
+        llmSyncErrors: lastLlmSyncErrors,
+        apiBase: resolveApiBase(),
+        configPath,
+      };
+    },
     async togglePart(body) {
       const partId = typeof body.partId === "string" ? body.partId.trim() : "";
       const enabled = Boolean(body.enabled);
@@ -405,7 +499,10 @@ export function apply(ctx, config = {}) {
   const loader = createBootloader({
     distDir,
     bootOptions: buildBootOpts(userCfg),
-    onKernelReady: syncHostTools,
+    onKernelReady: (kernel) => {
+      syncHostTools(kernel);
+      syncHostLlmAdapters(kernel);
+    },
     webServerHandlers,
   });
 
@@ -452,12 +549,31 @@ export function apply(ctx, config = {}) {
       }
       return typeof next === "function" ? next() : undefined;
     });
-    ctx.on("dispose", () => void loader.stop());
+    ctx.on("dispose", () => {
+      disposeHostLlmAdapters();
+      void loader.stop();
+    });
   }
-  process.once("beforeExit", () => void loader.stop());
+  process.once("beforeExit", () => {
+    disposeHostLlmAdapters();
+    void loader.stop();
+  });
 
   if (typeof ctx?.inject === "function") {
-    ctx.inject(["webServer"], (scoped) => { if (scoped?.webServer) loader.attachWebServer(scoped.webServer); });
+    ctx.inject(["webServer"], (scoped) => {
+      if (!scoped?.webServer) return;
+      hostWebServer = scoped.webServer;
+      loader.attachWebServer(scoped.webServer);
+      resolveApiBase();
+      for (const delay of [1000, 3000, 8000]) {
+        const t = setTimeout(() => { resolveApiBase(); }, delay);
+        t.unref?.();
+      }
+    });
+    ctx.inject(["llm"], (scoped) => {
+      if (!scoped?.llm) return;
+      syncHostLlmAdapters(loader.getKernel(), scoped.llm);
+    });
     ctx.inject(["sessionController"], (scoped) => {
       const rt = createDshSessionRuntime(scoped?.sessionController, (roleId) => { if (roleId) pendingSpawnRoles.push(roleId); });
       if (!rt) return;

@@ -175,6 +175,18 @@
       ],
       "standalone": true,
       "path": "parts/virtual-cursors"
+    },
+    {
+      "id": "external-router",
+      "name": "外部 CLI 路由适配器",
+      "summary": "免海外 API Key 的可插拔外部 CLI 路由层：自动发现本机 Antigravity (agy) / Claude 等官方 CLI 并注册为 DSH 原生模型提供方，同时经 MCP 反哺工作台工具与派单能力。",
+      "requires": [],
+      "provides": [
+        "llm:external-cli",
+        "runtime:external.cli"
+      ],
+      "standalone": true,
+      "path": "parts/external-router"
     }
   ],
   "tools": [

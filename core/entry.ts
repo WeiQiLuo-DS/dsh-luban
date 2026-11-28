@@ -19,8 +19,10 @@ import { executionGuardPart, getExecutionGuard } from "../parts/execution-guard/
 import { overlayDrawerPart, mountWebServerBridge, setActiveSurfaceClients } from "../parts/overlay-drawer/index.ts";
 import type { BridgeDeps } from "../parts/overlay-drawer/index.ts";
 import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
+import { externalRouterPart, getExternalRouterHub } from "../parts/external-router/index.ts";
+import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
 
-/** Canonical 13 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 14 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -35,6 +37,7 @@ export const ALL_PARTS: PartDefinition[] = [
   executionGuardPart,
   overlayDrawerPart,
   virtualCursorsPart,
+  externalRouterPart,
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -63,6 +66,7 @@ export interface WorkbenchKernel extends KernelRuntime {
   resolveRoleForSession: (sessionId: string) => RoleProvider | undefined;
   checkToolCall: (sessionId: string, toolName: string, args?: Record<string, unknown>) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
+  getLlmAdapters: () => RegisteredLlmAdapterEntry[];
   seedDropinExamples: () => string[];
   buildPulse: (actor: string, now?: Date) => string;
 }
@@ -126,6 +130,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
           workspaceDir: opts.workspaceDir,
           panels: chassis.getPanels().map((p) => ({ id: p.id, title: p.title, group: p.group, icon: p.icon, whenToShow: p.whenToShow })),
           parts: listAllParts(),
+          tools: chassis.getTools().map((t) => ({ name: t.name, description: t.description, roles: t.roles, parameters: t.parameters })),
           roles: chassis.getRoles().map((r) => ({ id: r.id, name: r.name, category: r.category, icon: r.icon, color: r.color, model: r.runtime.model ?? null })),
           sessions: orchestrator ? orchestrator.snapshot().sessions : {},
           timelineTail: chassis.timeline.readAll().slice(-40),
@@ -171,6 +176,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       return guard.checkToolCall(sid, toolName, args);
     },
     getOrchestrator: () => orchestrator,
+    getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
     seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),
     buildPulse(actor, now) {
       return pulseTracker.buildPulse(actor, now);

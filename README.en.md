@@ -71,18 +71,20 @@ Instead of relying on expensive flagship models or bloated *"do NOT do X"* promp
    - On project switch, blueprint approval, or DSH's native `contextPressure` threshold, `RotationEngine` rotates to a clean session bootstrapped strictly from disk truth (gracefully degrading if the old session times out or crashes).
 4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, surviving exceptions, attaching visual images via `show_image(path)`, and spilling outputs over 16 KiB to disk automatically.
 
-> **Dogfooded in production**: All 11 parts in this repository (~4,500 production LOC + ~4,000 test LOC) were implemented in parallel inside real DSH by **DeepSeek V4.1-Flash Max** workers using this exact ticket protocol.
+> **Dogfooded in production**: All 14 parts in this repository (including the zero-overseas-API `external-router` CLI adapter) and the sandbox-faithful floating overlay UI were verified live inside real DSH Desktop with **DeepSeek V4.1-Flash Max** workers and black-box QA.
 
 ---
 
-## 5. "Everything is a Part": Use Whole or Cherry-Pick One
+## 5. "Everything is a Part": Use Whole, Hot-Add One File, or Cherry-Pick One
 
-Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 11 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
+Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 14 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
 
-- **Use the whole workbench**: Toggle any part on or off in config; disabled parts consume zero memory and zero prompt tokens.
-- **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need (e.g., `parts/python-runtime`, `parts/temporal-pulse`, or `parts/overlay-drawer`) straight into their own workbench.
+- **Use the whole workbench**: Toggle any part on or off live in DSH **Settings → Workbench**; disabled parts dispose their DSH tool/LLM registrations immediately (0 ghost tools, 0 token overhead).
+- **Drop-in single-file parts**: Drop a single `.mjs`/`.ts` or `# @wb-part` `.py` file into `.workbench/parts/` for instant zero-compile registration.
+- **Pluggable zero-API external CLI router**: Auto-detects locally authenticated CLIs (such as official Antigravity `agy` or Claude Code CLI) and registers them natively into DSH's model picker via `ctx.llm.registerAdapter`, while mirroring live `wb_*` workbench tools back over MCP so an external flagship router can dispatch native DSH Flash Max Workers & QA.
+- **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need straight into their own workbench.
 
-### All 11 Standard Parts
+### All 14 Standard Parts
 
 | Part ID | Path | Responsibility | External Requirements |
 |---|---|---|---|
@@ -90,13 +92,16 @@ Inspired by the *"Everything is a Part"* philosophy, the repository is organized
 | `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | Single-tool persistent Python interpreter (`boot.py`): persistent globals/cwd, exception recovery, `show_image`, 16 KiB spill | `python` (stays cleanly inactive if absent) |
 | `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | Human-editable plain-text memory (`USER.md`, `wiki/*.md`, `journal.jsonl`) + disposable Node 24 FTS5 index (including local doc folders) | None (Node 24 built-in `node:sqlite`) |
 | `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | Tail-mounted `<temporal-pulse>` cursor tracker + `wb_sync` directed/broadcast sync + stale draft alerts | None |
-| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` intersection confinement | None |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` confinement (blocks worker/QA human-interruption tools) | None |
 | `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions, 4-directory ticket board, zero-translation dispatch, intervention | None |
-| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, 2-line header + unbounded prose round-tripping, hard `missingBlocks` pass gate, `done/` archival | None |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, No-Mock-Pass & no self-built exam-room gate, 2-line header + unbounded prose, `done/` archival | None |
 | `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | Native `contextPressure` check, 4-step atomic rotation, crash/timeout degraded fallback, zero-source QA bootstrap packs | None |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, idempotent coordinator/worker bring-up, lazy black-box QA, pluggable `AgentRuntimeDriver` selection | None (built-in driver degrades gracefully until a host runtime is attached) |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, native DSH `webServer` JSON + SSE bridge | None |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | Multimodal preview registry (HTML/image/Markdown), cursor & live-draft state machines, DSH native `shell.overlay` client UI | None |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, coordinator/worker `steer` dispatch, lazy black-box QA, cross-process lock, pluggable `AgentRuntimeDriver` | None |
+| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | Zero-compile drop-in slot discovering `.mjs`/`.ts` and `# @wb-part` `.py` files under `.workbench/parts/` | None (`.py` needs local `python`) |
+| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | Zero-bureaucracy mechanical guard: unconditional human-approval gate for killing processes, repeat/stall breakers, pre-write syntax check | None |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, native DSH `webServer` JSON + SSE bridge, honest render receipts | None |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px drawer popover, draggable/resizable/pinnable glassmorphic windows, Figma cursors, native DSH `settings.section` console | None |
+| `external-router` | [`parts/external-router/`](parts/external-router/) | Zero-overseas-API pluggable external CLI router (`agy` / `claude` / custom): persistent `stream-json` pool registered via `ctx.llm.registerAdapter` + live MCP workbench bridge | Locally authenticated CLI (silently skipped if absent) |
 
 ---
 
@@ -111,7 +116,7 @@ flowchart LR
 
     subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
         Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
-        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 11 Independent Parts"]
+        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 14 Independent Parts"]
         Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
     end
 
@@ -166,7 +171,7 @@ Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) dire
 npm install
 npm run verify
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (13 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (16 suites / 146 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
 
 ### Option 3: Mount Inside DeepSeek Harness (DSH)
 - **Headless CLI smoke test (zero changes to existing profiles)**:
@@ -189,7 +194,7 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
 dsh-workbench-v2/
 ├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
 ├── core/                        # Thin chassis (4 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
-├── parts/                       # 11 zero-coupling standalone parts
+├── parts/                       # 14 zero-coupling standalone parts
 ├── client/index.js              # Built DSH native shell.overlay client bundle
 ├── parts-manifest.json          # Auto-generated machine-readable part & tool catalog
 ├── scripts/                     # esbuild release pipeline & cross-part architecture checker

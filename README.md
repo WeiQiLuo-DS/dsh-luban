@@ -77,19 +77,19 @@
 - **不放水的真机黑盒验收铁律**：  
   ① **考生不得自建考场**（QA 严禁直接复用执行层自编的模拟后端或假夹具）；② **替身环境永不签发最终 `pass`**（仅用 Mock 跑通最高算逻辑自检，未在真实宿主/真实下游验真的链路必须显式挂起待真机复核）。
 
-> **真实检验**：本仓库内的全部 13 个核心业务零件，以及按定稿沙盘重构的独立浮窗客户端 UI，均已在真实 DSH 桌面端与 `DeepSeek V4.1-Flash Max` 上跑通全量验收。
+> **真实检验**：本仓库内的全部 14 个核心业务零件（含免海外 API Key 的 `external-router` 外部 CLI 路由适配器），以及按定稿沙盘重构的独立浮窗客户端 UI，均已在真实 DSH 桌面端与 `DeepSeek V4.1-Flash Max` 上跑通全量验收。
 
 ---
 
 ## 五、「一切皆零件」：既能整套用、也能单文件热加、也能只拆走 1 块
 
-受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 13 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
+受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 14 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
 
 - **整装使用 + 人类一键开关**：默认全套开箱即用；打开 DSH 原生 **「设置 → 工作台」** 或右下角抽屉 `⚙ 设置与零件`，人随时可以逐个启停任意零件，关掉的零件会**立刻从 DSH 原生工具表注销（0 工具残留、0 token 消耗）**；
 - **单文件扔进即成原生零件（Drop-in）**：想加自己的新能力，不需要改核心代码或重新编译——往 `.workbench/parts/` 扔 1 个 `.mjs`/`.ts` 或带 3 行 `# @wb-part` 声明头的 `.py` 文件（槽内自带 15 行样板），立刻自动成为原生工具并出现在设置页开关；
 - **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力，直接读根目录 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
 
-### 13 个标准零件总览
+### 14 个标准零件总览
 
 | 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
@@ -106,6 +106,7 @@
 | `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零填表纯机械防线：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接 | 无 |
 | `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、DSH `webServer` 桥接与诚实前端渲染回执（0 连接绝不谎报成功） | 无 |
 | `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉选单、独立可拖缩钉住毛玻璃浮窗、Figma 虚拟光标与 DSH 原生 `settings.section` 人类设置页 | 无 |
+| `external-router` | [`parts/external-router/`](parts/external-router/) | 免海外 API Key 外部 CLI 路由适配器：自动发现本机 `agy` / `claude` 或自定义 CLI，经 DSH `ctx.llm.registerAdapter` 进入原生模型下拉框，单进程长连接复缓存并经 MCP 反哺 `wb_*` 派单工具 | 本机已登录对应 CLI（未装则静默跳过） |
 
 ---
 
@@ -120,7 +121,7 @@ flowchart LR
 
     subgraph Boot["2. 静态保护壳 + 无状态可热切内核"]
         Shell["静态外壳 loader/index.js\n根上下文稳定注册 · 在途排队 · 200ms 崩溃回滚"]
-        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 11 个独立零件"]
+        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 14 个独立零件"]
         Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 个人纯文本")]
     end
 
@@ -180,7 +181,7 @@ sandbox/tabletop-v2-sandbox.html
 npm install
 npm run verify
 ```
-约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（13 个测试套件 / 132 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
+约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（16 个测试套件 / 146 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
 
 ### 方式 3：作为原生插件挂入 DSH
 - **无头命令行试用（不改动你现有 DSH 配置）**：新建一个临时 patch 文件：
@@ -203,7 +204,7 @@ npm run verify
 dsh-workbench-v2/
 ├── loader/index.js              # 静态保护壳（根上下文稳定注册 + 原子热切 + 自动回滚）
 ├── core/                        # 极薄底板（4 大接口契约、timeline.jsonl 脊柱、内核装配与端到端测试）
-├── parts/                       # 11 个零横向耦合独立零件（可整装、可开关、可单件拆走）
+├── parts/                       # 14 个零横向耦合独立零件（可整装、可开关、可单件拆走）
 ├── client/index.js              # 构建输出的 DSH 原生 shell.overlay 前端悬浮层
 ├── parts-manifest.json          # 构建自动生成的机读零件与工具总表
 ├── scripts/                     # esbuild 打包脚本与零件零耦合门禁检查器
