@@ -157,9 +157,9 @@ const mount = (chassis: WorkbenchChassis): void => {
 
 export const virtualCursorsPart: PartDefinition = {
   id: "virtual-cursors",
-  name: "Virtual Cursors & Live Drafts",
+  name: "虚拟光标、实时草稿与人类设置页",
   summary:
-    "Semantic-anchor virtual cursors, streaming live-draft aggregation, and a multimodal preview registry mounted through DSH shell.overlay.",
+    "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
   requires: [],
   provides: [
     "panel:virtual-cursors", "preview:multimodal", "event:agent.cursor",

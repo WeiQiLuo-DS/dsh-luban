@@ -70,82 +70,85 @@ export class SessionOrchestrator {
   }
 
   ensure(input: EnsureInput = {}): Promise<EnsureResult> {
-    return this.serialized(async () => {
-      const result: EnsureResult = {
-        ok: true,
-        degraded: false,
-        hostAttached: this.hostAttached,
-        bound: [],
-        spawned: [],
-        reused: [],
-        failed: [],
-      };
-      if (this.disposed) {
-        result.degraded = true;
-        result.ok = false;
-        return result;
-      }
-      const model = normalizeModel(input.model);
-      if (model) this.hostModel = model;
-      const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
-      if (sessionId) {
-        this.hostAttached = true;
-        const existing = this.store.getSession(sessionId);
-        if (existing) {
-          if (existing.roleId === this.coordinatorRoleId) {
-            result.reused.push(toSessionRecord(existing, sessionId));
-          } else {
-            this.addFailure(
-              result,
-              this.failure(
-                this.coordinatorRoleId,
-                "bind",
-                `Host session "${sessionId}" is already bound to role "${existing.roleId}".`,
-                undefined,
-                sessionId,
-              ),
-            );
-          }
-        } else {
-          try {
-            const { binding, created } = this.store.bind(sessionId, this.coordinatorRoleId, this.hostModel);
-            if (created) {
-              result.bound.push(toSessionRecord(binding, sessionId));
-              this.persist(result);
-              this.record(
-                "session.bound",
-                { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model },
-                `Bound host session ${sessionId} to ${this.coordinatorRoleId}`,
+    return this.serialized(() =>
+      this.store.withLock(async () => {
+        const result: EnsureResult = {
+          ok: true,
+          degraded: false,
+          hostAttached: this.hostAttached,
+          bound: [],
+          spawned: [],
+          reused: [],
+          failed: [],
+        };
+        if (this.disposed) {
+          result.degraded = true;
+          result.ok = false;
+          return result;
+        }
+        const model = normalizeModel(input.model);
+        if (model) this.hostModel = model;
+        const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+        if (sessionId) {
+          this.hostAttached = true;
+          const existing = this.store.getSession(sessionId);
+          if (existing) {
+            if (existing.roleId === this.coordinatorRoleId) {
+              if (this.store.backfillModel(sessionId, this.hostModel)) this.persist(result);
+              result.reused.push(toSessionRecord(existing, sessionId));
+            } else {
+              this.addFailure(
+                result,
+                this.failure(
+                  this.coordinatorRoleId,
+                  "bind",
+                  `Host session "${sessionId}" is already bound to role "${existing.roleId}".`,
+                  undefined,
+                  sessionId,
+                ),
               );
             }
-          } catch (error) {
-            this.addFailure(
-              result,
-              this.failure(this.coordinatorRoleId, "bind", messageOf(error), undefined, sessionId),
-            );
+          } else {
+            try {
+              const { binding, created } = this.store.bind(sessionId, this.coordinatorRoleId, this.hostModel);
+              if (created) {
+                result.bound.push(toSessionRecord(binding, sessionId));
+                this.persist(result);
+                this.record(
+                  "session.bound",
+                  { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model },
+                  `Bound host session ${sessionId} to ${this.coordinatorRoleId}`,
+                );
+              }
+            } catch (error) {
+              this.addFailure(
+                result,
+                this.failure(this.coordinatorRoleId, "bind", messageOf(error), undefined, sessionId),
+              );
+            }
           }
         }
-      }
-      result.hostAttached = this.hostAttached;
-      if (!this.hostAttached) {
-        result.degraded = true;
+        result.hostAttached = this.hostAttached;
+        if (!this.hostAttached) {
+          result.degraded = true;
+          result.ok = result.failed.length === 0;
+          return result;
+        }
+        if (!this.store.findForRole(this.coordinatorRoleId)) {
+          await this.ensureRole(this.coordinatorRoleId, "coordinator", [], result);
+        }
+        await this.ensureRole(this.workerRoleId, "worker", [], result);
+        const sync = await this.syncLocked();
+        result.spawned.push(...sync.spawned);
+        for (const failure of sync.failed) this.addFailure(result, failure, false);
         result.ok = result.failed.length === 0;
         return result;
-      }
-      if (!this.store.findForRole(this.coordinatorRoleId)) {
-        await this.ensureRole(this.coordinatorRoleId, "coordinator", [], result);
-      }
-      await this.ensureRole(this.workerRoleId, "worker", [], result);
-      const sync = await this.syncLocked();
-      result.spawned.push(...sync.spawned);
-      for (const failure of sync.failed) this.addFailure(result, failure, false);
-      result.ok = result.failed.length === 0;
-      return result;
-    });
+      }),
+    );
   }
 
   sync(): Promise<SyncResult> {
-    return this.serialized(() => this.syncLocked());
+    return this.serialized(() => this.store.withLock(() => this.syncLocked()));
   }
 
   startWatching(intervalMs = this.watchIntervalMs): void {
@@ -207,9 +210,13 @@ export class SessionOrchestrator {
       if (outcome.record) {
         result.spawned.push(outcome.record);
         result.qaSessionId = outcome.record.sessionId;
-        result.notified = tickets.map((ticket) => ticket.ticketId);
         this.lastQaFailure = "";
         if (outcome.created) this.announceSpawn(outcome.record, "lazy-qa");
+        const notifyFailed = outcome.failures.some((f) => f.phase === "notify");
+        if (!notifyFailed) {
+          result.notified = tickets.map((ticket) => ticket.ticketId);
+          for (const ticket of tickets) this.notified.set(ticket.ticketId, ticket.stamp);
+        }
       }
       for (const failure of outcome.failures) {
         result.failed.push(failure);
@@ -219,7 +226,6 @@ export class SessionOrchestrator {
           this.recordFailure(failure);
         }
       }
-      for (const ticket of tickets) this.notified.set(ticket.ticketId, ticket.stamp);
       return result;
     }
     result.qaSessionId = active.sessionId;
@@ -245,6 +251,7 @@ export class SessionOrchestrator {
     if (failure) {
       result.failed.push(failure);
       this.recordFailure(failure);
+      return result;
     }
     result.notified = pending.map((ticket) => ticket.ticketId);
     for (const ticket of pending) this.notified.set(ticket.ticketId, ticket.stamp);
@@ -296,13 +303,7 @@ export class SessionOrchestrator {
     driverId?: string,
     sessionId?: string,
   ): SessionFailure {
-    return {
-      roleId,
-      phase,
-      message,
-      ...(driverId ? { driverId } : {}),
-      ...(sessionId ? { sessionId } : {}),
-    };
+    return { roleId, phase, message, ...(driverId ? { driverId } : {}), ...(sessionId ? { sessionId } : {}) };
   }
 
   private addFailure(result: EnsureResult, failure: SessionFailure, log = true): void {
@@ -311,34 +312,12 @@ export class SessionOrchestrator {
   }
 
   private recordFailure(failure: SessionFailure): void {
-    this.record(
-      "session.failed",
-      { ...failure },
-      `Session failed for ${failure.roleId} (${failure.phase}): ${failure.message}`,
-    );
+    this.record("session.failed", { ...failure }, `Session failed for ${failure.roleId} (${failure.phase}): ${failure.message}`);
   }
 
-  private record(
-    event: "session.bound" | "session.spawned" | "session.failed",
-    data: Record<string, unknown>,
-    summary: string,
-  ): void {
+  private record(event: "session.bound" | "session.spawned" | "session.failed", data: Record<string, unknown>, summary: string): void {
     const payload = { event, at: new Date().toISOString(), ...data };
-    try {
-      this.options.timeline.append({
-        kind: "system",
-        topic: event,
-        actor: "session-orchestrator",
-        summary,
-        data: payload,
-      });
-    } catch {
-      // Timeline persistence must never break orchestration.
-    }
-    try {
-      this.options.emit?.(event, payload);
-    } catch {
-      // UI listeners are isolated from orchestration.
-    }
+    try { this.options.timeline.append({ kind: "system", topic: event, actor: "session-orchestrator", summary, data: payload }); } catch { /* isolated */ }
+    try { this.options.emit?.(event, payload); } catch { /* isolated */ }
   }
 }

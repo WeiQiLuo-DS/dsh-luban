@@ -235,8 +235,8 @@ export function createNoneDriver(): IsolationDriver {
 
 export const worktreeIsolationPart: PartDefinition = {
   id: "worktree-isolation",
-  name: "Worktree Isolation",
-  summary: "Git worktree, shadow-directory, and shared-workspace isolation drivers.",
+  name: "执行隔离工作区",
+  summary: "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，以及 16 KiB 长输出防爆盘机制。",
   requires: [],
   provides: ["isolation:git-worktree", "isolation:shadow-dir", "isolation:none"],
   standalone: true,

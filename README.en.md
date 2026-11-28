@@ -1,0 +1,212 @@
+# dsh-workbench-v2
+
+<p>
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.md"><strong>English</strong></a> ·
+  <a href="parts-manifest.json">Parts Manifest (JSON)</a> ·
+  <a href="docs/blueprint.md">Architecture Summary</a>
+</p>
+
+> **An open-source multi-agent collaboration workbench plugin for DeepSeek Harness (DSH).**
+> Stays invisible during everyday chat; expands floating panels on demand when tackling complex projects, delegating work across three clearly separated agent roles with black-box QA.
+
+---
+
+## 1. What Is This?
+
+A single AI chat window works great for quick questions, but falls apart on full multi-file projects: decisions get forgotten after context compaction, parallel edits collide, and the same agent that wrote the code rubber-stamps its own work.
+
+**`dsh-workbench-v2`** is a native plugin for **DeepSeek Harness (DSH)** with **zero third-party runtime dependencies** (running purely on Node 24 shipped with DSH). It presents two faces:
+
+- **For everyday tasks**: Effectively invisible — **0 buttons** added to DSH's native topbar, sidebar, or composer, leaving only a single translucent bottom-right Drawer capsule.
+- **For complex projects**: Splits the work across **three distinct agent roles** and surfaces only the relevant floating panels (Prototype Preview, Blueprint, Task Board, Activity Stream) on demand so you can monitor progress and steer at any time.
+
+---
+
+## 2. Meet the Three Roles First
+
+Think of the workbench as a small engineering team — a project lead, builders, and an independent tester:
+
+| Role | What It Does | What It **Physically Cannot** Do |
+|---|---|---|
+| **Coordinator** | Talks with you to clarify goals, jots down rough drafts, finalizes the blueprint, dispatches tickets, and tracks progress. | **Has no source-code editing tools** — cannot quietly hack the codebase itself; must dispatch tickets. |
+| **Workers (parallel × N)** | Each takes one ticket: software workers edit inside their own isolated directory copy so parallel edits never collide; research/data workers run inside a single persistent Python interpreter (`wb_python`) to compute and inspect plots. Submits a usage guide when done. | **Cannot touch the main repo, other workers' sandboxes, or workbench state files.** |
+| **QA Reviewer (Black-Box)** | Tests deliverables strictly from a real user's perspective and writes an unbounded prose review report. If any core path was not actually exercised, the engine refuses a `pass` verdict. | **Has no source-code read tools** — forced to test real behavior instead of skimming code. |
+
+---
+
+## 3. What Using It Feels Like (Step by Step)
+
+### 1. Everyday Chat: Zero Clutter
+Use DSH exactly as before. Panels only appear when you open the bottom-right Drawer capsule or start a multi-step project.
+
+### 2. Planning & Sign-Off: Scratchpad → Prototype → Blueprint
+- **Rough ideas go to Scratchpad**: Unsettled ideas during discussion are captured in the Scratchpad without polluting the confirmed blueprint or getting lost to context compaction.
+- **Approve the prototype, lock the blueprint**: Preview interactive versions in the Prototype Preview panel before signing off. Every confirmed blueprint node locks down the deliverable along **three plain-language axes**:
+  1. **Form**: What it looks like, which native module/interface it belongs to, and which approved prototype it binds to.
+  2. **Scenario**: How a real user uses it end to end, what feedback they see, and how the flow concludes.
+  3. **Capability**: Exact actions and real data/state transitions it must perform.
+
+### 3. Dispatch, Live Visibility & Mid-Task Steering
+- **Mechanical zero-translation tickets**: To dispatch, the Coordinator simply chooses a confirmed blueprint node and a worker role. The engine assembles the verbatim three-axis spec and prototype link directly from disk — eliminating telephone-game drift.
+- **Live board & virtual cursors**: The Task Board projects four directory-backed columns (`Backlog` / `In Progress` / `In Review` / `Done`) plus live ticket-drafting fields and semantic-anchor SVG agent cursors.
+- **Direct intervention**: Spot a worker drifting? Click it on the board to intervene — the backend atomically appends `[用户追加 | timestamp] <your exact words>` to `ticket.md` before steering the worker, and QA verifies every appended requirement.
+
+### 4. Black-Box Verification & Clean Desktop
+- Workers submit a black-box `usage-guide.md` (`wb_submit`) to move tickets into `In Review`.
+- The project-resident QA Reviewer exercises the deliverable and submits `wb_review` (2-line machine header + full user-perspective prose). `pass` archives the ticket to `Done`; `fail` or `blocked` routes back to the Coordinator.
+- When a topic ends, temporary panels auto-dismiss while any panel you clicked **📌 Pin** on stays put.
+
+---
+
+## 4. Why Fast, Inexpensive Flash Models Stay Reliable Here
+
+Instead of relying on expensive flagship models or bloated *"do NOT do X"* prompt checklists, the workbench relies on four structural mechanisms:
+
+1. **Physical capability confinement**: Role boundaries are enforced through DSH's native `tools.restrict` — unavailable actions simply do not exist in the agent's tool menu.
+2. **Three-axis blueprints + zero-translation compilation**: Removing LLM rewriting between blueprint approval and worker dispatch removes the largest source of drift.
+3. **Cache-friendly temporal sync & automatic session rotation**:
+   - System prompts and boot memory stay byte-frozen to maximize Prompt KV Cache hits.
+   - Cross-agent messages (`wb_sync`) and elapsed time append strictly at the tail of the latest turn as a compact `<temporal-pulse>` drawn from a single append-only `timeline.jsonl` — no inbox polling required.
+   - On project switch, blueprint approval, or DSH's native `contextPressure` threshold, `RotationEngine` rotates to a clean session bootstrapped strictly from disk truth (gracefully degrading if the old session times out or crashes).
+4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, surviving exceptions, attaching visual images via `show_image(path)`, and spilling outputs over 16 KiB to disk automatically.
+
+> **Dogfooded in production**: All 11 parts in this repository (~4,500 production LOC + ~4,000 test LOC) were implemented in parallel inside real DSH by **DeepSeek V4.1-Flash Max** workers using this exact ticket protocol.
+
+---
+
+## 5. "Everything is a Part": Use Whole or Cherry-Pick One
+
+Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 11 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
+
+- **Use the whole workbench**: Toggle any part on or off in config; disabled parts consume zero memory and zero prompt tokens.
+- **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need (e.g., `parts/python-runtime`, `parts/temporal-pulse`, or `parts/overlay-drawer`) straight into their own workbench.
+
+### All 11 Standard Parts
+
+| Part ID | Path | Responsibility | External Requirements |
+|---|---|---|---|
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / `shadow-dir` / `none` isolation drivers + 16 KiB strict-UTF-8 output spilling | None (uses worktree when Git is present) |
+| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | Single-tool persistent Python interpreter (`boot.py`): persistent globals/cwd, exception recovery, `show_image`, 16 KiB spill | `python` (stays cleanly inactive if absent) |
+| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | Human-editable plain-text memory (`USER.md`, `wiki/*.md`, `journal.jsonl`) + disposable Node 24 FTS5 index (including local doc folders) | None (Node 24 built-in `node:sqlite`) |
+| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | Tail-mounted `<temporal-pulse>` cursor tracker + `wb_sync` directed/broadcast sync + stale draft alerts | None |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` intersection confinement | None |
+| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions, 4-directory ticket board, zero-translation dispatch, intervention | None |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, 2-line header + unbounded prose round-tripping, hard `missingBlocks` pass gate, `done/` archival | None |
+| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | Native `contextPressure` check, 4-step atomic rotation, crash/timeout degraded fallback, zero-source QA bootstrap packs | None |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, idempotent coordinator/worker bring-up, lazy black-box QA, pluggable `AgentRuntimeDriver` selection | None (built-in driver degrades gracefully until a host runtime is attached) |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, native DSH `webServer` JSON + SSE bridge | None |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | Multimodal preview registry (HTML/image/Markdown), cursor & live-draft state machines, DSH native `shell.overlay` client UI | None |
+
+---
+
+## 6. Architecture Deep Dive (For Developers & Plugin Authors)
+
+```mermaid
+flowchart LR
+    subgraph UI["1. DSH Native Overlay (shell.overlay · No Separate Page)"]
+        Chat["Native Chat Canvas (Zero Intrusion)"]
+        Drawer["Bottom-Right Drawer Capsule (Dynamic Panels + SVG Virtual Cursors)"]
+    end
+
+    subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
+        Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
+        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 11 Independent Parts"]
+        Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
+    end
+
+    subgraph Agents["3. Capability-Confined Roles"]
+        Coord["Coordinator\nwb_surface / wb_plan / wb_ticket / wb_sync"]
+        Work["Workers × N\nIsolated worktree or wb_python · Exit: wb_submit"]
+        QA["Black-Box QA Reviewer\nProject-resident · No source read · Exit: wb_review"]
+    end
+
+    UI <-->|"JSON + SSE Bridge"| Kernel
+    Shell ==>|"active.json pointer"| Kernel
+    Kernel <--> Truth
+    Coord <-->|"4 Primitives"| Shell
+    Shell ==>|"Zero-Translation Dispatch"| Work
+    Work ==>|"Submit -> In Review"| QA
+    QA ==>|"Full Prose Review -> Coordinator"| Coord
+```
+
+### 1. Safe Self-Modification Without Hot-Reload Disconnects
+Normally, editing a live DSH plugin triggers hot reload, tearing down its registered tools mid-flight and breaking active agents. This plugin avoids that with a two-layer split:
+- **Immutable static proxy shell (`loader/index.js`)**: Registers stable tool facades once on DSH's root context (`ctx.root.get("tools")`) and forwards calls — never unloaded during routine upgrades.
+- **Stateless bundled kernel (`dist/releases/v*/kernel.mjs`)**: All real state lives on disk (`blueprint.json`, `timeline.jsonl`, `tickets/`). Edits to the workbench itself happen inside isolated `git-worktree` sandboxes; once verified, the shell drains in-flight calls and swaps the kernel pointer atomically — rolling back to `prev` within **200ms** if the new bundle throws on load.
+
+### 2. Five Orthogonal Core Interfaces (`core/contracts.ts`)
+- **`PanelProvider`**: Register UI panels into the drawer with semantic `whenToShow` descriptions.
+- **`RoleProvider`**: Define or extend (`extends`) specialized roles with tool boundaries, knowledge mounts, and isolation drivers.
+- **`AgentRuntimeDriver`**: Generic outbound runtime driver (built-in `dsh.session`, or any ACP / CLI / remote agent registered via `chassis.registerRuntime`).
+- **`IsolationDriver`**: Plug in execution sandboxes (`git-worktree`, `shadow-dir`, `none`, or future Docker/ACP).
+- **`KnowledgeSource`**: Plug in plain-text memory, local FTS5 corpora, vector RAG, or MCP knowledge bases.
+
+### 3. Native Workbench Tools Reference
+
+| Tool | Roles | Purpose |
+|---|---|---|
+| `wb_surface` | Coordinator | Present, focus, pin, dismiss, or catalog overlay panels |
+| `wb_plan` | Coordinator | `draft` (scratchpad), `commit` (confirmed 3-axis blueprint), `preview` (prototype versions) |
+| `wb_ticket` | Coordinator | `dispatch` (zero-translation), `start`, `rework` (by `ticketId`), `intervene`, `snapshot` |
+| `wb_sync` | Coordinator / Worker / QA | Append directed (`@peer` / `@qa`) or `broadcast` sync pulses to `timeline.jsonl` |
+| `wb_submit` | Worker | Sole completion exit: write `usage-guide.md` and move ticket to `in-review/` |
+| `wb_review` | QA | Sole review exit: write 2-line machine header + unbounded prose `review.md` (`pass` moves to `done/`) |
+| `wb_python` | Worker / Coordinator | Persistent Python 3 interpreter with cross-call state, `show_image`, and 16 KiB spill-to-file |
+
+---
+
+## 7. Quick Start
+
+### Option 1: Instant UI Preview (Zero Install)
+Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) directly in any browser to try the bottom-right Drawer, draggable/pinnable panels, Role Studio, Blueprint/Scratchpad tabs, live ticket drafting, and SVG virtual cursors.
+
+### Option 2: Local Build & Full Verification (Node.js >= 24)
+```bash
+npm install
+npm run verify
+```
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (13 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+
+### Option 3: Mount Inside DeepSeek Harness (DSH)
+- **Headless CLI smoke test (zero changes to existing profiles)**:
+  ```yaml
+  - insert:
+      - id: dsh-workbench-v2
+        name: "file:///ABS/PATH/TO/dsh-workbench-v2/loader/index.js"
+        inject: [tools]
+        config:
+          workspaceDir: "/ABS/PATH/TO/WORKSPACE"
+  ```
+  Run `dsh --profile headless --patch ./your-patch.yml ...` to invoke native workbench tools immediately.
+- **Desktop / Web profile**: Install this directory as a local DSH plugin (`dsh plugin --profile <name> add <path>`); DSH mounts `loader/index.js` on the host and `client/index.js` onto `shell.overlay`.
+
+---
+
+## 8. Repository Layout
+
+```text
+dsh-workbench-v2/
+├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
+├── core/                        # Thin chassis (4 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
+├── parts/                       # 11 zero-coupling standalone parts
+├── client/index.js              # Built DSH native shell.overlay client bundle
+├── parts-manifest.json          # Auto-generated machine-readable part & tool catalog
+├── scripts/                     # esbuild release pipeline & cross-part architecture checker
+├── sandbox/                     # Zero-dependency single-file interactive prototype
+├── cordis.patch.yml             # DSH Cordis bundle patch manifest
+└── docs/blueprint.md            # Condensed architecture summary
+```
+
+---
+
+## 9. Inspirations & Credits
+
+- **DeepSeek Harness (DSH)** — Cordis plugin architecture, `tools.restrict`, and `shell.overlay`.
+- **[2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents) (`Mei` & `Sprawling`)** — Single-tool persistent Python interpreter (`boot.py`, `show_image`, 16 KiB output spill), append-only ledger design, and plain-file memory philosophy.
+- **[mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench)** — *"Everything is a Part"* composable workbench philosophy and shell/hot-reload separation.
+- **Sakana AI · Continuous Thought Machines (CTM)** — Inspiration for temporal synchronization pulses across collaborating agents.
+
+## License
+
+MIT

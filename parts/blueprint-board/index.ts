@@ -157,8 +157,8 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 
 export const blueprintBoardPart: PartDefinition = {
   id: "blueprint-board",
-  name: "Blueprint Board",
-  summary: "Confirmed three-face blueprint, scratchpad drafts, preview versions, four-directory tickets, and live intervention.",
+  name: "蓝图与工单看板",
+  summary: "形状/图景/功能三面定稿蓝图、草稿本、原型版本、四目录工单流转（wb_plan/wb_ticket/wb_submit）与实时干预。",
   requires: [],
   provides: ["tool:wb_plan", "tool:wb_ticket", "tool:wb_submit", "blueprint:confirmed", "tickets:board"],
   standalone: true,

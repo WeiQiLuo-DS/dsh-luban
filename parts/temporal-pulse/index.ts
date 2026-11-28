@@ -168,9 +168,8 @@ export class TemporalPulseTracker {
 
 export const temporalPulsePart: PartDefinition = {
   id: "temporal-pulse",
-  name: "Temporal Pulse",
-  summary:
-    "Tail-mounted time anchor and cross-agent sync pulse; never rewrites the system prompt.",
+  name: "尾部时间与同步脉冲",
+  summary: "贴在上下文尾部的时间锚点与跨代理同步脉冲（wb_sync），绝不改写系统提示词、不破坏前缀缓存。",
   requires: [],
   provides: ["tool:wb_sync", "timeline:sync", "pulse:temporal"],
   standalone: true,

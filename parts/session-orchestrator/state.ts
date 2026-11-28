@@ -3,7 +3,18 @@
  * `.workbench/sessions.json` maps sessionId -> { roleId, model snapshot, boundAt }.
  * Writes are atomic (same-directory temp file + rename); corrupt files degrade to empty.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type { RoleProvider } from "../../core/contracts.ts";
 import type { SessionRecord } from "./types.ts";
@@ -86,11 +97,15 @@ export class SessionStateStore {
     this.path = join(workspaceDir, ".workbench", "sessions.json");
   }
 
-  /** Read disk truth once; a malformed file is reported but never fatal. */
-  load(): SessionState {
-    if (this.loaded) return this.state;
+  /** Read disk truth; a malformed file is reported but never fatal. */
+  load(force = false): SessionState {
+    if (this.loaded && !force) return this.state;
     this.loaded = true;
-    if (!existsSync(this.path)) return this.state;
+    this.loadError = undefined;
+    if (!existsSync(this.path)) {
+      this.state = { schemaVersion: 1, sessions: {} };
+      return this.state;
+    }
     try {
       this.state = parseState(JSON.parse(readFileSync(this.path, "utf8").replace(/^\uFEFF/, "")));
     } catch (error) {
@@ -98,6 +113,47 @@ export class SessionStateStore {
       this.state = { schemaVersion: 1, sessions: {} };
     }
     return this.state;
+  }
+
+  /** Reload latest cross-process state from disk (call inside withLock). */
+  reload(): SessionState {
+    return this.load(true);
+  }
+
+  /** Cross-process workspace lock preventing concurrent double-spawn & rename races. */
+  async withLock<T>(work: () => Promise<T>, timeoutMs = 4_000): Promise<T> {
+    const lockPath = `${this.path}.lock`;
+    mkdirSync(dirname(this.path), { recursive: true });
+    const deadline = Date.now() + timeoutMs;
+    let fd: number | undefined;
+    while (fd === undefined) {
+      try {
+        fd = openSync(lockPath, "wx");
+        writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`, "utf8");
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== "EEXIST") throw error;
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > 15_000) {
+            rmSync(lockPath, { force: true });
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) break;
+        await new Promise((res) => setTimeout(res, 15 + Math.floor(Math.random() * 25)));
+      }
+    }
+    try {
+      this.reload();
+      return await work();
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* ignore */ }
+        try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+      }
+    }
   }
 
   get error(): string | undefined {
@@ -150,14 +206,42 @@ export class SessionStateStore {
     return { binding, created: true };
   }
 
-  /** Atomic write: temp file in the same directory, then rename over the target. */
+  /** Backfill model snapshot on an existing binding whose model was previously null (R3). */
+  backfillModel(sessionId: string, model: RoleModel | undefined): boolean {
+    if (!model) return false;
+    const existing = this.load().sessions[sessionId];
+    if (!existing || existing.model !== null) return false;
+    existing.model = { ...model };
+    return true;
+  }
+
+  /** Atomic write with Windows EPERM/EBUSY retry and copy fallback (R1). */
   save(): void {
     const dir = dirname(this.path);
     mkdirSync(dir, { recursive: true });
     const temp = `${this.path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    const body = `${JSON.stringify(this.state, null, 2)}\n`;
+    const sab = new Int32Array(new SharedArrayBuffer(4));
     try {
-      writeFileSync(temp, `${JSON.stringify(this.state, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-      renameSync(temp, this.path);
+      writeFileSync(temp, body, { encoding: "utf8", flag: "wx" });
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          renameSync(temp, this.path);
+          return;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 5) {
+            Atomics.wait(sab, 0, 0, 15 * (attempt + 1));
+            continue;
+          }
+          if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+            copyFileSync(temp, this.path);
+            rmSync(temp, { force: true });
+            return;
+          }
+          throw err;
+        }
+      }
     } catch (error) {
       rmSync(temp, { force: true });
       throw error;

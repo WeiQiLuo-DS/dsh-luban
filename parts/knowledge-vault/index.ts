@@ -266,8 +266,8 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
 /** Single self-describing part: personal memory + per-corpus knowledge sources. */
 export const knowledgeVaultPart: PartDefinition = {
   id: "knowledge-vault",
-  name: "Knowledge Vault",
-  summary: "Human-editable plain-text memory (USER.md, wiki notes, journal) backed by a disposable SQLite FTS5 index.",
+  name: "纯文本知识库",
+  summary: "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引。",
   requires: [],
   provides: ["knowledge:memory", "knowledge:corpus"],
   standalone: true,

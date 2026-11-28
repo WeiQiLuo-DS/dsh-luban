@@ -1,211 +1,216 @@
 # dsh-workbench-v2
 
 <p>
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.md"><strong>English</strong></a> ·
-  <a href="parts-manifest.json">Parts Manifest (JSON)</a> ·
-  <a href="docs/blueprint.md">Architecture Summary</a>
+  <a href="README.zh-CN.md"><strong>简体中文</strong></a> ·
+  <a href="README.md">English</a> ·
+  <a href="parts-manifest.json">机读零件清单 (parts-manifest.json)</a> ·
+  <a href="docs/blueprint.md">架构摘要</a>
 </p>
 
-> **An open-source multi-agent collaboration workbench plugin for DeepSeek Harness (DSH).**
-> Stays invisible during everyday chat; expands floating panels on demand when tackling complex projects, delegating work across three clearly separated agent roles with black-box QA.
+> **面向 DeepSeek Harness（DSH）的开源多 Agent 协作工作台插件。**
+> 日常聊天零打扰；遇到需要分工推进的复杂项目，才在桌面按需展开悬浮面板，把活交给分工明确的多代理团队自动协作与黑盒验收。
 
 ---
 
-## 1. What Is This?
+## 一、这是什么？
 
-A single AI chat window works great for quick questions, but falls apart on full multi-file projects: decisions get forgotten after context compaction, parallel edits collide, and the same agent that wrote the code rubber-stamps its own work.
+平时用 AI 聊天窗口做简单问答很顺手，但一旦开始做一个完整项目（写一个多模块软件、整理一套实验数据、做一套带界面的工具），单窗口聊天很快就会变乱：需求聊着聊着忘了、多个改动互相覆盖、AI 改完代码自己说「好了」结果一跑就崩。
 
-**`dsh-workbench-v2`** is a native plugin for **DeepSeek Harness (DSH)** with **zero third-party runtime dependencies** (running purely on Node 24 shipped with DSH). It presents two faces:
+**`dsh-workbench-v2`** 是装在 **DeepSeek Harness（DSH）** 里的原生插件（零第三方运行时依赖，仅使用 DSH 自带的 Node 24）。它把这件事拆成了两副面孔：
 
-- **For everyday tasks**: Effectively invisible — **0 buttons** added to DSH's native topbar, sidebar, or composer, leaving only a single translucent bottom-right Drawer capsule.
-- **For complex projects**: Splits the work across **three distinct agent roles** and surfaces only the relevant floating panels (Prototype Preview, Blueprint, Task Board, Activity Stream) on demand so you can monitor progress and steer at any time.
+- **日常小事时**：它在界面上几乎隐形——DSH 原生顶栏、侧栏、输入框 **一个按钮都不加**，只在屏幕右下角留一枚半透明的「抽屉」小胶囊。
+- **做复杂大项目时**：工作台把任务交给 **三类分工明确的 AI 角色** 接力完成，并按对话需要自动把相关面板（原型预览、蓝图、任务看板、实时动态）浮在桌面供你随时查看与插话。
 
 ---
 
-## 2. Meet the Three Roles First
+## 二、先认清工作台里的「三类角色」
 
-Think of the workbench as a small engineering team — a project lead, builders, and an independent tester:
+理解本插件只需要先记住这三个分工——就像一个小工程团队里的项目经理、工程师和测试员：
 
-| Role | What It Does | What It **Physically Cannot** Do |
+| 角色 | 它负责什么 | 它**物理上做不到**什么 |
 |---|---|---|
-| **Coordinator** | Talks with you to clarify goals, jots down rough drafts, finalizes the blueprint, dispatches tickets, and tracks progress. | **Has no source-code editing tools** — cannot quietly hack the codebase itself; must dispatch tickets. |
-| **Workers (parallel × N)** | Each takes one ticket: software workers edit inside their own isolated directory copy so parallel edits never collide; research/data workers run inside a single persistent Python interpreter (`wb_python`) to compute and inspect plots. Submits a usage guide when done. | **Cannot touch the main repo, other workers' sandboxes, or workbench state files.** |
-| **QA Reviewer (Black-Box)** | Tests deliverables strictly from a real user's perspective and writes an unbounded prose review report. If any core path was not actually exercised, the engine refuses a `pass` verdict. | **Has no source-code read tools** — forced to test real behavior instead of skimming code. |
+| **主控代理（Coordinator）** | 坐在你对面聊天：帮你把模糊想法理清、记下讨论草稿、定好蓝图、把大工程拆成工单派出去并盯进度。 | **没有修改工程源码的工具**——不能自己偷偷下场乱改代码，必须走工单。 |
+| **执行代理（Worker，可并行多个）** | 每人领一张工单干具体活：写代码的代理关在各自的独立目录副本里并行施工，互不覆盖；做科研/数据分析的代理则只用 1 个持久 Python 环境算数据、画图看图。干完写好使用说明提交。 | **摸不到主仓库和其他人的施工目录**，也改不了工作台的进度账本。 |
+| **QA 验收代理（QA Reviewer）** | 专门负责「挑刺」：像真实用户一样按使用说明从头到尾操作一遍，写出不限字数的完整体验报告。只要核心流程还有没测到的地方，系统禁止它标「通过」。 | **物理上没有读取源码的权限**——逼它用真用户视角黑盒体验，而不是看一眼代码就糊弄过关。 |
 
 ---
 
-## 3. What Using It Feels Like (Step by Step)
+## 三、从你的视角看：一次完整使用是什么体验？
 
-### 1. Everyday Chat: Zero Clutter
-Use DSH exactly as before. Panels only appear when you open the bottom-right Drawer capsule or start a multi-step project.
+### 1. 平时聊天：零打扰
+像没装插件一样正常用 DSH 聊天。只有当你点开右下角「抽屉」小胶囊，或者聊到复杂工程时，面板才会按需浮现。
 
-### 2. Planning & Sign-Off: Scratchpad → Prototype → Blueprint
-- **Rough ideas go to Scratchpad**: Unsettled ideas during discussion are captured in the Scratchpad without polluting the confirmed blueprint or getting lost to context compaction.
-- **Approve the prototype, lock the blueprint**: Preview interactive versions in the Prototype Preview panel before signing off. Every confirmed blueprint node locks down the deliverable along **three plain-language axes**:
-  1. **Form**: What it looks like, which native module/interface it belongs to, and which approved prototype it binds to.
-  2. **Scenario**: How a real user uses it end to end, what feedback they see, and how the flow concludes.
-  3. **Capability**: Exact actions and real data/state transitions it must perform.
+### 2. 聊方案与定稿：草稿本 → 原型 → 蓝图
+- **随手记草稿**：讨论刚开始，很多想法还没拍板。主控代理会随手把临时想法记进「草稿本」，既防止聊久了被忘掉，也不会把半成品混进正式设计。
+- **看原型、定蓝图**：涉及界面或可视化结果时，先在「原型沙盘」里切换版本看真实效果，满意后由你确认定稿。定稿后的蓝图里，每个模块都用**三条直白描述**锁死目标：
+  1. **形状（Form）**：做出来的东西长什么样、挂在哪个模块或接口下、对应哪版定稿原型；
+  2. **图景（Scenario）**：真实用户坐下来从头到尾怎么操作、看到什么反馈、如何收尾；
+  3. **功能（Capability）**：必须真能完成哪些动作、产生什么真实的数据或状态变化。
 
-### 3. Dispatch, Live Visibility & Mid-Task Steering
-- **Mechanical zero-translation tickets**: To dispatch, the Coordinator simply chooses a confirmed blueprint node and a worker role. The engine assembles the verbatim three-axis spec and prototype link directly from disk — eliminating telephone-game drift.
-- **Live board & virtual cursors**: The Task Board projects four directory-backed columns (`Backlog` / `In Progress` / `In Review` / `Done`) plus live ticket-drafting fields and semantic-anchor SVG agent cursors.
-- **Direct intervention**: Spot a worker drifting? Click it on the board to intervene — the backend atomically appends `[用户追加 | timestamp] <your exact words>` to `ticket.md` before steering the worker, and QA verifies every appended requirement.
+### 3. 派单、实时可见与中途插话
+- **系统直接装配工单（不靠模型转述）**：主控派单时只需选「哪个蓝图模块 + 交给哪种角色」。系统直接从磁盘把定稿的三条原文与原型路径原封不动装进工单，避免模型凭记忆复述走样。
+- **看板进度与虚拟光标**：在「任务看板」可以看到四列状态（待派 / 施工中 / 待验收 / 已完成），以及各代理的实时填单过程和虚拟光标位置。
+- **随时中途插话（实时干预）**：看到哪个执行代理干偏了，直接从看板点开它插话。系统会**先自动把你的原话带时间戳写进工单文档，再投递给正在干活的代理**，后面的 QA 验收也会逐条核对你的追加要求。
 
-### 4. Black-Box Verification & Clean Desktop
-- Workers submit a black-box `usage-guide.md` (`wb_submit`) to move tickets into `In Review`.
-- The project-resident QA Reviewer exercises the deliverable and submits `wb_review` (2-line machine header + full user-perspective prose). `pass` archives the ticket to `Done`; `fail` or `blocked` routes back to the Coordinator.
-- When a topic ends, temporary panels auto-dismiss while any panel you clicked **📌 Pin** on stays put.
-
----
-
-## 4. Why Fast, Inexpensive Flash Models Stay Reliable Here
-
-Instead of relying on expensive flagship models or bloated *"do NOT do X"* prompt checklists, the workbench relies on four structural mechanisms:
-
-1. **Physical capability confinement**: Role boundaries are enforced through DSH's native `tools.restrict` — unavailable actions simply do not exist in the agent's tool menu.
-2. **Three-axis blueprints + zero-translation compilation**: Removing LLM rewriting between blueprint approval and worker dispatch removes the largest source of drift.
-3. **Cache-friendly temporal sync & automatic session rotation**:
-   - System prompts and boot memory stay byte-frozen to maximize Prompt KV Cache hits.
-   - Cross-agent messages (`wb_sync`) and elapsed time append strictly at the tail of the latest turn as a compact `<temporal-pulse>` drawn from a single append-only `timeline.jsonl` — no inbox polling required.
-   - On project switch, blueprint approval, or DSH's native `contextPressure` threshold, `RotationEngine` rotates to a clean session bootstrapped strictly from disk truth (gracefully degrading if the old session times out or crashes).
-4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, surviving exceptions, attaching visual images via `show_image(path)`, and spilling outputs over 16 KiB to disk automatically.
-
-> **Dogfooded in production**: All 11 parts in this repository (~4,500 production LOC + ~4,000 test LOC) were implemented in parallel inside real DSH by **DeepSeek V4.1-Flash Max** workers using this exact ticket protocol.
+### 4. 黑盒验收与自动收尾
+- 执行代理交出使用说明后，工单自动移入「待验收」推给 QA 验收代理。
+- QA 代理按用户视角真实跑一遍，输出带 2 行机读结论 + 完整体验长文的报告：通过则自动移入「已完成」；不通过则原样推回主控继续修。
+- 话题结束后，系统自动收起临时摆出来的面板；你想一直留着看的面板，点一下 **「📌 钉住」** 就绝不会被自动关掉。
 
 ---
 
-## 5. "Everything is a Part": Use Whole or Cherry-Pick One
+## 四、为什么便宜快速的 Flash 模型也能跑得稳？
 
-Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 11 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
+很多多 Agent 框架必须靠最贵的旗舰模型才能勉强不出错，换上便宜快速的 Flash 级模型就开始漏步、乱改文件、忘记上下文。本工作台用 4 条结构设计解决这个问题：
 
-- **Use the whole workbench**: Toggle any part on or off in config; disabled parts consume zero memory and zero prompt tokens.
-- **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need (e.g., `parts/python-runtime`, `parts/temporal-pulse`, or `parts/overlay-drawer`) straight into their own workbench.
+1. **物理限定工具面，而不是靠长篇提示词「求模型别犯错」**：前面表格里的三角色边界是通过 DSH 底层工具权限物理生效的——主控手里压根没有改源码的按钮，QA 手里压根没有读源码的按钮，越界错误在结构上就发不出来。
+2. **三面蓝图 + 机械装配工单**：用「形状 / 图景 / 功能」三个正向维度围死交付物，并由程序直接从磁盘装配给执行代理，把最容易出错的「口头传话」步骤归零。
+3. **不破坏缓存的时间轴同步与自动换新会话**：
+   - 开局系统设定与个人记忆冻结不动，确保大模型前缀缓存（KV Cache）高命中、省钱且响应快；
+   - 多个并行代理之间通过 `wb_sync` 共享一条追加式项目时间轴（`timeline.jsonl`），别人发来的同步消息与真实时间跨度只在最新一轮消息末尾轻轻附带几行 `<temporal-pulse>`，不需要收件箱和反复轮询；
+   - 当切换项目、蓝图定稿或上下文水位达到阈值时，系统自动开启一个干净的新会话，直接从磁盘把最新蓝图、未定稿草稿和交接摘要带过去，不丢状态也不拖着几十轮废话。
+4. **单工具持久 Python（适合科研、化学与数据分析）**：参考 `Mei` 的思路，科研/分析类角色不需要往上下文塞几十个零碎工具，只用 1 个持久 Python 解释器（`wb_python`）：变量与工作目录跨轮保留、代码报错不杀进程、内置 `show_image(path)` 直接把图片喂给多模态模型看、超过 16 KiB 的大日志自动存盘只返回文件路径，永不撑爆上下文。
 
-### All 11 Standard Parts
+> **真实检验**：本仓库内的全部 11 个核心业务零件（约 4,500 行生产代码 + 4,000 行自动化测试），就是由真实 DSH 环境驱动 **DeepSeek V4.1-Flash Max**，严格按上述工单规则在独立工作树中并行开发并通过全量验收的。
 
-| Part ID | Path | Responsibility | External Requirements |
+---
+
+## 五、「一切皆零件」：既能整套用，也能只拆走 1 块
+
+受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 11 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
+
+- **整装使用**：按需在配置里开关任意零件，关掉的零件零内存占用、零上下文开销；
+- **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力——比如只想要「持久 Python 运行时」、只想要「透明悬浮抽屉」、或只想要「防热重载断链的保护外壳」——直接读根目录的机读清单 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
+
+### 11 个标准零件总览
+
+| 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
-| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / `shadow-dir` / `none` isolation drivers + 16 KiB strict-UTF-8 output spilling | None (uses worktree when Git is present) |
-| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | Single-tool persistent Python interpreter (`boot.py`): persistent globals/cwd, exception recovery, `show_image`, 16 KiB spill | `python` (stays cleanly inactive if absent) |
-| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | Human-editable plain-text memory (`USER.md`, `wiki/*.md`, `journal.jsonl`) + disposable Node 24 FTS5 index (including local doc folders) | None (Node 24 built-in `node:sqlite`) |
-| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | Tail-mounted `<temporal-pulse>` cursor tracker + `wb_sync` directed/broadcast sync + stale draft alerts | None |
-| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` intersection confinement | None |
-| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions, 4-directory ticket board, zero-translation dispatch, intervention | None |
-| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, 2-line header + unbounded prose round-tripping, hard `missingBlocks` pass gate, `done/` archival | None |
-| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | Native `contextPressure` check, 4-step atomic rotation, crash/timeout degraded fallback, zero-source QA bootstrap packs | None |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, idempotent coordinator/worker bring-up, lazy black-box QA, pluggable `AgentRuntimeDriver` selection | None (built-in driver degrades gracefully until a host runtime is attached) |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, native DSH `webServer` JSON + SSE bridge | None |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | Multimodal preview registry (HTML/image/Markdown), cursor & live-draft state machines, DSH native `shell.overlay` client UI | None |
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动 + 16 KiB 自动溢写落盘 | 无（目录是 Git 仓时自动启用 worktree） |
+| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 单工具持久 Python 运行时（`boot.py`）：变量持久、异常恢复、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默不挂载，不影响其他零件） |
+| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 人类可直接编辑的纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索（支持挂载本地资料目录） | 无（Node 24 内置 `node:sqlite`） |
+| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 尾挂式时间节拍脉冲 `<temporal-pulse>` + `wb_sync` 定向/广播跨代理同步 + 久置草稿提醒 | 无 |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个内置角色 + 支持 `extends` 继承的自定义角色树 + DSH `tools.restrict` 精确交集权限封闭 | 无 |
+| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图（`blueprint.json`）、草稿本、原型版本、四目录任务看板、零转述派单、实时干预与 `wb_submit` | 无 |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、2 行机读头 + 完整长散文往返解析、未测路径禁放 `pass`、`done/` 自动归档 | 无 |
+| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 订阅 DSH 原生 `contextPressure` 水位判定、4 步原子转生、旧会话超时/崩溃自动降级兜底、QA 零源码启动包 | 无 |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、主控/执行幂等拉起、黑盒 QA 懒启动、可插拔 `AgentRuntimeDriver` 选择 | 无（宿主运行时接入前，内置驱动优雅降级） |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、以及面向 DSH `webServer` 的 JSON + SSE 实时数据桥 | 无 |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 多模态预览注册表（HTML/图片/Markdown）、虚拟光标与流式填单状态机、DSH 原生 `shell.overlay` 客户端界面 | 无 |
 
 ---
 
-## 6. Architecture Deep Dive (For Developers & Plugin Authors)
+## 六、架构深览（面向开发者与扩展作者）
 
 ```mermaid
 flowchart LR
-    subgraph UI["1. DSH Native Overlay (shell.overlay · No Separate Page)"]
-        Chat["Native Chat Canvas (Zero Intrusion)"]
-        Drawer["Bottom-Right Drawer Capsule (Dynamic Panels + SVG Virtual Cursors)"]
+    subgraph UI["1. DSH 原生叠加层（shell.overlay · 零独立页面）"]
+        Chat["原生对话区（默认零侵入）"]
+        Drawer["右下角抽屉胶囊（按需摆面板 + SVG 虚拟光标）"]
     end
 
-    subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
-        Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
-        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 11 Independent Parts"]
-        Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
+    subgraph Boot["2. 静态保护壳 + 无状态可热切内核"]
+        Shell["静态外壳 loader/index.js\n根上下文稳定注册 · 在途排队 · 200ms 崩溃回滚"]
+        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 11 个独立零件"]
+        Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 个人纯文本")]
     end
 
-    subgraph Agents["3. Capability-Confined Roles"]
-        Coord["Coordinator\nwb_surface / wb_plan / wb_ticket / wb_sync"]
-        Work["Workers × N\nIsolated worktree or wb_python · Exit: wb_submit"]
-        QA["Black-Box QA Reviewer\nProject-resident · No source read · Exit: wb_review"]
+    subgraph Agents["3. 物理能力封闭的三角色会话"]
+        Coord["主控代理 Coordinator\nwb_surface / wb_plan / wb_ticket / wb_sync"]
+        Work["执行代理 Worker × N\n隔离施工或 wb_python · 出口 wb_submit"]
+        QA["QA 验收代理 QA Reviewer\n按工程常驻 · 禁读源码 · 出口 wb_review"]
     end
 
-    UI <-->|"JSON + SSE Bridge"| Kernel
-    Shell ==>|"active.json pointer"| Kernel
+    UI <-->|"JSON + SSE 实时桥"| Kernel
+    Shell ==>|"active.json 原子指针"| Kernel
     Kernel <--> Truth
-    Coord <-->|"4 Primitives"| Shell
-    Shell ==>|"Zero-Translation Dispatch"| Work
-    Work ==>|"Submit -> In Review"| QA
-    QA ==>|"Full Prose Review -> Coordinator"| Coord
+    Coord <-->|"4 原语"| Shell
+    Shell ==>|"零转述装配"| Work
+    Work ==>|"提交入待验"| QA
+    QA ==>|"长文报告回推"| Coord
 ```
 
-### 1. Safe Self-Modification Without Hot-Reload Disconnects
-Normally, editing a live DSH plugin triggers hot reload, tearing down its registered tools mid-flight and breaking active agents. This plugin avoids that with a two-layer split:
-- **Immutable static proxy shell (`loader/index.js`)**: Registers stable tool facades once on DSH's root context (`ctx.root.get("tools")`) and forwards calls — never unloaded during routine upgrades.
-- **Stateless bundled kernel (`dist/releases/v*/kernel.mjs`)**: All real state lives on disk (`blueprint.json`, `timeline.jsonl`, `tickets/`). Edits to the workbench itself happen inside isolated `git-worktree` sandboxes; once verified, the shell drains in-flight calls and swaps the kernel pointer atomically — rolling back to `prev` within **200ms** if the new bundle throws on load.
+### 1. 为什么用工作台改工作台本身也不会热重载断链？
+DSH 插件如果直接热重载，宿主会先卸载旧插件，导致所有工具句柄短暂消失、正在跑的代理报错断链。本插件把运行时拆成两层来根治这个问题：
+- **外层静态保护壳（`loader/index.js`）**：只在 DSH 启动时把工具入口注册一次到宿主根上下文（`ctx.root.get("tools")`），内部只做请求转发，平时不需要改动或卸载；
+- **内层无状态内核（`dist/releases/v*/kernel.mjs`）**：所有状态都在磁盘（`blueprint.json` + `timeline.jsonl` + 四目录 `tickets/`），内存无不可再生数据。升级工作台本身时，执行代理只在独立 `git-worktree` 里改代码和测试；验证通过后，保护壳等待在途调用归零再原子切换内核指针——如果新版加载异常，**200ms 内自动回滚到上一稳定版 `prev`**，工具一毫秒都不会消失。
 
-### 2. Five Orthogonal Core Interfaces (`core/contracts.ts`)
-- **`PanelProvider`**: Register UI panels into the drawer with semantic `whenToShow` descriptions.
-- **`RoleProvider`**: Define or extend (`extends`) specialized roles with tool boundaries, knowledge mounts, and isolation drivers.
-- **`AgentRuntimeDriver`**: Generic outbound runtime driver (built-in `dsh.session`, or any ACP / CLI / remote agent registered via `chassis.registerRuntime`).
-- **`IsolationDriver`**: Plug in execution sandboxes (`git-worktree`, `shadow-dir`, `none`, or future Docker/ACP).
-- **`KnowledgeSource`**: Plug in plain-text memory, local FTS5 corpora, vector RAG, or MCP knowledge bases.
+### 2. 五大正交开放接口（`core/contracts.ts`）
+内置零件与第三方插件完全平等，只围绕 4 个接口扩展：
+- **`PanelProvider`**：往抽屉里挂新面板，写明 `whenToShow` 语义即可让主控按需呈递；
+- **`RoleProvider`**：定义新角色或用 `extends` 继承已有角色，声明工具范围、知识挂载与隔离方式；
+- **`AgentRuntimeDriver`**：统一的代理运行时驱动（内置 `dsh.session`，也可经 `chassis.registerRuntime` 接入 ACP / CLI / 远程代理）；
+- **`IsolationDriver`**：接入新的隔离环境（内置 `git-worktree` / `shadow-dir` / `none`，可扩展 Docker / ACP）；
+- **`KnowledgeSource`**：接入个人纯文本记忆、本地资料目录 FTS5、外部向量 RAG 或文献库。
 
-### 3. Native Workbench Tools Reference
+### 3. 7 个工作台原生工具速查
 
-| Tool | Roles | Purpose |
+| 工具名 | 可见角色 | 用途 |
 |---|---|---|
-| `wb_surface` | Coordinator | Present, focus, pin, dismiss, or catalog overlay panels |
-| `wb_plan` | Coordinator | `draft` (scratchpad), `commit` (confirmed 3-axis blueprint), `preview` (prototype versions) |
-| `wb_ticket` | Coordinator | `dispatch` (zero-translation), `start`, `rework` (by `ticketId`), `intervene`, `snapshot` |
-| `wb_sync` | Coordinator / Worker / QA | Append directed (`@peer` / `@qa`) or `broadcast` sync pulses to `timeline.jsonl` |
-| `wb_submit` | Worker | Sole completion exit: write `usage-guide.md` and move ticket to `in-review/` |
-| `wb_review` | QA | Sole review exit: write 2-line machine header + unbounded prose `review.md` (`pass` moves to `done/`) |
-| `wb_python` | Worker / Coordinator | Persistent Python 3 interpreter with cross-call state, `show_image`, and 16 KiB spill-to-file |
+| `wb_surface` | 主控 | 动态呈递、聚焦、钉住、收起面板或读取已注册面板目录 |
+| `wb_plan` | 主控 | `draft`（记草稿）、`commit`（定稿入蓝图）、`preview`（管理原型版本） |
+| `wb_ticket` | 主控 | `dispatch`（零转述派单）、`start`、`rework`（按主键返工）、`intervene`（实时干预）、`snapshot`（现算看板） |
+| `wb_sync` | 主控 / 执行 / QA | 向共享时间轴写入定向（`@peer` / `@qa`）或广播同步脉冲 |
+| `wb_submit` | 执行 | 执行代理唯一交验出口：写黑盒 `usage-guide.md` 并移入 `in-review/` |
+| `wb_review` | QA | QA 唯一验收出口：写 2 行机读头 + 完整体验长文（`pass` 自动归档 `done/`） |
+| `wb_python` | 执行 / 主控 | 持久 Python 3 解释器（跨轮留变量、`show_image` 看图、>16 KiB 自动存盘） |
 
 ---
 
-## 7. Quick Start
+## 七、快速开始
 
-### Option 1: Instant UI Preview (Zero Install)
-Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) directly in any browser to try the bottom-right Drawer, draggable/pinnable panels, Role Studio, Blueprint/Scratchpad tabs, live ticket drafting, and SVG virtual cursors.
+### 方式 1：0 秒体验界面（无需安装任何东西）
+直接用浏览器打开仓库里的零依赖单文件交互沙盘：
+```text
+sandbox/tabletop-v2-sandbox.html
+```
+可以直接动手试玩右下角抽屉、自由拖拽缩放钉住浮窗、角色工坊、蓝图/草稿本双标签、实时填单与虚拟光标。
 
-### Option 2: Local Build & Full Verification (Node.js >= 24)
+### 方式 2：本地构建与全量验证（需 Node.js >= 24）
 ```bash
 npm install
 npm run verify
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (13 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（13 个测试套件 / 132 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
 
-### Option 3: Mount Inside DeepSeek Harness (DSH)
-- **Headless CLI smoke test (zero changes to existing profiles)**:
+### 方式 3：作为原生插件挂入 DSH
+- **无头命令行试用（不改动你现有 DSH 配置）**：新建一个临时 patch 文件：
   ```yaml
   - insert:
       - id: dsh-workbench-v2
-        name: "file:///ABS/PATH/TO/dsh-workbench-v2/loader/index.js"
+        name: "file:///你的绝对路径/dsh-workbench-v2/loader/index.js"
         inject: [tools]
         config:
-          workspaceDir: "/ABS/PATH/TO/WORKSPACE"
+          workspaceDir: "你的工作区绝对路径"
   ```
-  Run `dsh --profile headless --patch ./your-patch.yml ...` to invoke native workbench tools immediately.
-- **Desktop / Web profile**: Install this directory as a local DSH plugin (`dsh plugin --profile <name> add <path>`); DSH mounts `loader/index.js` on the host and `client/index.js` onto `shell.overlay`.
+  执行 `dsh --profile headless --patch ./your-patch.yml ...` 即可直接调用全部工作台工具。
+- **桌面端 / Web 端安装**：将本仓库作为本地插件装入目标 DSH Profile（如 `dsh plugin --profile <name> add <本仓库路径>`），DSH 会自动读取 [`package.json`](package.json) 与 [`cordis.patch.yml`](cordis.patch.yml)，加载宿主入口 `loader/index.js` 与前端悬浮层 `client/index.js`。
 
 ---
 
-## 8. Repository Layout
+## 八、目录一览
 
 ```text
 dsh-workbench-v2/
-├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
-├── core/                        # Thin chassis (4 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
-├── parts/                       # 11 zero-coupling standalone parts
-├── client/index.js              # Built DSH native shell.overlay client bundle
-├── parts-manifest.json          # Auto-generated machine-readable part & tool catalog
-├── scripts/                     # esbuild release pipeline & cross-part architecture checker
-├── sandbox/                     # Zero-dependency single-file interactive prototype
-├── cordis.patch.yml             # DSH Cordis bundle patch manifest
-└── docs/blueprint.md            # Condensed architecture summary
+├── loader/index.js              # 静态保护壳（根上下文稳定注册 + 原子热切 + 自动回滚）
+├── core/                        # 极薄底板（4 大接口契约、timeline.jsonl 脊柱、内核装配与端到端测试）
+├── parts/                       # 11 个零横向耦合独立零件（可整装、可开关、可单件拆走）
+├── client/index.js              # 构建输出的 DSH 原生 shell.overlay 前端悬浮层
+├── parts-manifest.json          # 构建自动生成的机读零件与工具总表
+├── scripts/                     # esbuild 打包脚本与零件零耦合门禁检查器
+├── sandbox/                     # 零依赖单文件交互原型沙盘
+├── cordis.patch.yml             # DSH Cordis 装载声明
+└── docs/blueprint.md            # 架构设计摘要
 ```
 
 ---
 
-## 9. Inspirations & Credits
+## 九、灵感与致谢
 
-- **DeepSeek Harness (DSH)** — Cordis plugin architecture, `tools.restrict`, and `shell.overlay`.
-- **[2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents) (`Mei` & `Sprawling`)** — Single-tool persistent Python interpreter (`boot.py`, `show_image`, 16 KiB output spill), append-only ledger design, and plain-file memory philosophy.
-- **[mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench)** — *"Everything is a Part"* composable workbench philosophy and shell/hot-reload separation.
-- **Sakana AI · Continuous Thought Machines (CTM)** — Inspiration for temporal synchronization pulses across collaborating agents.
+- **DeepSeek Harness (DSH)**：一切皆插件的 Cordis 宿主架构与原生 `tools.restrict` / `shell.overlay` 能力。
+- **[2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents)（`Mei` & `Sprawling`）**：单工具持久 Python 运行时（`boot.py` / `show_image` / 16 KiB 溢写）、追加式 Ledger 思路与纯文本记忆理念。
+- **[mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench)**：「一切皆零件」可拆装工作台理念与外壳/热更新分离实践。
+- **Sakana AI · Continuous Thought Machines (CTM)**：将时间节拍与跨单元同步引入推理过程的启发。
 
 ## License
 

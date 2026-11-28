@@ -229,8 +229,8 @@ export class PersistentPythonSession {
 
 export const pythonRuntimePart: PartDefinition = {
   id: "python-runtime",
-  name: "Persistent Python Runtime",
-  summary: "One stateful wb_python tool: variables, imports, and cwd persist across calls, with image attachments and safe output spilling.",
+  name: "常驻 Python 运行时",
+  summary: "单一有状态 wb_python 工具：跨轮次保留内存变量、已导入包与当前目录，支持图片展示与安全溢出落盘。",
   requires: ["python"],
   provides: ["tool:wb_python", "runtime:python"],
   standalone: true,

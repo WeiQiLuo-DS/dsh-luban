@@ -35,8 +35,15 @@ const mod = await import(`${pathToFileURL(outfile).href}?manifest=${Date.now()}`
 if (Array.isArray(mod.ALL_PARTS) && typeof mod.bootKernel === "function") {
   const probeDir = join(tmpdir(), `wb-v2-manifest-${Date.now()}`);
   const k = await mod.bootKernel({ workspaceDir: probeDir, homeDir: probeDir });
+  const toolOwner = new Map();
+  for (const p of mod.ALL_PARTS) {
+    for (const prov of p.provides ?? []) {
+      if (typeof prov === "string" && prov.startsWith("tool:")) toolOwner.set(prov.slice(5), p.id);
+    }
+  }
   const tools = k.getChassis().getTools().map((t) => ({
     name: t.name,
+    partId: toolOwner.get(t.name) ?? "",
     description: t.description,
     roles: t.roles,
     parameters: t.parameters,

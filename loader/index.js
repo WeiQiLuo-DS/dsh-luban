@@ -1,11 +1,13 @@
 /**
- * Immutable static proxy shell (~175 lines).
- * Top-level resolves host `@deepseek-ai/dsh-tools` (both Electron GUI and `dsh` CLI),
- * synchronously registers stable tool facades on DSH root `ctx.tools` (preserving
- * registration identity across HMR / kernel swaps), and hot-swaps the inner kernel
- * at a zero-inflight barrier with automatic rollback to `prev` on load failure.
+ * Immutable static proxy shell for dsh-workbench-v2.
+ * - Resolves host `@deepseek-ai/dsh-tools` (Electron GUI & `dsh` CLI).
+ * - Dynamically syncs DSH native `tools.register()` handles with enabled parts (0 ghost tools).
+ * - Bridges DSH native `sessionController` (with `steer` delivery), `agent/created` physical
+ *   `tools.restrict`, `systemPrompt.section`, and `webServer` human Settings controls.
+ * - Hot-swaps the inner kernel at a zero-inflight barrier with automatic rollback to `prev`.
  */
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -13,20 +15,17 @@ export const name = "dsh-workbench-v2";
 export const inject = ["tools"];
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const STABLE_TOOLS_KEY = Symbol.for("dsh-workbench-v2.stable-tools");
+const STABLE_TOOLS_KEY = Symbol.for("dsh-workbench-v2.dynamic-tools");
+const DEFAULT_CONFIG_PATH = join(homedir(), ".dsh", "workbench-v2", "config.json");
 
 async function loadDefineTool() {
   try {
     const mod = await import("@deepseek-ai/dsh-tools");
     if (typeof mod?.defineTool === "function") return mod.defineTool;
-  } catch { /* fallback to Electron / CLI app.asar path below */ }
+  } catch { /* fallback below */ }
   const resourceDirs = [];
-  if (typeof process.resourcesPath === "string" && process.resourcesPath.trim()) {
-    resourceDirs.push(process.resourcesPath.trim());
-  }
-  if (typeof process.execPath === "string" && process.execPath.trim()) {
-    resourceDirs.push(join(dirname(process.execPath), "resources"));
-  }
+  if (typeof process.resourcesPath === "string" && process.resourcesPath.trim()) resourceDirs.push(process.resourcesPath.trim());
+  if (typeof process.execPath === "string" && process.execPath.trim()) resourceDirs.push(join(dirname(process.execPath), "resources"));
   for (const resDir of resourceDirs) {
     for (const seg of ["app.asar", "app.asar.unpacked", "app"]) {
       const entry = join(resDir, seg, "dsh", "node_modules", "@deepseek-ai", "dsh-tools", "lib", "index.js");
@@ -34,7 +33,7 @@ async function loadDefineTool() {
       try {
         const mod = await import(pathToFileURL(entry).href);
         if (typeof mod?.defineTool === "function") return mod.defineTool;
-      } catch { /* try next candidate */ }
+      } catch { /* try next */ }
     }
   }
   return null;
@@ -42,7 +41,6 @@ async function loadDefineTool() {
 
 const HOST_DEFINE_TOOL = await loadDefineTool();
 
-/** Convert core ToolParamSpec map to DSH flat `defineTool` parameter descriptors. */
 function toDshParameters(params = {}) {
   const out = {};
   for (const [key, spec] of Object.entries(params)) {
@@ -61,19 +59,69 @@ function readManifestTools() {
   try {
     const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
     return Array.isArray(parsed.tools) ? parsed.tools : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
+}
+
+function readUserConfig(configPath) {
+  if (!configPath || !existsSync(configPath)) return { disabledParts: [], roleModels: {} };
+  try {
+    const raw = JSON.parse(readFileSync(configPath, "utf8"));
+    return {
+      disabledParts: Array.isArray(raw.disabledParts) ? raw.disabledParts.filter((x) => typeof x === "string") : [],
+      roleModels: raw.roleModels && typeof raw.roleModels === "object" && !Array.isArray(raw.roleModels) ? raw.roleModels : {},
+      workspaceDir: typeof raw.workspaceDir === "string" && raw.workspaceDir.trim() ? raw.workspaceDir.trim() : undefined,
+    };
+  } catch { return { disabledParts: [], roleModels: {} }; }
+}
+
+function writeUserConfig(configPath, data) {
+  mkdirSync(dirname(configPath), { recursive: true });
+  const tmp = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  renameSync(tmp, configPath);
+}
+
+/** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
+function createDshSessionRuntime(sc) {
+  if (!sc || typeof sc.create !== "function") return null;
+  return {
+    id: "dsh.session",
+    name: "DSH 原生会话",
+    isAvailable: () => true,
+    async spawn(opts) {
+      const created = await sc.create({ cwd: opts.cwd, title: opts.title });
+      const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
+      if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
+      if (opts.model?.model && typeof sc.selectModel === "function") {
+        await sc.selectModel({
+          sessionId,
+          ...(opts.model.provider ? { provider: opts.model.provider } : {}),
+          model: opts.model.model,
+          ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
+        });
+      }
+      return { sessionId, driverId: "dsh.session", roleId: opts.roleId };
+    },
+    async send(sessionId, content, mode = "steer") {
+      if (typeof sc.prompt !== "function") return { accepted: false };
+      await sc.prompt({ requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, sessionId, mode, content });
+      return { accepted: true };
+    },
+    async stop(sessionId) {
+      if (typeof sc.cancel === "function") await sc.cancel({ sessionId }).catch(() => {});
+    },
+  };
 }
 
 /**
- * @param {{ distDir: string; bootOptions?: Record<string, unknown>; onRollback?: (err: unknown, active: string | null) => void }} opts
+ * @param {{ distDir: string; bootOptions?: Record<string, unknown>; onRollback?: (err: unknown, active: string | null) => void; onKernelReady?: (kernel: any) => void; webServerHandlers?: Record<string, unknown> }} opts
  */
-export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
+export function createBootloader({ distDir, bootOptions = {}, onRollback, onKernelReady, webServerHandlers = {} }) {
   const activeFile = join(distDir, "active.json");
   let currentKernel = null;
   let currentController = null;
   let currentPath = null;
+  let runtimeBootOptions = { ...bootOptions };
   let swapRev = 0;
   let inFlight = 0;
   let swapping = false;
@@ -81,10 +129,9 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
   const drainWaiters = [];
   const callQueue = [];
   const webServers = new Set();
+  const bridgeDisposers = new Set();
 
-  const readPointer = () =>
-    existsSync(activeFile) ? JSON.parse(readFileSync(activeFile, "utf8")) : { current: null, prev: null };
-
+  const readPointer = () => existsSync(activeFile) ? JSON.parse(readFileSync(activeFile, "utf8")) : { current: null, prev: null };
   const writePointer = (ptr) => {
     mkdirSync(dirname(activeFile), { recursive: true });
     const tmp = `${activeFile}.tmp.${Date.now()}`;
@@ -96,7 +143,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
     const abs = resolve(distDir, relOrAbsPath);
     const mod = await import(`${pathToFileURL(abs).href}?rev=${++swapRev}`);
     const controller = new AbortController();
-    const kernel = await mod.bootKernel({ ...bootOptions, signal: controller.signal });
+    const kernel = await mod.bootKernel({ ...runtimeBootOptions, signal: controller.signal });
     return { kernel, controller, abs };
   }
 
@@ -104,15 +151,17 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
     if (inFlight === 0) return;
     await new Promise((res) => drainWaiters.push(res));
   }
-
-  function flushQueue() {
-    while (callQueue.length > 0) callQueue.shift()();
-  }
+  function flushQueue() { while (callQueue.length > 0) callQueue.shift()(); }
 
   function bindWebServers(kernel) {
+    for (const d of bridgeDisposers) { try { d(); } catch { /* ignore */ } }
+    bridgeDisposers.clear();
     if (typeof kernel?.attachWebServer !== "function") return;
     for (const ws of webServers) {
-      try { kernel.attachWebServer(ws); } catch { /* isolated optional bridge */ }
+      try {
+        const res = kernel.attachWebServer(ws, webServerHandlers);
+        if (typeof res?.dispose === "function") bridgeDisposers.add(res.dispose);
+      } catch { /* isolated */ }
     }
   }
 
@@ -131,6 +180,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
       currentPath = targetBundlePath;
       bindWebServers(currentKernel);
       writePointer({ current: targetBundlePath, prev: prevPath ?? readPointer().prev });
+      if (onKernelReady) onKernelReady(currentKernel);
       return { ok: true, rolledBack: false, active: currentPath };
     } catch (err) {
       const fallback = prevPath ?? readPointer().prev;
@@ -140,6 +190,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
         currentController = restored.controller;
         currentPath = fallback;
         bindWebServers(currentKernel);
+        if (onKernelReady) onKernelReady(currentKernel);
       }
       if (onRollback) onRollback(err, currentPath);
       return { ok: false, rolledBack: Boolean(fallback), active: currentPath, error: String(err) };
@@ -147,6 +198,13 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
       swapping = false;
       flushQueue();
     }
+  }
+
+  async function reload(nextBootOptions = {}) {
+    runtimeBootOptions = { ...runtimeBootOptions, ...nextBootOptions };
+    const target = currentPath ?? readPointer().current;
+    if (!target) throw new Error(`No active kernel pointer in ${activeFile}`);
+    return swapTo(target);
   }
 
   async function start() {
@@ -165,20 +223,18 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
       return await currentKernel.handleTool(toolName, args, callCtx);
     } finally {
       inFlight--;
-      if (inFlight === 0 && drainWaiters.length > 0) {
-        while (drainWaiters.length > 0) drainWaiters.shift()();
-      }
+      if (inFlight === 0 && drainWaiters.length > 0) while (drainWaiters.length > 0) drainWaiters.shift()();
     }
   }
 
   return {
-    start,
-    swapTo,
-    callTool,
+    start, swapTo, reload, callTool,
+    setBootOptions(patch) { runtimeBootOptions = { ...runtimeBootOptions, ...patch }; },
     attachWebServer(ws) {
       webServers.add(ws);
       if (currentKernel && typeof currentKernel.attachWebServer === "function") {
-        currentKernel.attachWebServer(ws);
+        const res = currentKernel.attachWebServer(ws, webServerHandlers);
+        if (typeof res?.dispose === "function") bridgeDisposers.add(res.dispose);
       }
     },
     getKernel: () => currentKernel,
@@ -186,6 +242,8 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
     async stop() {
       swapping = true;
       await drainInFlight();
+      for (const d of bridgeDisposers) { try { d(); } catch { /* ignore */ } }
+      bridgeDisposers.clear();
       if (currentController) currentController.abort();
       if (currentKernel) await currentKernel.dispose();
       currentKernel = null;
@@ -195,45 +253,142 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback }) {
   };
 }
 
+const CAPABILITY_SIGNPOST =
+  "[工作台能力路标] " +
+  "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
+  "接外部模型/外部 Harness→core/contracts.ts 的 AgentRuntimeDriver（含 mcpEndpoint 工具反哺）或 DSH 原生 ctx.llm.registerAdapter；" +
+  "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
+  "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
+
 export function apply(ctx, config = {}) {
   const distDir = config.distDir ?? join(PKG_ROOT, "dist");
-  const workspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? process.cwd();
-  const loader = createBootloader({ distDir, bootOptions: { workspaceDir, config } });
-  void loader.start().catch(() => {});
+  const configPath = config.configPath ?? DEFAULT_CONFIG_PATH;
+  const defineToolFn = typeof config.defineTool === "function" ? config.defineTool : HOST_DEFINE_TOOL;
+  const userCfg = readUserConfig(configPath);
+  let activeWorkspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? userCfg.workspaceDir ?? process.cwd();
+  let lastHostSessionId = null;
+  let hostSessionRuntime = null;
 
-  // Synchronously register stable workbench tool facades on DSH root tools service
   const toolsSvc = ctx?.root?.get?.("tools") ?? ctx?.get?.("tools") ?? ctx?.tools;
-  if (HOST_DEFINE_TOOL && toolsSvc && typeof toolsSvc.register === "function") {
-    if (!globalThis[STABLE_TOOLS_KEY]) globalThis[STABLE_TOOLS_KEY] = new Map();
-    const store = globalThis[STABLE_TOOLS_KEY];
-    for (const tool of readManifestTools()) {
-      if (store.has(tool.name)) continue;
-      const def = HOST_DEFINE_TOOL({
-        name: tool.name,
-        description: tool.description,
-        parameters: toDshParameters(tool.parameters),
-        output: {
-          schema: { type: "object", additionalProperties: true },
-          render: (_input, out) => [{ type: "text", text: JSON.stringify(out, null, 2) }],
-        },
-        async execute(args, execCtx) {
-          const data = await loader.callTool(tool.name, args ?? {}, {
-            actor: execCtx?.sessionId ?? "dsh",
-            role: execCtx?.agentPreset,
-          });
-          return { ok: true, data };
-        },
-      });
-      toolsSvc.register(def);
-      store.set(tool.name, def);
-    }
+  if (!globalThis[STABLE_TOOLS_KEY]) globalThis[STABLE_TOOLS_KEY] = new Map();
+  const toolStore = globalThis[STABLE_TOOLS_KEY];
+
+  function registerOneHostTool(tool) {
+    if (!defineToolFn || !toolsSvc || typeof toolsSvc.register !== "function" || toolStore.has(tool.name)) return;
+    const def = defineToolFn({
+      name: tool.name,
+      description: tool.description,
+      parameters: toDshParameters(tool.parameters),
+      output: {
+        schema: { type: "object", additionalProperties: true },
+        render: (_input, out) => [{ type: "text", text: JSON.stringify(out, null, 2) }],
+      },
+      async execute(args, execCtx) {
+        const sid = execCtx?.sessionId;
+        if (typeof sid === "string" && sid.trim()) lastHostSessionId = sid.trim();
+        const k = loader.getKernel();
+        const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid)?.category : undefined;
+        const data = await loader.callTool(tool.name, args ?? {}, {
+          actor: sid ?? "dsh",
+          role: boundRole ?? execCtx?.agentPreset,
+        });
+        return { ok: true, data };
+      },
+    });
+    const dispose = toolsSvc.register(def);
+    toolStore.set(tool.name, { def, dispose: typeof dispose === "function" ? dispose : undefined });
   }
+
+  /** Dynamically keep DSH's native tool table strictly equal to enabled parts' tools (0 ghost tools). */
+  function syncHostTools(kernel) {
+    if (!defineToolFn || !toolsSvc || typeof toolsSvc.register !== "function" || !kernel) return;
+    const activeTools = kernel.getChassis().getTools();
+    const activeNames = new Set(activeTools.map((t) => t.name));
+    for (const [tname, entry] of [...toolStore.entries()]) {
+      if (!activeNames.has(tname)) {
+        try { entry.dispose?.(); } catch { /* ignore */ }
+        toolStore.delete(tname);
+      }
+    }
+    for (const t of activeTools) registerOneHostTool(t);
+  }
+
+  const buildBootOpts = (cfg = readUserConfig(configPath)) => ({
+    workspaceDir: activeWorkspaceDir,
+    disabledParts: cfg.disabledParts,
+    sessionRuntime: hostSessionRuntime ?? undefined,
+    config: { ...config, roleModels: cfg.roleModels, disabledParts: cfg.disabledParts },
+  });
+
+  const webServerHandlers = {
+    getConfig: () => ({ ...readUserConfig(configPath), workspaceDir: activeWorkspaceDir, lastSessionId: lastHostSessionId, configPath }),
+    async togglePart(body) {
+      const partId = typeof body.partId === "string" ? body.partId.trim() : "";
+      const enabled = Boolean(body.enabled);
+      if (!partId) throw new Error("partId is required");
+      const cur = readUserConfig(configPath);
+      const set = new Set(cur.disabledParts);
+      if (enabled) set.delete(partId); else set.add(partId);
+      const next = { ...cur, disabledParts: [...set] };
+      writeUserConfig(configPath, next);
+      await loader.reload(buildBootOpts(next));
+      const k = loader.getKernel();
+      return { ok: true, partId, enabled, parts: k ? k.listParts() : [] };
+    },
+    async updateConfig(body) {
+      const cur = readUserConfig(configPath);
+      const next = {
+        ...cur,
+        ...(body.roleModels && typeof body.roleModels === "object" ? { roleModels: body.roleModels } : {}),
+        ...(typeof body.workspaceDir === "string" && body.workspaceDir.trim() ? { workspaceDir: body.workspaceDir.trim() } : {}),
+      };
+      if (next.workspaceDir) activeWorkspaceDir = next.workspaceDir;
+      writeUserConfig(configPath, next);
+      await loader.reload(buildBootOpts(next));
+      if (body.seedDropin === true) loader.getKernel()?.seedDropinExamples?.();
+      return { ok: true, config: next, workspaceDir: activeWorkspaceDir };
+    },
+    async bindProject(body) {
+      const k = loader.getKernel();
+      if (typeof body.workspaceDir === "string" && body.workspaceDir.trim() && body.workspaceDir.trim() !== activeWorkspaceDir) {
+        activeWorkspaceDir = body.workspaceDir.trim();
+        await loader.reload(buildBootOpts());
+      }
+      const sid = (typeof body.sessionId === "string" && body.sessionId.trim()) || lastHostSessionId || `dsh-human-${Date.now()}`;
+      const orch = loader.getKernel()?.getOrchestrator?.();
+      if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
+      const res = await orch.ensure({ sessionId: sid });
+      return { ok: res.ok, sessionId: sid, workspaceDir: activeWorkspaceDir, result: res };
+    },
+  };
+
+  const loader = createBootloader({
+    distDir,
+    bootOptions: buildBootOpts(userCfg),
+    onKernelReady: syncHostTools,
+    webServerHandlers,
+  });
+
+  // Synchronously register enabled tools on turn 1 from manifest before async boot settles
+  const disabledSet = new Set(userCfg.disabledParts);
+  const manifestTools = readManifestTools();
+  for (const tool of manifestTools) {
+    if (!disabledSet.has(tool.partId ?? "")) registerOneHostTool(tool);
+  }
+  void loader.start().catch(() => {});
 
   if (typeof ctx?.on === "function") {
     ctx.on("agent/created", ({ agent } = {}) => {
-      const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
+      const sid = agent?.session?.id;
+      const cwd = agent?.session?.cwd ?? agent?.session?.header?.cwd;
+      if (typeof sid === "string" && sid.trim()) lastHostSessionId = sid.trim();
+      if (typeof cwd === "string" && cwd.trim() && !config.workspaceDir) activeWorkspaceDir = cwd.trim();
       const k = loader.getKernel();
-      if (k && typeof k.confineAgent === "function" && typeof preset === "string") {
+      if (!k || typeof k.confineAgent !== "function") return;
+      const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
+      if (bySid) { k.confineAgent(agent, bySid.id); return; }
+      const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
+      if (typeof preset === "string") {
         const known = k.getChassis().getRoles().find((r) => r.id === preset || r.runtime?.preset === preset);
         if (known) k.confineAgent(agent, known.id);
       }
@@ -243,8 +398,31 @@ export function apply(ctx, config = {}) {
   process.once("beforeExit", () => void loader.stop());
 
   if (typeof ctx?.inject === "function") {
-    ctx.inject(["webServer"], (scoped) => {
-      if (scoped?.webServer) loader.attachWebServer(scoped.webServer);
+    ctx.inject(["webServer"], (scoped) => { if (scoped?.webServer) loader.attachWebServer(scoped.webServer); });
+    ctx.inject(["sessionController"], (scoped) => {
+      const rt = createDshSessionRuntime(scoped?.sessionController);
+      if (!rt) return;
+      hostSessionRuntime = rt;
+      loader.setBootOptions({ sessionRuntime: rt });
+      loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
+    });
+    ctx.inject(["systemPrompt"], (scoped) => {
+      if (typeof scoped?.systemPrompt?.section !== "function") return;
+      scoped.systemPrompt.section({
+        name: "dsh-workbench-v2",
+        order: 3,
+        text: (promptCtx) => {
+          const sid = promptCtx?.agent?.session?.id;
+          if (typeof sid !== "string") return "";
+          const role = loader.getKernel()?.resolveRoleForSession?.(sid);
+          if (!role) return "";
+          return (
+            `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n` +
+            role.rules.map((r) => `- ${r}`).join("\n") +
+            `\n${CAPABILITY_SIGNPOST}`
+          );
+        },
+      });
     });
   }
   return loader;

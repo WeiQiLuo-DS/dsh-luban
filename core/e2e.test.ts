@@ -28,7 +28,7 @@ afterEach(async () => {
   }
 });
 
-describe("dsh-workbench-v2 full end-to-end integration (all 11 parts)", () => {
+describe("dsh-workbench-v2 full end-to-end integration (all 12 parts)", () => {
   it("runs plan -> surface -> dispatch -> intervene -> sync/pulse -> submit -> blackbox QA -> done", async () => {
     const workspaceDir = makeTemp();
     const homeDir = makeTemp();
@@ -39,7 +39,7 @@ describe("dsh-workbench-v2 full end-to-end integration (all 11 parts)", () => {
     });
 
     try {
-      expect(kernel.listParts()).toHaveLength(11);
+      expect(kernel.listParts()).toHaveLength(12);
       const toolNames = kernel.getChassis().getTools().map((t) => t.name);
       expect(toolNames).toEqual(
         expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync"]),
@@ -171,7 +171,7 @@ describe("dsh-workbench-v2 full end-to-end integration (all 11 parts)", () => {
       expect(statuses["session-orchestrator"]).toBe("disabled");
       expect(statuses["blueprint-board"]).toBe("active");
       expect(statuses["blackbox-qa"]).toBe("active");
-      expect(ALL_PARTS).toHaveLength(11);
+      expect(ALL_PARTS).toHaveLength(12);
       expect(kernel.getChassis().getTools().map((tool) => tool.name)).toEqual(
         expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync"]),
       );

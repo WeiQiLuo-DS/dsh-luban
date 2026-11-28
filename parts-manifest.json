@@ -4,8 +4,8 @@
   "parts": [
     {
       "id": "worktree-isolation",
-      "name": "Worktree Isolation",
-      "summary": "Git worktree, shadow-directory, and shared-workspace isolation drivers.",
+      "name": "执行隔离工作区",
+      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，以及 16 KiB 长输出防爆盘机制。",
       "requires": [],
       "provides": [
         "isolation:git-worktree",
@@ -17,8 +17,8 @@
     },
     {
       "id": "python-runtime",
-      "name": "Persistent Python Runtime",
-      "summary": "One stateful wb_python tool: variables, imports, and cwd persist across calls, with image attachments and safe output spilling.",
+      "name": "常驻 Python 运行时",
+      "summary": "单一有状态 wb_python 工具：跨轮次保留内存变量、已导入包与当前目录，支持图片展示与安全溢出落盘。",
       "requires": [
         "python"
       ],
@@ -31,8 +31,8 @@
     },
     {
       "id": "knowledge-vault",
-      "name": "Knowledge Vault",
-      "summary": "Human-editable plain-text memory (USER.md, wiki notes, journal) backed by a disposable SQLite FTS5 index.",
+      "name": "纯文本知识库",
+      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引。",
       "requires": [],
       "provides": [
         "knowledge:memory",
@@ -43,8 +43,8 @@
     },
     {
       "id": "temporal-pulse",
-      "name": "Temporal Pulse",
-      "summary": "Tail-mounted time anchor and cross-agent sync pulse; never rewrites the system prompt.",
+      "name": "尾部时间与同步脉冲",
+      "summary": "贴在上下文尾部的时间锚点与跨代理同步脉冲（wb_sync），绝不改写系统提示词、不破坏前缀缓存。",
       "requires": [],
       "provides": [
         "tool:wb_sync",
@@ -56,8 +56,8 @@
     },
     {
       "id": "role-confinement",
-      "name": "Role Confinement",
-      "summary": "Inheritable role tree with physical DSH tool-space confinement via tools.restrict.",
+      "name": "角色边界与工具封闭",
+      "summary": "可继承角色体系，通过 DSH 原生 tools.restrict 物理隔离主控/执行/QA 权限，并禁止执行层直接弹窗打扰人类。",
       "requires": [],
       "provides": [
         "role:builtin",
@@ -70,8 +70,8 @@
     },
     {
       "id": "blueprint-board",
-      "name": "Blueprint Board",
-      "summary": "Confirmed three-face blueprint, scratchpad drafts, preview versions, four-directory tickets, and live intervention.",
+      "name": "蓝图与工单看板",
+      "summary": "形状/图景/功能三面定稿蓝图、草稿本、原型版本、四目录工单流转（wb_plan/wb_ticket/wb_submit）与实时干预。",
       "requires": [],
       "provides": [
         "tool:wb_plan",
@@ -85,8 +85,8 @@
     },
     {
       "id": "blackbox-qa",
-      "name": "Blackbox QA",
-      "summary": "Resident black-box QA pipeline: user-perspective review.md, hard pass gate, and automatic done/ archival.",
+      "name": "黑盒 QA 验收",
+      "summary": "常驻黑盒验收流：从真实用户视角写 review.md，发现未测路径、静默丢数据/通知或竞态孤儿资源禁止放行，通过后自动归档。",
       "requires": [],
       "provides": [
         "tool:wb_review",
@@ -97,8 +97,8 @@
     },
     {
       "id": "session-rotation",
-      "name": "Session Rotation",
-      "summary": "Lossless idle-boundary session rotation: bounded handoff, role-scoped bootstrap packs, atomic pointer switch.",
+      "name": "无痛会话换班",
+      "summary": "在空闲边界监听上下文压力，自动生成有界交接包与分角色冷启包并原子切换会话，绝不丢记忆。",
       "requires": [],
       "provides": [
         "rotation:pressure",
@@ -110,8 +110,8 @@
     },
     {
       "id": "session-orchestrator",
-      "name": "Session Orchestrator",
-      "summary": "Zero-config host session binding, idempotent coordinator/worker bring-up, lazy black-box QA, and pluggable agent runtime drivers.",
+      "name": "会话编排",
+      "summary": "零配置绑定当前 DSH 会话为主控，按需拉起执行代理与懒拉起黑盒 QA，默认沿用宿主模型并支持插入式可插拔驱动。",
       "requires": [],
       "provides": [
         "bind:session-role",
@@ -123,9 +123,21 @@
       "path": "parts/session-orchestrator"
     },
     {
+      "id": "dropin-parts",
+      "name": "单文件热收录零件槽",
+      "summary": "自动发现 .workbench/parts/ 下的单文件 .mjs/.ts 与带声明头的 .py，零编译直接升格为工作台原生工具与可开关零件。",
+      "requires": [],
+      "provides": [
+        "parts:dropin-js",
+        "parts:dropin-python"
+      ],
+      "standalone": true,
+      "path": "parts/dropin-parts"
+    },
+    {
       "id": "overlay-drawer",
-      "name": "Overlay Drawer",
-      "summary": "Zero-intrusion desktop capsule that presents semantic panels on demand, with a native webServer JSON + SSE bridge.",
+      "name": "语义浮层抽屉与桥接",
+      "summary": "零侵入右下角轻胶囊与语义面板布局引擎，提供 DSH 原生 webServer 桥接、诚实渲染回执与人类设置控制路由。",
       "requires": [],
       "provides": [
         "tool:wb_surface",
@@ -137,8 +149,8 @@
     },
     {
       "id": "virtual-cursors",
-      "name": "Virtual Cursors & Live Drafts",
-      "summary": "Semantic-anchor virtual cursors, streaming live-draft aggregation, and a multimodal preview registry mounted through DSH shell.overlay.",
+      "name": "虚拟光标、实时草稿与人类设置页",
+      "summary": "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
       "requires": [],
       "provides": [
         "panel:virtual-cursors",
@@ -154,6 +166,7 @@
   "tools": [
     {
       "name": "wb_python",
+      "partId": "python-runtime",
       "description": "Execute Python 3 in a persistent interpreter. Variables, imports, functions, and the working directory survive between calls. Call show_image('/abs/path.png') to attach up to 2 local images (PNG/JPEG/GIF/WebP, <=5 MiB each). Combined stdout/stderr up to 16 KiB is returned inline; larger or non-UTF-8 output is spilled to a file and only its path is returned.",
       "roles": [
         "worker",
@@ -169,6 +182,7 @@
     },
     {
       "name": "wb_sync",
+      "partId": "temporal-pulse",
       "description": "Append a cross-agent sync pulse to the shared timeline (directed or broadcast).",
       "roles": [
         "coordinator",
@@ -194,6 +208,7 @@
     },
     {
       "name": "wb_plan",
+      "partId": "blueprint-board",
       "description": "Draft scratchpads, commit confirmed three-face blueprint nodes, and manage prototype preview versions.",
       "roles": [
         "coordinator"
@@ -244,6 +259,7 @@
     },
     {
       "name": "wb_ticket",
+      "partId": "blueprint-board",
       "description": "Dispatch zero-translation tickets from confirmed blueprint nodes and drive the four-directory board.",
       "roles": [
         "coordinator"
@@ -282,6 +298,7 @@
     },
     {
       "name": "wb_submit",
+      "partId": "blueprint-board",
       "description": "Worker terminal: write usage-guide.md and atomically move the ticket to in-review.",
       "roles": [
         "worker"
@@ -301,7 +318,8 @@
     },
     {
       "name": "wb_review",
-      "description": "The QA agent's only exit: submit a long user-perspective review of real black-box usage. Any untested core path in missingBlocks forbids pass; pass archives the ticket under tickets/done.",
+      "partId": "blackbox-qa",
+      "description": "黑盒 QA 验收代理的唯一出口：提交真实黑盒实测后的完整用户视角报告。凡存在未测核心路径（missingBlocks 非空）、静默数据/通知丢失或并发竞态孤儿资源，严禁判 pass，必须判 fail 或 blocked 退回返工；pass 时自动归档至 tickets/done/。",
       "roles": [
         "qa"
       ],
@@ -333,7 +351,8 @@
     },
     {
       "name": "wb_surface",
-      "description": "Present, dismiss, pin, or catalog desktop panels by matching intent to whenToShow.",
+      "partId": "overlay-drawer",
+      "description": "按语义把桌面面板递到用户眼前、自动收起、钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
       "roles": [
         "coordinator"
       ],

@@ -61,6 +61,8 @@ export interface AgentRuntimeDriver {
     systemPrompt?: string;
     model?: { provider?: string; model: string; reasoningEffort?: string };
     tools?: { allow?: string[]; deny?: string[] };
+    /** Optional local MCP/HTTP endpoint letting a wrapped external harness call DSH's own custom tools. */
+    mcpEndpoint?: string;
   }) => Promise<AgentSessionHandle>;
   send: (
     sessionId: string,

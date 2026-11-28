@@ -313,11 +313,18 @@ describe("client-overlay.js (real DSH module protocol)", () => {
     expect(apply({ slots: { nope: true } })).toBeUndefined();
 
     const injected: Array<{ slot: string; component: () => VNode }> = [];
+    const registered: Array<{ meta: Record<string, unknown>; component: () => VNode }> = [];
     const result = apply({
       slots: {
-        inject(slot: string, component: () => VNode) {
-          injected.push({ slot, component });
+        register(meta: Record<string, unknown>, component: () => VNode) {
+          registered.push({ meta, component });
           return "mounted";
+        },
+        inject(slot: string, fn: () => unknown) {
+          const out = typeof fn === "function" ? fn() : fn;
+          const hit = registered[registered.length - 1];
+          injected.push({ slot, component: hit ? hit.component : (fn as () => VNode) });
+          return out;
         },
       },
       get(name: string) {
@@ -325,9 +332,13 @@ describe("client-overlay.js (real DSH module protocol)", () => {
       },
     });
     expect(result).toBe("mounted");
-    expect(injected).toHaveLength(1);
-    expect(injected[0].slot).toBe("shell.overlay");
+    expect(injected.map((i) => i.slot)).toEqual(["shell.overlay", "settings.section"]);
+    expect(registered[0].meta.name).toBe("shell.overlay");
+    expect(registered[1].meta.name).toBe("settings.section");
     expect(urls).toContain("/api/workbench-v2/events");
+
+    const settingsTree = injected[1].component();
+    expect(settingsTree.props?.["data-dsh-workbench-settings"]).toBe("true");
 
     const tree = injected[0].component();
     expect(tree.props?.style).toMatchObject({ position: "fixed", inset: 0, pointerEvents: "none" });

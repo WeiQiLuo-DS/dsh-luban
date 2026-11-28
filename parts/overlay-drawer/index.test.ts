@@ -352,6 +352,10 @@ describe("webServer bridge", () => {
       `${API_PREFIX}/parts`,
       `${API_PREFIX}/surface`,
       `${API_PREFIX}/events`,
+      `${API_PREFIX}/parts/toggle`,
+      `${API_PREFIX}/config`,
+      `${API_PREFIX}/bind`,
+      `${API_PREFIX}/tool`,
     ]);
     expect(host.registered.every((route) => route.kind === "exact")).toBe(true);
     expect(host.taps).toHaveLength(1);

@@ -18,11 +18,21 @@ type WebServer = {
   register: (route: { kind: "exact"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
   tapIndex?: (transform: (html: string) => string) => unknown;
 };
-type BridgeDeps = {
-  getState: () => unknown; handleSurface: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-  listParts: () => unknown; onEvent: any; signal?: AbortSignal;
+export type BridgeDeps = {
+  getState: () => unknown;
+  handleSurface: (body: Record<string, unknown>) => unknown | Promise<unknown>;
+  listParts: () => unknown;
+  onEvent: any;
+  signal?: AbortSignal;
+  onClientsChanged?: (count: number) => void;
+  togglePart?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
+  getConfig?: () => unknown | Promise<unknown>;
+  updateConfig?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
+  bindProject?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
+  invokeTool?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
 };
 
+const SURFACE_CLIENTS_KEY = Symbol.for("dsh-workbench-v2.surface-clients");
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const overlaps = (a: Rect, b: Rect): boolean =>
@@ -155,9 +165,13 @@ const allow = (req: Req, res: Res, method: string): boolean => {
   return false;
 };
 const toText = (chunk: unknown): string => typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
-async function readBody(req: Req): Promise<string> {
-  if (req.body !== undefined) return typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-  let body = ""; for await (const chunk of req as AsyncIterable<unknown>) body += toText(chunk);
+async function readJsonBody(req: Req): Promise<Record<string, unknown>> {
+  let text = "";
+  if (req.body !== undefined) text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+  else for await (const chunk of req as AsyncIterable<unknown>) text += toText(chunk);
+  let body: unknown = {};
+  try { body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error("Invalid JSON body"); }
+  if (!isRecord(body)) throw new Error("Request body must be a JSON object");
   return body;
 }
 const apiScript = (html: string): string => {
@@ -167,17 +181,19 @@ const apiScript = (html: string): string => {
   return head < 0 ? script + html : html.slice(0, head) + script + html.slice(head);
 };
 
-/** Register the JSON + SSE overlay channel on DSH's native exact-route webServer surface. */
+/** Register the JSON + SSE overlay & human control routes on DSH's native webServer surface. */
 export function mountWebServerBridge(webServer: WebServer, deps: BridgeDeps): { paths: string[]; dispose: () => void } {
   if (typeof webServer?.register !== "function") throw new TypeError("mountWebServerBridge requires webServer.register");
   const clients = new Set<Res>(), disposers: Array<() => void> = [];
   let unsubscribe: (() => void) | void, stopped = false;
+  const notifyCount = () => { try { deps.onClientsChanged?.(clients.size); } catch { /* ignore */ } };
   const stop = (): void => {
     if (stopped) return; stopped = true; deps.signal?.removeEventListener("abort", stop);
     if (typeof unsubscribe === "function") unsubscribe();
     unsubscribe = undefined;
     for (const client of clients) client.end?.();
     clients.clear();
+    notifyCount();
   };
   if (deps.signal?.aborted) stop(); else deps.signal?.addEventListener("abort", stop, { once: true });
 
@@ -196,27 +212,40 @@ export function mountWebServerBridge(webServer: WebServer, deps: BridgeDeps): { 
       for (const client of clients) client.write?.(`event: ${name}\ndata: ${json(payload)}\n\n`);
     });
   };
-  const stateHandler = (req: Req, res: Res): void => { if (allow(req, res, "GET")) sendJson(res, 200, deps.getState()); };
-  const partsHandler = (req: Req, res: Res): void => { if (allow(req, res, "GET")) sendJson(res, 200, deps.listParts()); };
-  const surfaceHandler = async (req: Req, res: Res): Promise<void> => {
+  const postRoute = (fn?: (body: Record<string, unknown>) => unknown | Promise<unknown>) => async (req: Req, res: Res) => {
     if (!allow(req, res, "POST")) return;
-    const text = await readBody(req);
-    let body: unknown = {};
-    try { body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error("Invalid JSON body"); }
-    if (!isRecord(body)) throw new Error("Surface body must be a JSON object");
-    sendJson(res, 200, (await deps.handleSurface(body)) ?? { ok: true });
+    if (!fn) { sendError(res, 501, "Handler not configured"); return; }
+    sendJson(res, 200, (await fn(await readJsonBody(req))) ?? { ok: true });
   };
   const eventsHandler = (req: Req, res: Res): void => {
     if (!allow(req, res, "GET")) return;
     res.statusCode = 200; res.setHeader?.("content-type", "text/event-stream; charset=utf-8");
     res.setHeader?.("cache-control", "no-cache, no-transform"); res.setHeader?.("connection", "keep-alive");
     if (stopped) { res.end?.(); return; }
-    clients.add(res); res.write?.("retry: 1000\n\n"); ensureEvents();
-    const drop = (): void => { clients.delete(res); };
+    clients.add(res); notifyCount(); res.write?.("retry: 1000\n\n"); ensureEvents();
+    const drop = (): void => { clients.delete(res); notifyCount(); };
     req.on?.("close", drop); res.on?.("close", drop);
   };
+  const configHandler = async (req: Req, res: Res): Promise<void> => {
+    const m = (req.method ?? "GET").toUpperCase();
+    if (m === "GET") { sendJson(res, 200, deps.getConfig ? await deps.getConfig() : {}); return; }
+    if (m === "POST") {
+      if (!deps.updateConfig) { sendError(res, 501, "Config update not configured"); return; }
+      sendJson(res, 200, (await deps.updateConfig(await readJsonBody(req))) ?? { ok: true });
+      return;
+    }
+    res.setHeader?.("allow", "GET, POST"); sendJson(res, 405, { error: `Method ${m} not allowed` });
+  };
+
   const entries: Array<[string, (req: Req, res: Res) => unknown]> = [
-    ["/state", stateHandler], ["/parts", partsHandler], ["/surface", surfaceHandler], ["/events", eventsHandler],
+    ["/state", (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, deps.getState()); }],
+    ["/parts", (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, deps.listParts()); }],
+    ["/surface", postRoute(deps.handleSurface)],
+    ["/events", eventsHandler],
+    ["/parts/toggle", postRoute(deps.togglePart)],
+    ["/config", configHandler],
+    ["/bind", postRoute(deps.bindProject)],
+    ["/tool", postRoute(deps.invokeTool)],
   ];
   for (const [suffix, handler] of entries) {
     const wrapped = async (req: Req, res: Res): Promise<void> => {
@@ -233,9 +262,18 @@ export function mountWebServerBridge(webServer: WebServer, deps: BridgeDeps): { 
   };
 }
 
+/** Update live SSE client count on chassis so wb_surface returns honest end-to-end render receipts. */
+export function setActiveSurfaceClients(chassis: WorkbenchChassis, count: number): void {
+  (chassis as unknown as Record<symbol, unknown>)[SURFACE_CLIENTS_KEY] = Math.max(0, count);
+}
+
 const mount = (chassis: WorkbenchChassis): void => {
   for (const panel of CORE_PANELS) chassis.registerPanel(panel);
   const controller = new SurfaceController(chassis);
+  const getClients = (): number => {
+    const v = (chassis as unknown as Record<symbol, unknown>)[SURFACE_CLIENTS_KEY];
+    return typeof v === "number" ? v : -1;
+  };
   chassis.on("agent.cursor", (payload) => {
     if (!isRecord(payload)) return;
     const actor = [payload.agent, payload.actor, payload.id].find((value): value is string => typeof value === "string" && value.length > 0);
@@ -245,7 +283,7 @@ const mount = (chassis: WorkbenchChassis): void => {
 
   chassis.registerTool({
     name: "wb_surface",
-    description: "Present, dismiss, pin, or catalog desktop panels by matching intent to whenToShow.",
+    description: "按语义把桌面面板递到用户眼前、自动收起、钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
     roles: ["coordinator"],
     parameters: {
       action: { type: "string", description: "present | dismiss | pin | catalog", required: true },
@@ -259,10 +297,17 @@ const mount = (chassis: WorkbenchChassis): void => {
       if (action === "catalog") return controller.describeCatalog();
       if (action === "dismiss") return { closed: controller.dismiss(panelId || undefined), state: controller.getState() };
       if (!panelId) throw new Error(`wb_surface(${action || "unknown"}) requires panelId`);
-      if (action === "present") return controller.present(panelId, {
-        focus: isRecord(args.focus) ? args.focus : undefined,
-        pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
-      });
+      if (action === "present") {
+        const panel = controller.present(panelId, {
+          focus: isRecord(args.focus) ? args.focus : undefined,
+          pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
+        });
+        const clients = getClients();
+        if (clients === 0) {
+          return { ...panel, rendered: false, activeClients: 0, warning: "当前无活跃 DSH 桌面视图连接，面板仅更新了状态、未在屏幕上渲染。" };
+        }
+        return clients > 0 ? { ...panel, rendered: true, activeClients: clients } : panel;
+      }
       if (action === "pin") return controller.setPinned(panelId, typeof args.pinned === "boolean" ? args.pinned : true);
       throw new Error(`Unknown wb_surface action: ${action}`);
     },
@@ -271,8 +316,8 @@ const mount = (chassis: WorkbenchChassis): void => {
 
 export const overlayDrawerPart: PartDefinition = {
   id: "overlay-drawer",
-  name: "Overlay Drawer",
-  summary: "Zero-intrusion desktop capsule that presents semantic panels on demand, with a native webServer JSON + SSE bridge.",
+  name: "语义浮层抽屉与桥接",
+  summary: "零侵入右下角轻胶囊与语义面板布局引擎，提供 DSH 原生 webServer 桥接、诚实渲染回执与人类设置控制路由。",
   requires: [],
   provides: ["tool:wb_surface", "panels:overlay-drawer", "bridge:overlay-drawer"],
   standalone: true,

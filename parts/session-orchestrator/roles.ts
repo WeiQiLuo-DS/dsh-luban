@@ -20,7 +20,22 @@ function lastDefined<T>(
   return undefined;
 }
 
+function validateRoleShape(role: RoleProvider): void {
+  if (!role || typeof role !== "object") throw new Error("Invalid role definition: expected an object.");
+  const id = typeof role.id === "string" && role.id.trim() ? role.id : "<unknown>";
+  if (!role.tools || typeof role.tools !== "object" || Array.isArray(role.tools)) {
+    throw new Error(`Role "${id}" has an invalid or missing "tools" object.`);
+  }
+  if (!role.runtime || typeof role.runtime !== "object" || Array.isArray(role.runtime)) {
+    throw new Error(`Role "${id}" has an invalid or missing "runtime" object.`);
+  }
+  if (!Array.isArray(role.rules)) {
+    throw new Error(`Role "${id}" has an invalid or missing "rules" array.`);
+  }
+}
+
 function mergeChain(chain: readonly RoleProvider[]): RoleProvider {
+  for (const role of chain) validateRoleShape(role);
   const leaf = chain[chain.length - 1];
   const tools: RoleProvider["tools"] = {};
   const allow = uniq(chain.flatMap((role) => role.tools.allow ?? []));

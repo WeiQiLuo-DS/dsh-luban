@@ -186,9 +186,9 @@ function ticketsRootFor(env: PartEnv): string {
 
 export const blackboxQaPart: PartDefinition = {
   id: "blackbox-qa",
-  name: "Blackbox QA",
+  name: "黑盒 QA 验收",
   summary:
-    "Resident black-box QA pipeline: user-perspective review.md, hard pass gate, and automatic done/ archival.",
+    "常驻黑盒验收流：从真实用户视角写 review.md，发现未测路径、静默丢数据/通知或竞态孤儿资源禁止放行，通过后自动归档。",
   requires: [],
   provides: ["tool:wb_review", "qa:blackbox-review"],
   standalone: true,
@@ -197,8 +197,7 @@ export const blackboxQaPart: PartDefinition = {
     chassis.registerTool({
       name: "wb_review",
       description:
-        "The QA agent's only exit: submit a long user-perspective review of real black-box usage. " +
-        "Any untested core path in missingBlocks forbids pass; pass archives the ticket under tickets/done.",
+        "黑盒 QA 验收代理的唯一出口：提交真实黑盒实测后的完整用户视角报告。凡存在未测核心路径（missingBlocks 非空）、静默数据/通知丢失或并发竞态孤儿资源，严禁判 pass，必须判 fail 或 blocked 退回返工；pass 时自动归档至 tickets/done/。",
       roles: ["qa"],
       parameters: {
         ticketId: { type: "string", description: "Ticket id under tickets/in-review/.", required: true },

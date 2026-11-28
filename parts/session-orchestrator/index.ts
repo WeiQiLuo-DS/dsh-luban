@@ -87,9 +87,9 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 
 export const sessionOrchestratorPart: PartDefinition = {
   id: "session-orchestrator",
-  name: "Session Orchestrator",
+  name: "会话编排",
   summary:
-    "Zero-config host session binding, idempotent coordinator/worker bring-up, lazy black-box QA, and pluggable agent runtime drivers.",
+    "零配置绑定当前 DSH 会话为主控，按需拉起执行代理与懒拉起黑盒 QA，默认沿用宿主模型并支持插入式可插拔驱动。",
   requires: [],
   provides: [
     "bind:session-role",

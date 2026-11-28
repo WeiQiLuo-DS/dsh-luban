@@ -661,3 +661,57 @@ describe("state isolation", () => {
     expect(Object.keys(state.sessions).sort()).toEqual(["host-1", "sess-1", "sess-2"]);
   });
 });
+
+describe("audit regressions (R1-R4 & steer delivery)", () => {
+  it("uses steer mode by default and retries QA notification after send failure (R2)", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    let failOnce = true;
+    const origSend = fake.send.bind(fake);
+    fake.send = async (sessionId, content, mode) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient transport glitch");
+      }
+      return origSend(sessionId, content, mode);
+    };
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+    createTicket(workspaceDir, "T-0001");
+
+    const first = await ctx.engine.sync();
+    expect(first.failed.some((f) => f.phase === "notify")).toBe(true);
+    expect(first.notified).toEqual([]);
+
+    const second = await ctx.engine.sync();
+    expect(second.failed).toEqual([]);
+    expect(second.notified).toEqual(["T-0001"]);
+    expect(fake.sent[0]?.mode).toBe("steer");
+  });
+
+  it("backfills coordinator model snapshot on hot ensure({ model }) (R3)", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+    expect(ctx.engine.snapshot().sessions["host-1"]?.model).toBeNull();
+
+    await ctx.engine.ensure({ sessionId: "host-1", model: { provider: "deepseek", model: "deepseek-flash" } });
+    expect(ctx.engine.snapshot().sessions["host-1"]?.model).toEqual({ provider: "deepseek", model: "deepseek-flash" });
+  });
+
+  it("returns readable failure instead of raw TypeError for incomplete custom roles (R4)", async () => {
+    const workspaceDir = tempRoot();
+    const badRoles = [
+      ...baseRoles().filter((r) => r.id !== "worker.dev"),
+      { id: "worker.dev", category: "worker", name: "Broken" } as unknown as RoleProvider,
+    ];
+    const ctx = harness(workspaceDir, badRoles);
+    ctx.register(new FakeDriver(BUILTIN_DRIVER_ID));
+    const res = await ctx.engine.ensure({ sessionId: "host-1" });
+    expect(res.ok).toBe(false);
+    expect(res.failed.some((f) => f.phase === "role" && f.message.includes('missing "tools"'))).toBe(true);
+  });
+});

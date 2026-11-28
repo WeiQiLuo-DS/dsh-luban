@@ -232,8 +232,8 @@ export interface SessionRotationPartDefinition extends PartDefinition {
 
 export const sessionRotationPart: SessionRotationPartDefinition = {
   id: "session-rotation",
-  name: "Session Rotation",
-  summary: "Lossless idle-boundary session rotation: bounded handoff, role-scoped bootstrap packs, atomic pointer switch.",
+  name: "无痛会话换班",
+  summary: "在空闲边界监听上下文压力，自动生成有界交接包与分角色冷启包并原子切换会话，绝不丢记忆。",
   requires: [],
   provides: ["rotation:pressure", "rotation:bootstrap", "rotation:engine"],
   standalone: true,

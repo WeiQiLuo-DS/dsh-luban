@@ -70,10 +70,11 @@ export async function notifyTickets(
   sessionId: string,
   tickets: readonly ReviewTicket[],
   timeoutMs: number,
+  mode: "queue" | "steer" = "steer",
 ): Promise<SessionFailure | undefined> {
   try {
     const response = await withTimeout(
-      driver.send(sessionId, ticketMessage(tickets), "queue"),
+      driver.send(sessionId, ticketMessage(tickets), mode),
       timeoutMs,
       () => `Ticket notification timed out after ${timeoutMs}ms for role "${roleId}".`,
     );
