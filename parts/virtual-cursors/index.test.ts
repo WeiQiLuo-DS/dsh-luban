@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+// REUSE-JUSTIFICATION: 命中项是 dsh-plugin-marketplace 自带的 smoke-tests.mjs（版本比较/Hook 配置断言），与本文件无关；本文件是 dsh-workbench-v2 客户端 bundle 的 vitest 协议+交互测试，断言 DSH 模块协议、抽屉/浮窗/拖缩钉住/存布局行为，需直接驱动本仓库 client 源片。
 import { Script, runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import type { PanelProvider, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
+import { bundleClientSource } from "./client/bundle.mjs";
 import {
   CURSOR_TTL_MS,
   CursorTracker,
@@ -11,8 +11,6 @@ import {
   previewRegistry,
   virtualCursorsPart,
 } from "./index.ts";
-
-const overlayPath = fileURLToPath(new URL("./client-overlay.js", import.meta.url));
 
 describe("PreviewRegistry", () => {
   it("resolves the three built-in formats (html CSP iframe, image, markdown)", () => {
@@ -232,14 +230,74 @@ const find = (node: unknown, predicate: (value: VNode) => boolean): VNode | unde
   return hit;
 };
 
+const collect = (node: unknown, predicate: (value: VNode) => boolean): VNode[] => {
+  const out: VNode[] = [];
+  walk(node, (value) => {
+    if (predicate(value)) out.push(value);
+  });
+  return out;
+};
+
+const textOf = (node: unknown): string => {
+  if (node === null || node === undefined || node === false) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  return childrenOf(node as VNode).map(textOf).join("");
+};
+
+const rectOf = (node: VNode | undefined): { x: number; y: number; w: number; h: number } => {
+  const style = (node?.props?.style ?? {}) as Record<string, string | number>;
+  const num = (value: string | number | undefined) =>
+    typeof value === "number" ? value : Number.parseFloat(String(value ?? "0")) || 0;
+  return { x: num(style.left), y: num(style.top), w: num(style.width), h: num(style.height) };
+};
+
+const sortedRects = (tree: unknown) =>
+  collect(tree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")
+    .map(rectOf)
+    .sort((a, b) => a.x - b.x);
+
+const overlaps = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+type Internals = {
+  store: {
+    get: () => {
+      pressure: number;
+      panels: Record<string, { pinned: boolean; rect: { x: number; y: number; w: number; h: number } }>;
+      cursors: Record<string, { roleName: string; color: string }>;
+    };
+    set: (patch: Record<string, unknown>) => void;
+  };
+  openPanel: (id: string, opts?: Record<string, unknown>) => unknown;
+  closePanel: (id: string) => void;
+  togglePanel: (id: string) => void;
+  pinPanel: (id: string) => void;
+  closeAllPanels: () => void;
+  saveLayout: () => void;
+  restoreLayout: () => void;
+  panelSpec: (id: string) => { title: string } | null;
+  freeRectFor: (id: string, preferred: { x: number; y: number; w: number; h: number }) => { x: number; y: number; w: number; h: number };
+};
+
 const loadOverlay = () => {
-  const source = readFileSync(overlayPath, "utf8");
+  const source = bundleClientSource();
   let registration: Registration | undefined;
-  const window = {
+  const storage = new Map<string, string>();
+  const listeners: Record<string, Array<(payload: unknown) => void>> = {};
+  const windowObj: Record<string, unknown> = {
+    innerWidth: 1440,
+    innerHeight: 900,
     __ModuleLoader__: {
       load(value: Registration) {
         registration = value;
       },
+    },
+    addEventListener(name: string, fn: (payload: unknown) => void) {
+      (listeners[name] ??= []).push(fn);
+    },
+    removeEventListener(name: string, fn: (payload: unknown) => void) {
+      listeners[name] = (listeners[name] ?? []).filter((item) => item !== fn);
     },
   };
   const urls: string[] = [];
@@ -253,41 +311,59 @@ const loadOverlay = () => {
     }
   }
   const sandbox: Record<string, unknown> = {
-    window,
+    window: windowObj,
     document: { querySelector: () => null },
+    localStorage: {
+      getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    },
     EventSource: FakeEventSource,
     console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+    setInterval: (() => 0) as unknown as typeof setInterval,
+    clearInterval: (() => undefined) as unknown as typeof clearInterval,
   };
   new Script(source);
   runInNewContext(source, sandbox);
-  if (!registration) throw new Error("client-overlay.js did not register with __ModuleLoader__");
-  return { source, registration, urls, FakeEventSource, sandbox };
+  if (!registration) throw new Error("client bundle did not register with __ModuleLoader__");
+  return { source, registration, urls, FakeEventSource, storage, listeners };
 };
 
-describe("client-overlay.js (real DSH module protocol)", () => {
-  it("has no ESM syntax and registers id dsh-workbench-v2 through __ModuleLoader__", () => {
-    const { source, registration } = loadOverlay();
+describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
+  it("ships zero ESM syntax, registers both native slots, and never renders the old four-grid modal", () => {
+    const { source, registration, urls, FakeEventSource, listeners } = loadOverlay();
     expect(source).not.toMatch(/^\s*(?:import|export)\b/m);
     expect(source).not.toContain("import(");
     expect(registration.id).toBe("dsh-workbench-v2");
     expect(typeof registration.factory).toBe("function");
     expect(source).toContain('inject: ["slots"]');
     expect(source).toContain('slots.inject("shell.overlay"');
+    expect(source).toContain('slots.inject("settings.section"');
     expect(source).toContain("var(--dsw-alias-bg-layer-2, #fff)");
     expect(source).toContain("var(--dsw-alias-label-primary, #1f2329)");
     expect(source).toContain("var(--dsw-alias-border-l2, rgba(0,0,0,0.12))");
     expect(source).toContain("var(--dsw-alias-label-link, #3370ff)");
-    for (const label of ["原型沙盘", "蓝图与草稿本", "任务看板", "实时事件流", "实时干预", "⚙", "📌"]) {
-      expect(source).toContain(label);
-    }
-  });
+    for (const label of [
+      "原型沙盘", "蓝图与草稿本", "任务看板", "实时事件流", "实时干预",
+      "⚙ 设置与零件", "存布局", "还原", "全收起", "📌", "🧰 工作台",
+    ]) expect(source).toContain(label);
 
-  it("safely applies without slots and injects a top-level pointer-events:none overlay", () => {
-    const { registration, urls, FakeEventSource, sandbox } = loadOverlay();
+    // The 300px drawer + independent panels replaced the 780px four-grid modal.
+    expect(source).toContain("width:300px");
+    expect(source).not.toContain("min(780px");
+    expect(source).not.toContain("repeat(2, minmax(0, 1fr)) },");
+    for (const hook of [
+      "data-dsh-workbench-drawer", "data-dsh-workbench-panel", "data-dsh-tile",
+      "data-dsh-panel-drag", "data-dsh-pin", "data-dsh-close", "data-dsh-resize",
+      "/parts/toggle", "/bind", "/config",
+    ]) expect(source).toContain(hook);
+
     const React = {
       createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
         type,
@@ -305,8 +381,7 @@ describe("client-overlay.js (real DSH module protocol)", () => {
     });
     expect(mod.name).toBe("dsh-workbench-v2");
     expect(mod.inject).toEqual(["slots"]);
-    expect(typeof mod.apply).toBe("function");
-    expect(mod.__internals).toBeTypeOf("object");
+    expect(mod.apply).toBeTypeOf("function");
 
     const apply = mod.apply as (ctx: Record<string, unknown>) => unknown;
     expect(apply({})).toBeUndefined();
@@ -332,44 +407,150 @@ describe("client-overlay.js (real DSH module protocol)", () => {
       },
     });
     expect(result).toBe("mounted");
-    expect(injected.map((i) => i.slot)).toEqual(["shell.overlay", "settings.section"]);
+    expect(injected.map((entry) => entry.slot)).toEqual(["shell.overlay", "settings.section"]);
     expect(registered[0].meta.name).toBe("shell.overlay");
     expect(registered[1].meta.name).toBe("settings.section");
     expect(urls).toContain("/api/workbench-v2/events");
 
+    const internals = mod.__internals as unknown as Internals;
+    expect(internals.store.get().pressure).toBe(0.42);
+
     const settingsTree = injected[1].component();
     expect(settingsTree.props?.["data-dsh-workbench-settings"]).toBe("true");
+    expect(textOf(settingsTree)).toContain("DSH 工作台（V2 可拆装多代理底板）");
+    expect(textOf(settingsTree)).toContain("一键绑定当前工程为主控");
 
     const tree = injected[0].component();
     expect(tree.props?.style).toMatchObject({ position: "fixed", inset: 0, pointerEvents: "none" });
     const capsule = find(tree, (node) => node.props?.["data-dsh-workbench-capsule"] === "true");
     expect(capsule).toBeDefined();
     expect(capsule?.props?.style).toMatchObject({ pointerEvents: "auto", opacity: 0.82 });
-    expect(capsule?.children).toContain("🧰 工作台");
+    expect(textOf(capsule)).toContain("🧰 工作台");
+    // Closed by default: no drawer, no panel — a clean chat surface.
+    expect(find(tree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true")).toBeUndefined();
+    expect(find(tree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeUndefined();
 
-    const internals = mod.__internals as { store: { get: () => { pressure: number } } };
-    expect(internals.store.get().pressure).toBe(0.42);
+    // Clicking the capsule expands only the drawer: no panel may auto-open.
+    (capsule!.props!.onClick as () => void)();
+    const drawerTree = injected[0].component();
+    const drawerNode = find(drawerTree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true");
+    expect(drawerNode).toBeDefined();
+    expect(find(drawerTree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeUndefined();
+    const tiles = collect(drawerTree, (node) => typeof node.props?.["data-dsh-tile"] === "string");
+    expect(tiles.map((tile) => tile.props!["data-dsh-tile"])).toEqual([
+      "prototype-preview", "blueprint", "task-board", "activity-stream",
+    ]);
+    expect(textOf(drawerTree)).toContain("存布局");
+    expect(textOf(drawerTree)).toContain("还原");
+    expect(textOf(drawerTree)).toContain("全收起");
 
+    // One tile -> exactly one panel.
+    (tiles[1].props!.onClick as () => void)();
+    let panels = collect(injected[0].component(), (node) => node.props?.["data-dsh-workbench-panel"] === "true");
+    expect(panels).toHaveLength(1);
+    expect(panels[0].props?.["data-dsh-panel-id"]).toBe("blueprint");
+    expect(panels[0].props?.["data-focused"]).toBe("true");
+
+    // Second tile -> two independent panels, staggered left/right, no overlap.
+    const tiles2 = collect(injected[0].component(), (node) => typeof node.props?.["data-dsh-tile"] === "string");
+    (tiles2[2].props!.onClick as () => void)();
+    const twoTree = injected[0].component();
+    panels = collect(twoTree, (node) => node.props?.["data-dsh-workbench-panel"] === "true");
+    expect(panels).toHaveLength(2);
+    expect(panels.map((panel) => panel.props?.["data-dsh-panel-id"]).sort()).toEqual(["blueprint", "task-board"]);
+    const rects = sortedRects(twoTree);
+    expect(rects).toHaveLength(2);
+    expect(overlaps(rects[0], rects[1])).toBe(false);
+    expect(rects[0].x).toBe(240); // left lane keeps clear of the DSH sidebar
+    expect(Math.round(rects[1].x + rects[1].w)).toBe(1440 - 18); // right lane hugs the viewport edge
+
+    // Independent pin toggle (opened from the drawer => pinned by default).
+    const pinOf = (id: string) =>
+      find(injected[0].component(), (node) => node.props?.["data-dsh-pin"] === id)?.props?.["data-pinned"];
+    expect(pinOf("blueprint")).toBe("true");
+    internals.pinPanel("blueprint");
+    expect(pinOf("blueprint")).toBe("false");
+    internals.pinPanel("blueprint");
+    expect(pinOf("blueprint")).toBe("true");
+
+    // Independent close: only that panel disappears.
+    (find(injected[0].component(), (node) => node.props?.["data-dsh-close"] === "task-board")!.props!.onClick as () => void)();
+    const afterClose = collect(injected[0].component(), (node) => node.props?.["data-dsh-workbench-panel"] === "true");
+    expect(afterClose.map((panel) => panel.props?.["data-dsh-panel-id"])).toEqual(["blueprint"]);
+
+    // Drag by title bar moves the panel by the pointer delta.
+    const before = rectOf(find(injected[0].component(), (node) => node.props?.["data-dsh-panel-id"] === "blueprint"));
+    const header = find(injected[0].component(), (node) => node.props?.["data-dsh-panel-drag"] === "blueprint");
+    const stop = { preventDefault: () => undefined, stopPropagation: () => undefined };
+    (header!.props!.onPointerDown as (event: unknown) => void)({ clientX: 100, clientY: 100, target: null, ...stop });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 40, clientY: 130 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+    const moved = rectOf(find(injected[0].component(), (node) => node.props?.["data-dsh-panel-id"] === "blueprint"));
+    expect(moved.x).toBe(before.x - 60);
+    expect(moved.y).toBe(before.y + 30);
+
+    // Corner resize grows width/height by the pointer delta.
+    const handle = find(injected[0].component(), (node) => node.props?.["data-dsh-resize"] === "blueprint");
+    (handle!.props!.onPointerDown as (event: unknown) => void)({ clientX: 200, clientY: 200, target: null, ...stop });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 260, clientY: 250 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+    const resized = rectOf(find(injected[0].component(), (node) => node.props?.["data-dsh-panel-id"] === "blueprint"));
+    expect(resized.w).toBe(moved.w + 60);
+    expect(resized.h).toBe(moved.h + 50);
+
+    // Save layout -> close all -> restore brings the same panels back.
+    internals.openPanel("task-board", { pinned: true });
+    internals.saveLayout();
+    internals.closeAllPanels();
+    expect(collect(injected[0].component(), (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toHaveLength(0);
+    internals.restoreLayout();
+    const restored = collect(injected[0].component(), (node) => node.props?.["data-dsh-workbench-panel"] === "true");
+    expect(restored.map((panel) => panel.props?.["data-dsh-panel-id"]).sort()).toEqual(["blueprint", "task-board"]);
+
+    // Settings panel is a first-class floating window with the shared part toggles.
+    internals.openPanel("workbench.settings", { pinned: true });
+    const settingsPanel = find(injected[0].component(), (node) => node.props?.["data-dsh-panel-id"] === "workbench.settings");
+    expect(settingsPanel).toBeDefined();
+    expect(textOf(settingsPanel)).toContain("角色模型覆盖");
+    internals.closePanel("workbench.settings");
+
+    // Virtual cursor: colored name capsule from the SSE stream.
     FakeEventSource.last?.onmessage?.({
       data: JSON.stringify({
-        event: "agent.cursor",
-        agentId: "qa-1",
-        roleName: "QA 验收代理",
-        anchorId: "board",
-        action: "review",
-        color: "#f53f3f",
+        event: "agent.cursor", agentId: "qa-1", roleName: "QA 验收代理",
+        anchorId: "board", action: "review", color: "#f53f3f",
       }),
     });
-    const cursorState = (mod.__internals as { store: { get: () => { cursors: Record<string, { roleName: string }> } } }).store.get();
-    expect(cursorState.cursors["qa-1"].roleName).toBe("QA 验收代理");
+    const cursorTree = injected[0].component();
+    const cursor = find(cursorTree, (node) => node.props?.["data-cursor-agent"] === "qa-1");
+    expect(cursor).toBeDefined();
+    expect(textOf(cursor)).toContain("QA 验收代理 · review");
+    expect(find(cursorTree, (node) => node.type === "svg")).toBeDefined();
+    expect(internals.store.get().cursors["qa-1"].color).toBe("#f53f3f");
 
-    const expanded = (mod.__internals as { store: { set: (patch: Record<string, unknown>) => void } }).store;
-    expanded.set({ open: true });
-    const expandedTree = injected[0].component();
-    expect(find(expandedTree, (node) => node.props?.["data-dsh-workbench-capsule"] === "true")).toBeDefined();
-    expect(find(expandedTree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeDefined();
-    expect(find(expandedTree, (node) => node.type === "svg")).toBeDefined();
-    expect(find(expandedTree, (node) => node.type === "input")).toBeDefined();
-    expect(sandbox.window).toBeDefined();
+    // Agent-presented panel arrives through surface.changed: a free host rect is honoured
+    // exactly, and unpinned windows carry the "临时呈递" tag.
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "surface.changed",
+        panels: [{ panelId: "activity-stream", pinned: false, rect: { x: 1010, y: 600, w: 380, h: 260 }, zIndex: 7 }],
+        cursors: {},
+        liveDraft: null,
+      }),
+    });
+    const surfaceTree = injected[0].component();
+    const streamPanel = find(surfaceTree, (node) => node.props?.["data-dsh-panel-id"] === "activity-stream");
+    expect(streamPanel).toBeDefined();
+    expect(textOf(streamPanel)).toContain("临时呈递");
+    expect(rectOf(streamPanel)).toEqual({ x: 1010, y: 600, w: 380, h: 260 });
+
+    // Conflict rule: a presented rect that would cover an open window is re-placed, never stacked.
+    internals.closeAllPanels();
+    internals.openPanel("blueprint");
+    const occupant = internals.store.get().panels["blueprint"].rect;
+    const forced = internals.freeRectFor("activity-stream", occupant);
+    expect(overlaps(forced, occupant)).toBe(false);
+    const freeSlot = internals.freeRectFor("activity-stream", { x: 1010, y: 600, w: 320, h: 220 });
+    expect(freeSlot).toEqual({ x: 1010, y: 600, w: 320, h: 220 });
   });
 });

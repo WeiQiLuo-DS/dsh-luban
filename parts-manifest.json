@@ -135,6 +135,20 @@
       "path": "parts/dropin-parts"
     },
     {
+      "id": "execution-guard",
+      "name": "轻量机械防线",
+      "summary": "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接。",
+      "requires": [],
+      "provides": [
+        "guard:process-kill",
+        "guard:repeat-breaker",
+        "guard:syntax",
+        "guard:restart-recover"
+      ],
+      "standalone": true,
+      "path": "parts/execution-guard"
+    },
+    {
       "id": "overlay-drawer",
       "name": "语义浮层抽屉与桥接",
       "summary": "零侵入右下角轻胶囊与语义面板布局引擎，提供 DSH 原生 webServer 桥接、诚实渲染回执与人类设置控制路由。",

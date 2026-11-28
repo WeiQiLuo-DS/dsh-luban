@@ -15,11 +15,12 @@ import {
   sessionOrchestratorPart,
 } from "../parts/session-orchestrator/index.ts";
 import { dropinPartsPart, getDropinRegistry } from "../parts/dropin-parts/index.ts";
+import { executionGuardPart, getExecutionGuard } from "../parts/execution-guard/index.ts";
 import { overlayDrawerPart, mountWebServerBridge, setActiveSurfaceClients } from "../parts/overlay-drawer/index.ts";
 import type { BridgeDeps } from "../parts/overlay-drawer/index.ts";
 import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
 
-/** Canonical 12 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 13 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -31,6 +32,7 @@ export const ALL_PARTS: PartDefinition[] = [
   sessionRotationPart,
   sessionOrchestratorPart,
   dropinPartsPart,
+  executionGuardPart,
   overlayDrawerPart,
   virtualCursorsPart,
 ];
@@ -59,6 +61,7 @@ export interface WorkbenchKernel extends KernelRuntime {
   ) => { paths: string[]; dispose: () => void };
   confineAgent: (agent: Parameters<typeof applyRoleConfinement>[0], roleId: string) => ReturnType<typeof applyRoleConfinement>;
   resolveRoleForSession: (sessionId: string) => RoleProvider | undefined;
+  checkToolCall: (sessionId: string, toolName: string, args?: Record<string, unknown>) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
   seedDropinExamples: () => string[];
   buildPulse: (actor: string, now?: Date) => string;
@@ -161,6 +164,11 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       } catch {
         return undefined;
       }
+    },
+    async checkToolCall(sid, toolName, args = {}) {
+      const guard = getExecutionGuard(chassis);
+      if (!guard) return { allow: true };
+      return guard.checkToolCall(sid, toolName, args);
     },
     getOrchestrator: () => orchestrator,
     seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),

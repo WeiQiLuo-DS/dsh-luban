@@ -83,13 +83,14 @@ function writeUserConfig(configPath, data) {
 }
 
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
-function createDshSessionRuntime(sc) {
+function createDshSessionRuntime(sc, onBeforeCreate) {
   if (!sc || typeof sc.create !== "function") return null;
   return {
     id: "dsh.session",
     name: "DSH 原生会话",
     isAvailable: () => true,
     async spawn(opts) {
+      if (typeof onBeforeCreate === "function") onBeforeCreate(opts.roleId);
       const created = await sc.create({ cwd: opts.cwd, title: opts.title });
       const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
       if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
@@ -284,6 +285,8 @@ export function apply(ctx, config = {}) {
   let activeWorkspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? userCfg.workspaceDir ?? process.cwd();
   let lastHostSessionId = null;
   let hostSessionRuntime = null;
+  const pendingSpawnRoles = [];
+  const sessionRoleCache = new Map();
 
   const toolsSvc = ctx?.root?.get?.("tools") ?? ctx?.get?.("tools") ?? ctx?.tools;
   if (!globalThis[STABLE_TOOLS_KEY]) globalThis[STABLE_TOOLS_KEY] = new Map();
@@ -332,7 +335,7 @@ export function apply(ctx, config = {}) {
   const resolveSessionRuntime = () => {
     if (!hostSessionRuntime) {
       const sc = ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController");
-      const rt = createDshSessionRuntime(sc);
+      const rt = createDshSessionRuntime(sc, (roleId) => { if (roleId) pendingSpawnRoles.push(roleId); });
       if (rt) {
         hostSessionRuntime = rt;
         loader.setBootOptions({ sessionRuntime: rt });
@@ -422,6 +425,12 @@ export function apply(ctx, config = {}) {
       if (typeof cwd === "string" && cwd.trim() && !config.workspaceDir) activeWorkspaceDir = cwd.trim();
       const k = loader.getKernel();
       if (!k || typeof k.confineAgent !== "function") return;
+      const pendingRoleId = pendingSpawnRoles.length > 0 ? pendingSpawnRoles.shift() : undefined;
+      if (pendingRoleId) {
+        if (typeof sid === "string") sessionRoleCache.set(sid, pendingRoleId);
+        try { k.confineAgent(agent, pendingRoleId); } catch { /* ignore unknown */ }
+        return;
+      }
       const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
       if (bySid) { k.confineAgent(agent, bySid.id); return; }
       const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
@@ -430,6 +439,19 @@ export function apply(ctx, config = {}) {
         if (known) k.confineAgent(agent, known.id);
       }
     });
+    ctx.on("tools/pre-execute", async (exec, next) => {
+      const k = loader.getKernel();
+      if (k && typeof k.checkToolCall === "function") {
+        const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "default";
+        const toolName = exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "";
+        const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
+        const decision = await k.checkToolCall(String(sid), String(toolName), args);
+        if (decision && decision.allow === false) {
+          throw new Error(decision.reason || `Execution guard blocked tool "${toolName}"`);
+        }
+      }
+      return typeof next === "function" ? next() : undefined;
+    });
     ctx.on("dispose", () => void loader.stop());
   }
   process.once("beforeExit", () => void loader.stop());
@@ -437,7 +459,7 @@ export function apply(ctx, config = {}) {
   if (typeof ctx?.inject === "function") {
     ctx.inject(["webServer"], (scoped) => { if (scoped?.webServer) loader.attachWebServer(scoped.webServer); });
     ctx.inject(["sessionController"], (scoped) => {
-      const rt = createDshSessionRuntime(scoped?.sessionController);
+      const rt = createDshSessionRuntime(scoped?.sessionController, (roleId) => { if (roleId) pendingSpawnRoles.push(roleId); });
       if (!rt) return;
       hostSessionRuntime = rt;
       loader.setBootOptions({ sessionRuntime: rt });

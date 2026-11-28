@@ -24,11 +24,11 @@ await build({
 const bootPy = join(root, "parts", "python-runtime", "boot.py");
 if (existsSync(bootPy)) copyFileSync(bootPy, join(releaseDir, "boot.py"));
 
-const clientSrc = join(root, "parts", "virtual-cursors", "client-overlay.js");
-if (existsSync(clientSrc)) {
-  mkdirSync(join(root, "client"), { recursive: true });
-  copyFileSync(clientSrc, join(root, "client", "index.js"));
-}
+const { assertClassicScript, bundleClientSource } = await import("../parts/virtual-cursors/client/bundle.mjs");
+const clientSource = bundleClientSource();
+assertClassicScript(clientSource);
+mkdirSync(join(root, "client"), { recursive: true });
+writeFileSync(join(root, "client", "index.js"), clientSource, "utf8");
 
 // Auto-generate parts-manifest.json directly from mounted parts & tools (single source of truth)
 const mod = await import(`${pathToFileURL(outfile).href}?manifest=${Date.now()}`);

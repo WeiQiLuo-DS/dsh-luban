@@ -83,7 +83,9 @@ export function workerTicketMessage(tickets: readonly ReviewTicket[]): string {
 }
 
 export function ticketMessage(tickets: readonly ReviewTicket[]): string {
-  const lines = ["Tickets awaiting black-box review:"];
+  const lines = [
+    "Tickets awaiting black-box review (临时黑盒探针请优先写入系统临时目录 %TEMP% 或使用内联命令，避免污染工程仓；若遇第三方写闸门阻拦请立即改内联或上报主控，切勿空转填表):",
+  ];
   for (const ticket of tickets) {
     lines.push(`- ${ticket.ticketId}`);
     lines.push(`  ticket: ${ticket.ticketPath}`);

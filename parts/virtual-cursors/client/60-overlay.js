@@ -1,0 +1,38 @@
+// REUSE-JUSTIFICATION: 与 vvn 无关；本片是 dsh-workbench-v2 的叠层装配（面板层 + 抽屉 + 胶囊 + 光标 + toast）与原生 settings.section 组件，注册契约沿用本仓库既有 slots.inject。
+/* Overlay composition + native settings section. */
+function useStoreTick() {
+  var pair = useState(0);
+  var tick = pair[1];
+  useEffect(function () {
+    var off = store.subscribe(function () {
+      try { tick(function (v) { return (v || 0) + 1; }); } catch (e) { try { tick(1); } catch (ignored) {} }
+    });
+    var timer = typeof setInterval === "function" ? setInterval(function () { store.set({}); }, 4000) : null;
+    return function () { off(); if (timer) clearInterval(timer); };
+  }, []);
+  return store.get();
+}
+
+function Overlay() {
+  var state = useStoreTick();
+  var ids = Object.keys(state.panels);
+  var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
+  return h("div", {
+    className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
+    style: { position: "fixed", inset: 0, pointerEvents: "none", background: "transparent", overflow: "hidden", zIndex: 2147483000 },
+  },
+  cursorLayer(state),
+  ids.map(function (id) { return panelFrame(state, id, maxZ); }),
+  h("div", { className: "wb-drawer-anchor" }, drawer(state), capsule(state)),
+  state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
+}
+
+function SettingsSection() {
+  var state = useStoreTick();
+  useEffect(function () { loadState(); loadParts(); }, []);
+  return h("div", { "data-dsh-workbench-settings": "true", style: { padding: "12px 4px", color: C.text, display: "grid", gap: 12 } },
+    h("div", null,
+      h("h2", { style: { margin: "0 0 4px", fontSize: 16 } }, "🧰 DSH 工作台（V2 可拆装多代理底板）"),
+      h("p", { className: "wb-muted" }, "默认整装开箱即用；下方可按需逐个开关任意零件（含 .workbench/parts/ 下的单文件 JS/Python 零件），关闭后同步从 DSH 原生工具表注销。")),
+    controlsBody(state, true));
+}

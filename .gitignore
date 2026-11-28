@@ -3,3 +3,7 @@ dist/
 .worktrees/
 .workbench/projects/*/captures/
 *.log
+
+# 黑盒验收 harness 生成物（可由 npm run accept 重建）
+tools/ui-harness/react-globals.js
+tools/ui-harness/out/
