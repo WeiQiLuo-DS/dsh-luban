@@ -83,6 +83,10 @@ function readUserConfig(configPath) {
 function persistRuntimeEndpoint(apiBase, origin, filePath = RUNTIME_ENDPOINT_PATH) {
   if (!apiBase) return;
   try {
+    if (existsSync(filePath)) {
+      const prev = JSON.parse(readFileSync(filePath, "utf8"));
+      if (prev?.apiBase === apiBase && prev?.origin === origin && prev?.pid === process.pid) return;
+    }
     mkdirSync(dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify({ apiBase, origin, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
@@ -508,7 +512,10 @@ export function apply(ctx, config = {}) {
         if (typeof llmSvc?.listModels === "function") {
           for (const pid of llmAdapterHandles.keys()) {
             try {
-              const list = await llmSvc.listModels(pid);
+              const list = await Promise.race([
+                llmSvc.listModels(pid),
+                new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+              ]);
               registeredModelsCount[pid] = Array.isArray(list) ? list.length : 0;
             } catch { /* ignore */ }
           }

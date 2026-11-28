@@ -72,12 +72,12 @@
    - 当切换项目、蓝图定稿或上下文水位达到阈值时，系统自动开启一个干净的新会话，直接从磁盘把最新蓝图、未定稿草稿和交接摘要带过去，不丢状态也不拖着几十轮废话。
 4. **单工具持久 Python（适合科研、化学与数据分析）**：参考 `Mei` 的思路，科研/分析类角色不需要往上下文塞几十个零碎工具，只用 1 个持久 Python 解释器（`wb_python`）：变量与工作目录跨轮保留、代码报错不杀进程、内置 `show_image(path)` 直接把图片喂给多模态模型看、超过 16 KiB 的大日志自动存盘只返回文件路径，永不撑爆上下文。
 
-- **无海外 API 门槛的异构可插拔路由层（中文社区专属兼容特色）**：  
-  中文社区用户往往难以直接购买海外官方 API，但每个人手里都有不同的现成订阅客户端、CLI、SDK 或本地模型（例如 Antigravity SDK/CLI、Claude Code、Codex、本地模型等）。本工作台允许**执行层与黑盒 QA 继续原生跑便宜快速的 DeepSeek Flash（零桥接摩擦）**，而低频高智商的**路由层（主控）**可通过统一的 `AgentRuntimeDriver`（支持 `mcpEndpoint` 把 DSH 自定义插件反哺给外部 Agent）或 DSH 原生 `ctx.llm.registerAdapter` 自由插拔你手头最强的外部代理或模型，各取所长、按人配齐。
+- **无海外 API 门槛的通用 ACP USB-C 外源路由槽（中文社区专属兼容特色）**：  
+  中文社区用户往往难以直接购买海外官方 API，但每个人手里都有不同的现成订阅客户端或支持 ACP（Agent Client Protocol）的本地代理 CLI（如 `agy acp --stdio`、任意自定义 `xxx acp`）。本工作台允许**执行层与黑盒 QA 继续原生跑便宜快速的 DeepSeek Flash（零桥接摩擦）**，而低频高智商的**主控路由层**通过零依赖原生 JSON-RPC 2.0 ACP Client 接入 DSH 原生模型下拉框（`ctx.llm.registerAdapter`）：支持原生图片多模态看图、白盒思考与工具进度流式写入 DSH 折叠区、按会话 `session/new.mcpServers` 零污染动态注入 `wb_*` 工具、以及将 `session/request_permission` 桥接到 DSH 原生审批卡片（并叠加一刀切防误杀红线）。
 - **不放水的真机黑盒验收铁律**：  
-  ① **考生不得自建考场**（QA 严禁直接复用执行层自编的模拟后端或假夹具）；② **替身环境永不签发最终 `pass`**（仅用 Mock 跑通最高算逻辑自检，未在真实宿主/真实下游验真的链路必须显式挂起待真机复核）。
+  ① **考生不得自建考场**（已彻底删除旧模拟后端 `tools/ui-harness/`，只以真实宿主插件作为唯一验证面）；② **替身环境永不签发最终 `pass`**（仅用 Mock 跑通最高算逻辑自检，未在真实宿主/真实下游验真的链路必须显式挂起待真机复核）。
 
-> **真实检验**：本仓库内的全部 14 个核心业务零件（含免海外 API Key 的 `external-router` 外部 CLI 路由适配器），以及按定稿沙盘重构的独立浮窗客户端 UI，均已在真实 DSH 桌面端与 `DeepSeek V4.1-Flash Max` 上跑通全量验收。
+> **真实检验**：本仓库全部 14 个零耦合零件、通用 ACP USB-C 多模态外源路由槽、按工作区隔离内核与四块真实数据浮窗面板，均已在真实 DSH 桌面端与本机 `agy acp --stdio` / DeepSeek 宿主上跑通端到端实测。
 
 ---
 
@@ -93,20 +93,20 @@
 
 | 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
-| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动 + 16 KiB 自动溢写落盘 | 无（Git 仓自动启用 worktree） |
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动，挂接 `onPrepareWorker` 与 QA `pass` 先验后合（`git merge --no-commit --no-ff` 冲突安全中止） | 无（Git 仓自动启用 worktree） |
 | `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 单工具持久 Python 运行时（`boot.py`）：变量持久、异常恢复、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默跳过） |
-| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 人类可直接编辑的纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索 | 无（Node 24 内置 `node:sqlite`） |
-| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 尾挂式时间节拍脉冲 `<temporal-pulse>` + `wb_sync` 定向/广播跨代理同步 + 久置草稿提醒 | 无 |
+| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索 + 原生 `wb_vault` 工具 | 无（Node 24 内置 `node:sqlite`） |
+| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 挂接 DSH `tools/post-execute` 仅在有未读 `wb_sync` 跨代理消息时尾部追加 `<sync-pulse>`（静默 0 字节，时钟交由 DSH 原生 `dsh-time-context`） | 无 |
 | `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个内置角色 + `extends` 继承树 + DSH `tools.restrict` 物理封工具（禁止执行层/QA 直接弹窗打扰人类） | 无 |
-| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图（`blueprint.json`）、草稿本、原型版本、四目录任务看板、零转述派单、实时干预与 `wb_submit` | 无 |
+| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图、草稿本、原型版本 + 安全只读 `/preview` 路由、四目录看板、零转述正式派单与一步轻快单（`quick`）、实时干预与 `wb_submit` | 无 |
 | `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、考生不得自建考场与替身禁签 `pass` 硬门禁、`done/` 自动归档 | 无 |
-| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 订阅 DSH 原生 `contextPressure` 水位判定、4 步原子转生、旧会话超时/崩溃兜底、QA 零源码启动包 | 无 |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、主控/执行拉起与 `steer` 推单、黑盒 QA 懒启动、跨进程锁与可插拔 `AgentRuntimeDriver` | 无 |
+| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 按需分角色冷启交接包（日常上下文压缩交由 DSH 原生 `dsh-compaction-basic`，绝不擅自切走人类当前对话窗口） | 无 |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、按工单准备隔离工作区、`steer` 推单与实时干预直推、黑盒 QA 懒启动与可插拔驱动 | 无 |
 | `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | 单文件热收录零件槽：自动发现 `.workbench/parts/` 下 `.mjs/.ts` 与带声明头的 `.py` 升格为原生工具 | 无（`.py` 需本机 `python`） |
-| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零填表纯机械防线：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接 | 无 |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、DSH `webServer` 桥接与诚实前端渲染回执（0 连接绝不谎报成功） | 无 |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉选单、独立可拖缩钉住毛玻璃浮窗、Figma 虚拟光标与 DSH 原生 `settings.section` 人类设置页 | 无 |
-| `external-router` | [`parts/external-router/`](parts/external-router/) | 免海外 API Key 外部 CLI 路由适配器：自动发现本机 `agy` / `claude` 或自定义 CLI，经 DSH `ctx.llm.registerAdapter` 进入原生模型下拉框，单进程长连接复缓存并经 MCP 反哺 `wb_*` 派单工具 | 本机已登录对应 CLI（未装则静默跳过） |
+| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零填表机械防线：一刀切防误杀用户软件（必报人类）、写前真语法检查与空转护栏（通用重复调用交由 DSH 原生 `dsh-repeat-tool-reminder`） | 无 |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、按工作区路由的 DSH `webServer` 桥接（含自装配状态与动态路由）与诚实前端渲染回执 | 无 |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉、挂即连 SSE、四块真实数据毛玻璃浮窗（含交互式 `<iframe>` 预览与真实 `/tool` 干预）、语义光标锚点与原生设置页 | 无 |
+| `external-router` | [`parts/external-router/`](parts/external-router/) | 零依赖通用 ACP JSON-RPC 2.0 over stdio 外源路由槽（默认自动发现 `agy acp --stdio` + 任意自定义 ACP）：支持原生看图、白盒思考/工具进度、按会话零污染 MCP 注入与原生审批桥 | 本机已登录对应 ACP CLI（未装则静默跳过） |
 
 ---
 
@@ -153,16 +153,17 @@ DSH 插件如果直接热重载，宿主会先卸载旧插件，导致所有工�
 - **`IsolationDriver`**：接入新的隔离环境（内置 `git-worktree` / `shadow-dir` / `none`，可扩展 Docker / ACP）；
 - **`KnowledgeSource`**：接入个人纯文本记忆、本地资料目录 FTS5、外部向量 RAG 或文献库。
 
-### 3. 7 个工作台原生工具速查
+### 3. 8 个工作台原生工具速查
 
 | 工具名 | 可见角色 | 用途 |
 |---|---|---|
 | `wb_surface` | 主控 | 动态呈递、聚焦、钉住、收起面板或读取已注册面板目录 |
-| `wb_plan` | 主控 | `draft`（记草稿）、`commit`（定稿入蓝图）、`preview`（管理原型版本） |
-| `wb_ticket` | 主控 | `dispatch`（零转述派单）、`start`、`rework`（按主键返工）、`intervene`（实时干预）、`snapshot`（现算看板） |
-| `wb_sync` | 主控 / 执行 / QA | 向共享时间轴写入定向（`@peer` / `@qa`）或广播同步脉冲 |
+| `wb_plan` | 主控 | `draft`（记草稿）、`commit`（定稿入蓝图）、`preview`（管理原型版本，安全 `/preview` 路由直出交互渲染） |
+| `wb_ticket` | 主控 | `dispatch`（零转述正式单）、`quick`（1 步轻量直派快单）、`start`、`rework`、`intervene`（原文写盘并 `steer` 推送执行层）、`snapshot` |
+| `wb_sync` | 主控 / 执行 / QA | 向共享时间轴写入定向或广播同步脉冲，经 DSH `tools/post-execute` 增量送达（静默 0 字节） |
+| `wb_vault` | 主控 / 执行 / QA | `search`（SQLite FTS5 检索纯文本记忆与挂载语料库）、`write`（追加日志并增量重建索引）、`index` |
 | `wb_submit` | 执行 | 执行代理唯一交验出口：写黑盒 `usage-guide.md` 并移入 `in-review/` |
-| `wb_review` | QA | QA 唯一验收出口：写 2 行机读头 + 完整体验长文（`pass` 自动归档 `done/`） |
+| `wb_review` | QA | QA 唯一验收出口：写 2 行机读头 + 完整体验长文（`pass` 触发安全先验后合并并归档 `done/`） |
 | `wb_python` | 执行 / 主控 | 持久 Python 3 解释器（跨轮留变量、`show_image` 看图、>16 KiB 自动存盘） |
 
 ---
@@ -181,7 +182,7 @@ sandbox/tabletop-v2-sandbox.html
 npm install
 npm run verify
 ```
-约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（16 个测试套件 / 146 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
+约 5–8 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（16 个测试套件 / 154 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
 
 ### 方式 3：作为原生插件挂入 DSH
 - **无头命令行试用（不改动你现有 DSH 配置）**：新建一个临时 patch 文件：

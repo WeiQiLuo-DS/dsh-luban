@@ -8,6 +8,7 @@ import {
   formatCliPromptLine,
 } from "./stream-session.ts";
 import {
+  discoverProfileModels,
   ensureAgyMcpAllowRule,
   ensureWorkbenchMcpConfig,
   parseAgyModelsOutput,
@@ -427,5 +428,38 @@ rl.on("line", async (line) => {
     expect(chunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
 
     await kernel.dispose();
+  });
+
+  it("singleflights concurrent discoverProfileModels calls so at most 1 CLI subprocess spawns", async () => {
+    const dir = makeTempDir();
+    const countFile = join(dir, "spawns.txt");
+    const fakeScript = join(dir, "slow-agy.mjs");
+    writeFileSync(
+      fakeScript,
+      `
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(countFile)}, "1\\n");
+setTimeout(() => {
+  process.stdout.write("gemini-4-neon-high\\tGemini 4 Neon\\n");
+}, 80);
+`,
+      "utf8",
+    );
+    const bin = process.platform === "win32" ? join(dir, "agy.cmd") : join(dir, "agy");
+    if (process.platform === "win32") {
+      writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`, "utf8");
+    } else {
+      writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o755 });
+    }
+    const profile = {
+      id: "external-agy-singleflight-test",
+      name: "Test Agy",
+      binary: bin,
+      protocol: "acp-stdio" as const,
+    };
+    const results = await Promise.all(Array.from({ length: 12 }, () => discoverProfileModels(profile)));
+    expect(results.every((r) => r[0]?.id === "gemini-4-neon-high")).toBe(true);
+    const spawns = readFileSync(countFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+    expect(spawns).toHaveLength(1);
   });
 });

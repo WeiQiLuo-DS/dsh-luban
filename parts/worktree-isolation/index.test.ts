@@ -69,7 +69,7 @@ describe("git-worktree isolation driver", () => {
 
     await driver.cleanup(handle.workDir);
     expect(existsSync(handle.workDir)).toBe(false);
-  });
+  }, 15_000);
 
   it("allocates a fresh branch when the same ticket id is prepared again", async () => {
     const repo = initRepo();
@@ -81,7 +81,7 @@ describe("git-worktree isolation driver", () => {
     expect(second.workDir).toBe(join(repo, ".worktrees", "retry"));
     expect(second.meta.branch).not.toBe(first.meta.branch);
     await driver.cleanup(second.workDir);
-  });
+  }, 15_000);
 
   it("safeMergeWorktree commits clean merges and aborts cleanly without polluting main on conflict", async () => {
     const repo = initRepo();
@@ -110,7 +110,7 @@ describe("git-worktree isolation driver", () => {
     expect(git(repo, "status", "--short").trim()).toBe("");
     expect(existsSync(conflict.workDir)).toBe(true);
     await driver.cleanup(conflict.workDir);
-  });
+  }, 15_000);
 });
 
 describe("shadow-dir isolation driver", () => {

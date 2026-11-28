@@ -45,10 +45,10 @@ export interface CliRouterProfile {
 }
 
 const DEFAULT_AGY_FALLBACK_MODELS: CliModelEntry[] = [
+  { id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)", description: "Antigravity CLI 免API 旗舰推理路由" },
   { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", description: "Antigravity CLI 免API 强推理路由" },
   { id: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)", description: "Antigravity CLI 免API 架构路由" },
   { id: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)", description: "Antigravity CLI 免API 均衡路由" },
-  { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", description: "Antigravity CLI 编排专用路由" },
   { id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)", description: "Antigravity CLI 快速路由" },
 ];
 
@@ -172,8 +172,13 @@ export function discoverLocalCliProfiles(userConfigured?: unknown): CliRouterPro
   return [...byId.values()];
 }
 
-const modelCache = new Map<string, { fetchedAt: number; models: CliModelEntry[] }>();
+const MODEL_DISCOVERY_KEY = Symbol.for("dsh-workbench-v2.model-discovery-cache");
+type DiscoveryBag = { cache: Map<string, { expiresAt: number; models: CliModelEntry[] }>; inFlight: Map<string, Promise<CliModelEntry[]>> };
+const discoveryState: DiscoveryBag = ((globalThis as Record<symbol, unknown>)[MODEL_DISCOVERY_KEY] as DiscoveryBag | undefined) ??
+  (((globalThis as Record<symbol, unknown>)[MODEL_DISCOVERY_KEY] = { cache: new Map(), inFlight: new Map() }) as DiscoveryBag);
+const { cache: modelCache, inFlight: inFlightDiscovery } = discoveryState;
 const MODEL_CACHE_TTL_MS = 5 * 60_000;
+const FALLBACK_CACHE_TTL_MS = 15_000;
 
 /** Parse `agy models` tab-separated output (`slug\tDisplay Name`). */
 export function parseAgyModelsOutput(stdout: string): CliModelEntry[] {
@@ -192,28 +197,34 @@ export function parseAgyModelsOutput(stdout: string): CliModelEntry[] {
   return models;
 }
 
-/** Discover available models for a profile with caching and safe offline fallback. */
+/** Discover available models with singleflight dedup + TTL cache (prevents process storms). */
 export async function discoverProfileModels(profile: CliRouterProfile): Promise<CliModelEntry[]> {
   if (profile.models && profile.models.length > 0) return profile.models;
   const cached = modelCache.get(profile.id);
-  if (cached && Date.now() - cached.fetchedAt < MODEL_CACHE_TTL_MS) return cached.models;
+  if (cached && Date.now() < cached.expiresAt) return cached.models;
+  const pending = inFlightDiscovery.get(profile.id);
+  if (pending) return pending;
   if (profile.protocol === "acp-stdio" || profile.protocol === "agy-stream-json") {
-    if (profile.id === "external-agy" || /agy(\.exe)?$/i.test(profile.binary)) {
-      try {
-        const { stdout } = await execFileAsync(profile.binary, ["models"], {
-          timeout: 12_000,
-          windowsHide: true,
-          encoding: "utf8",
-        });
-        const parsed = parseAgyModelsOutput(stdout);
-        if (parsed.length > 0) {
-          modelCache.set(profile.id, { fetchedAt: Date.now(), models: parsed });
-          return parsed;
-        }
-      } catch {
-        // Fall back to curated defaults when CLI listing times out or offline.
-      }
-      return DEFAULT_AGY_FALLBACK_MODELS;
+    if (profile.id === "external-agy" || /agy(\.exe|\.cmd)?$/i.test(profile.binary)) {
+      const job = (async (): Promise<CliModelEntry[]> => {
+        try {
+          const { stdout } = await execFileAsync(profile.binary, ["models"], {
+            timeout: 25_000,
+            windowsHide: true,
+            shell: /\.cmd$/i.test(profile.binary),
+            encoding: "utf8",
+          });
+          const parsed = parseAgyModelsOutput(stdout);
+          if (parsed.length > 0) {
+            modelCache.set(profile.id, { expiresAt: Date.now() + MODEL_CACHE_TTL_MS, models: parsed });
+            return parsed;
+          }
+        } catch { /* fallback below */ }
+        modelCache.set(profile.id, { expiresAt: Date.now() + FALLBACK_CACHE_TTL_MS, models: DEFAULT_AGY_FALLBACK_MODELS });
+        return DEFAULT_AGY_FALLBACK_MODELS;
+      })().finally(() => { inFlightDiscovery.delete(profile.id); });
+      inFlightDiscovery.set(profile.id, job);
+      return job;
     }
     return [{ id: "default", name: `${profile.name} (Default)`, description: "通用 ACP 引擎默认模型" }];
   }
@@ -229,11 +240,7 @@ export function resolveNodeBinary(): string {
   return "node";
 }
 
-/**
- * Non-destructively wire dsh-workbench-v2's stdio MCP bridge into Antigravity CLI's
- * global `~/.gemini/config/mcp_config.json` (or an explicit custom path) so `agy`
- * sessions in any project can invoke wb_plan / wb_ticket / wb_surface without dirtying repos.
- */
+/** Wire dsh-workbench-v2's stdio MCP bridge into legacy non-ACP Antigravity CLI config. */
 export function ensureWorkbenchMcpConfig(
   bridgeScriptPath: string,
   configPath = join(homedir(), ".gemini", "config", "mcp_config.json"),

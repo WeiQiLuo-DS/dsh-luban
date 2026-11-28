@@ -145,28 +145,18 @@ export class SessionOrchestrator {
   }
 
   sync(): Promise<SyncResult> {
+    if (this.disposed || !this.hostAttached) return Promise.resolve({ spawned: [], notified: [], failed: [] });
+    const pendingBacklog = scanBacklogTickets(this.ticketsRoot, this.options.workspaceDir).some((t) => this.dispatched.get(t.ticketId) !== t.stamp);
+    if (!pendingBacklog && scanReviewTickets(this.ticketsRoot, this.options.workspaceDir).length === 0) return Promise.resolve({ spawned: [], notified: [], failed: [] });
     return this.serialized(() => this.store.withLock(() => this.syncLocked()));
   }
-
   startWatching(intervalMs = this.watchIntervalMs): void {
     if (this.watcher || this.disposed || !(intervalMs > 0)) return;
-    this.watcher = setInterval(() => {
-      void this.sync().catch(() => {});
-    }, intervalMs);
+    this.watcher = setInterval(() => { void this.sync().catch(() => {}); }, intervalMs);
     this.watcher.unref?.();
   }
-
-  stopWatching(): void {
-    if (this.watcher) {
-      clearInterval(this.watcher);
-      this.watcher = undefined;
-    }
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    this.stopWatching();
-  }
+  stopWatching(): void { if (this.watcher) { clearInterval(this.watcher); this.watcher = undefined; } }
+  dispose(): void { this.disposed = true; this.stopWatching(); }
 
   private serialized<T>(work: () => Promise<T>): Promise<T> {
     const run = this.chain.then(work, work);
