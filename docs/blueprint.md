@@ -193,16 +193,21 @@ flowchart LR
 3. **黑盒 QA 零放水铁律（`blackbox-qa`）**：① 考生不得自建考场；② 替身环境永不签发最终 `pass`（未真机验真项必写 `missingBlocks`）；③ 实测出现静默丢失或并发孤儿资源一律禁判 `pass`。
 4. **跨会话 `steer` 推单 + 跨进程锁（`session-orchestrator`）**：默认 `steer` 插入投递（空闲回退 `queue`），`send` 成功后才落账去重，写 `sessions.json` 必须持 `.lock` 并兼容 Windows `EPERM`。
 5. **运行期零编译热长零件（`dropin-parts`）**：往 `.workbench/parts/` 放单文件 `.mjs/.ts` 或带 `# @wb-part` 声明头的 `.py`，零编译热升格为原生工具并入「设置 → 工作台」逐件开关。
-6. **免海外 API 门槛的外部强路由层（`external-router`）**：
-   - 自动发现本机已 OAuth 登录的官方 CLI（如 `agy` / `claude` 或自定义 CLI），经 DSH 原生 `ctx.llm.registerAdapter` 绑定到常驻根上下文 `ctx.root.get("llm")` 进入模型下拉框，单进程持久 `stream-json` 复缓存，并经 [scripts/mcp-bridge.mjs](../scripts/mcp-bridge.mjs) 自动跟踪 `~/.dsh/workbench-v2/runtime-endpoint.json` 把实时 `wb_*` 工具反哺给外部路由；
-   - **消息边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` / `agent-instructions` 等系统注入块，避免截漏人类正文；同时为工作台高价值终态回执（`pass` / `fail` / 阻塞求助）保留放行通道，不把细碎中间事件拿去空烧外部额度；
-   - **角色防越权（可选开关）**：当用户将某外部路由会话显式「绑定为工程主控」时，支持只读源码模式配合 `wb_ticket(quick/dispatch)`，防止外部强模型跳过派单直接自己动手改代码。
+6. **免海外 API 门槛的通用 ACP 外部路由插槽（`external-router`，USB-C 标准直连）**：
+   - **放弃脆弱的私有 CLI 纯文本 `stream-json` 转发**，原地升级为约 **250 行零外部依赖的标准 JSON-RPC 2.0 ACP Client 插槽**（已实测本机官方 `agy.exe acp --stdio` 可用，同时天然通吃 `gemini --acp`、`qwen --acp`、`opencode acp`、`claude-agent-acp`、`codex-acp` 等全部支持 ACP 的订阅/本地 CLI）：
+     - **零第三方 OAuth 插件、零凭据接触**：只经本地 `stdio` 拉起用户本机已登录的官方 CLI，工作台源码完全透明且碰不到账号 Cookie/Token；
+     - **能力自协商 + 真多模态贴图**：`initialize` 握手读取 `promptCapabilities.image`，向 DSH 声明 `inputModalities: ["text", "image"]`，经标准 ACP `image` ContentBlock 无损传图（根治「当前模型不支持图片」）；
+     - **真白盒实时思维链与工具进度**：监听 `session/update`，把 `agent_thought_chunk` 与 `tool_call` / `tool_call_update`（搜索/读文件/调 MCP）实时流式映射到 DSH 原生 `reasoning` 折叠块，告别黑盒干等；
+     - **原生审批透传 + 精准中断**：监听 `session/request_permission` 对接 DSH 原生 `user-approval`（`approval/request`）内联弹窗卡片（杀进程类高危命令必须经人类点允许），DSH 点击停止联动发送 `session/cancel`；
+     - **零配置零污染注入工作台 MCP**：通过 ACP `session/new` 原生自带的 `mcpServers` 字段在建会话时按需注入 `dsh-workbench-v2`（[mcp-bridge.mjs](../scripts/mcp-bridge.mjs)），**不再修改用户全局 `~/.gemini/config/mcp_config.json` 或 `~/.gemini/antigravity-cli/settings.json`**；
+   - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx.root.get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
+   - **消息与角色边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` 等系统块，只放行人类正文与工作台高价值终态回执；显式绑定工程主控时可选只读源码防主控越俎代庖。
 
 ---
 
 ## 八、下一阶段实机收敛路线图（每落一刀，立刻在活 DSH 真机验真）
 
-不再横向堆砌离线单测再拼装，严格按 **两刀垂直真机收敛** 推进：
+不再横向堆砌离线单测再拼装，严格按 **三刀垂直真机收敛** 推进：
 
 ### 第 1 刀：按工程分核 + 删假世界 + 救活桌面 4 块浮窗与干预闭环
 1. **删除 `tools/ui-harness/` 假后端**，同步清理 `.gitignore` 乱码与实验运行态残留规则；
@@ -217,4 +222,9 @@ flowchart LR
 3. **`knowledge-vault` 挂载即注册原生 `wb_vault` 工具**；
 4. **`temporal-pulse` 减掉重复报时，经 DSH 原生 `tools/post-execute` 只在有未读 `wb_sync` 时尾挂增量**；
 5. **`session-rotation` 退让给 DSH 原生压缩（停止抽走人类主控窗口）**；`execution-guard` 去掉重复调用计数，只守防误杀与语法两道硬线；
-6. **真机验收标准**：在真实 DSH 桌面端并发派发 2 张轻量快单给 Flash Max Worker，实测独立 worktree 零互踩、QA 验真并安全合入、`wb_vault` 可查可写、`wb_sync` 跨代理自动送达，且 `npm run verify`（`typecheck` + `check:parts` + `vitest` + `build`）全绿。
+6. **真机验收标准**：在真实 DSH 桌面端并发派发 2 张轻量快单给 Flash Max Worker，实测独立 worktree 零互踩、QA 验真并安全合入、`wb_vault` 可查可写、`wb_sync` 跨代理自动送达。
+
+### 第 3 刀：`external-router` 原地升级为通用 ACP Client 插槽（USB-C 白盒全模态直连）
+1. 将 `parts/external-router/` 从私有 `stream-json` 文本转发升级为零依赖标准 JSON-RPC 2.0 ACP Client（默认自动探测本机 `agy acp`，支持用户填任意 `xxx acp` 启动命令）；
+2. 打通 `initialize` 能力协商（点亮 `image` 模态贴图）、`session/new.mcpServers` 零污染自动挂 `dsh-workbench-v2`、`session/update` 实时思维链与工具过程白盒流、`session/request_permission` 透传 DSH 原生审批卡片、以及 `session/cancel` 中断；
+3. **真机验收标准**：在真实 DSH 桌面端选 `Antigravity ACP`，实测直接贴图提问、实时看见思考与搜索调用过程、点击审批/停止生效，并一键调用 `wb_ticket(quick)` 派单给原生 Flash Max Worker。
