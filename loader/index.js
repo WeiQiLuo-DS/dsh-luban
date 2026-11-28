@@ -214,7 +214,7 @@ export function apply(ctx, config = {}) {
         parameters: toDshParameters(tool.parameters),
         output: {
           schema: { type: "object", additionalProperties: true },
-          render: (out) => JSON.stringify(out, null, 2),
+          render: (_input, out) => [{ type: "text", text: JSON.stringify(out, null, 2) }],
         },
         async execute(args, execCtx) {
           const data = await loader.callTool(tool.name, args ?? {}, {
@@ -240,6 +240,7 @@ export function apply(ctx, config = {}) {
     });
     ctx.on("dispose", () => void loader.stop());
   }
+  process.once("beforeExit", () => void loader.stop());
 
   if (typeof ctx?.inject === "function") {
     ctx.inject(["webServer"], (scoped) => {

@@ -175,6 +175,11 @@ export class PersistentPythonSession {
     this.child = child;
     this.deadError = null;
     this.stderrTail = "";
+    child.unref();
+    const unrefStream = (s: unknown) => (s as { unref?: () => void } | null)?.unref?.();
+    unrefStream(child.stdin); unrefStream(child.stdout); unrefStream(child.stderr);
+    const killOnExit = () => { try { child.kill(); } catch { /* exited */ } };
+    process.once("exit", killOnExit);
     child.stdout.on("data", (chunk: Buffer) => {
       this.chunks.push(chunk);
       this.buffered += chunk.length;
@@ -188,6 +193,7 @@ export class PersistentPythonSession {
     });
     child.stdin.on("error", (error) => this.failPending(error));
     child.on("exit", (code, signal) => {
+      process.off("exit", killOnExit);
       if (this.child === child) this.child = null;
       const tail = this.stderrTail.trim();
       this.failPending(new Error(`Python runtime exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail}` : ""}`));
