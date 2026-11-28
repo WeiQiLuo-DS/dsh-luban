@@ -329,15 +329,34 @@ export function apply(ctx, config = {}) {
     for (const t of activeTools) registerOneHostTool(t);
   }
 
+  const resolveSessionRuntime = () => {
+    if (!hostSessionRuntime) {
+      const sc = ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController");
+      const rt = createDshSessionRuntime(sc);
+      if (rt) {
+        hostSessionRuntime = rt;
+        loader.setBootOptions({ sessionRuntime: rt });
+        loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
+      }
+    }
+    return hostSessionRuntime;
+  };
+
   const buildBootOpts = (cfg = readUserConfig(configPath)) => ({
     workspaceDir: activeWorkspaceDir,
     disabledParts: cfg.disabledParts,
-    sessionRuntime: hostSessionRuntime ?? undefined,
+    sessionRuntime: resolveSessionRuntime() ?? undefined,
     config: { ...config, roleModels: cfg.roleModels, disabledParts: cfg.disabledParts },
   });
 
   const webServerHandlers = {
-    getConfig: () => ({ ...readUserConfig(configPath), workspaceDir: activeWorkspaceDir, lastSessionId: lastHostSessionId, configPath }),
+    getConfig: () => ({
+      ...readUserConfig(configPath),
+      workspaceDir: activeWorkspaceDir,
+      lastSessionId: lastHostSessionId,
+      sessionControllerReady: Boolean(resolveSessionRuntime()),
+      configPath,
+    }),
     async togglePart(body) {
       const partId = typeof body.partId === "string" ? body.partId.trim() : "";
       const enabled = Boolean(body.enabled);
@@ -365,16 +384,18 @@ export function apply(ctx, config = {}) {
       return { ok: true, config: next, workspaceDir: activeWorkspaceDir };
     },
     async bindProject(body) {
-      const k = loader.getKernel();
+      const rt = resolveSessionRuntime();
       if (typeof body.workspaceDir === "string" && body.workspaceDir.trim() && body.workspaceDir.trim() !== activeWorkspaceDir) {
         activeWorkspaceDir = body.workspaceDir.trim();
         await loader.reload(buildBootOpts());
+      } else if (rt) {
+        loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
       }
       const sid = (typeof body.sessionId === "string" && body.sessionId.trim()) || lastHostSessionId || `dsh-human-${Date.now()}`;
       const orch = loader.getKernel()?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
       const res = await orch.ensure({ sessionId: sid });
-      return { ok: res.ok, sessionId: sid, workspaceDir: activeWorkspaceDir, result: res };
+      return { ok: res.ok, sessionId: sid, workspaceDir: activeWorkspaceDir, sessionControllerReady: Boolean(rt), result: res };
     },
   };
 
