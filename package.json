@@ -23,6 +23,7 @@
     "cordis.patch.yml",
     "parts-manifest.json",
     "README.md",
+    "README.zh-CN.md",
     "!**/*.test.*"
   ],
   "scripts": {
