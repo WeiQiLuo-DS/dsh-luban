@@ -9,7 +9,8 @@ var URLS = {
   config: API + "/config",
   bind: API + "/bind",
   surface: API + "/surface",
-  intervene: API + "/intervene",
+  tool: API + "/tool",
+  preview: API + "/preview",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";

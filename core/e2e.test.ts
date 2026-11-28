@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -264,5 +264,82 @@ describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
     expect(py2.ok).toBe(true);
     expect(py2.output.trim()).toBe("42");
     await loader.stop();
+  });
+
+  it("serves real disk state + safe /preview route and steers active worker on live intervention", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(workspaceDir, "preview"), { recursive: true });
+    writeFileSync(join(workspaceDir, "preview", "v1.html"), "<h1>Live Prototype</h1>", "utf8");
+
+    const steered: Array<{ sessionId: string; content: string; mode?: string }> = [];
+    const fakeRuntime: AgentRuntimeDriver = {
+      id: "dsh.session",
+      name: "Fake Steer Runtime",
+      isAvailable: () => true,
+      async spawn(opts) {
+        return { sessionId: `sess-${opts.roleId}`, driverId: "dsh.session", roleId: opts.roleId };
+      },
+      async send(sessionId, content, mode) {
+        steered.push({ sessionId, content, mode });
+        return { accepted: true };
+      },
+      async stop() {},
+    };
+
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      sessionId: "host-main",
+      runtimes: [fakeRuntime],
+      config: { autoConfigureMcp: false },
+    });
+
+    try {
+      await kernel.handleTool("wb_plan", { action: "draft", topic: "ux", summary: "Keep floating drawer compact" }, { actor: "coordinator", role: "coordinator" });
+      await kernel.handleTool(
+        "wb_plan",
+        {
+          action: "commit",
+          node: { id: "n1", title: "Preview Panel", form: "Glass panel", scenario: "User clicks preview", capability: "Renders iframe" },
+        },
+        { actor: "coordinator", role: "coordinator" },
+      );
+      await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1.html", label: "初版" }, { actor: "coordinator", role: "coordinator" });
+      await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "coordinator", role: "coordinator" });
+      const card = (await kernel.handleTool("wb_ticket", { action: "dispatch", nodeId: "n1", roleId: "worker.dev" }, { actor: "coordinator", role: "coordinator" })) as { ticketId: string };
+
+      // 1. State self-assembly includes real tickets, blueprint, scratchpad, previews, surface
+      const state = kernel.getState() as Record<string, any>;
+      expect(state.tickets.columns.backlog.map((t: any) => t.ticketId)).toContain(card.ticketId);
+      expect(state.blueprint.nodes.map((n: any) => n.id)).toEqual(["n1"]);
+      expect(state.blueprint.scratchpad).toHaveLength(1);
+      expect(state.previews.approvedVersionId).toBe("v1");
+
+      // 2. Safe /preview route serves registered HTML and rejects traversal
+      const previewRoute = kernel.getRoutes().find((r) => r.suffix === "/preview");
+      expect(previewRoute).toBeDefined();
+      const okChunks: Array<Buffer | string> = [];
+      const okHeaders: Record<string, string> = {};
+      const okRes = { statusCode: 0, setHeader: (k: string, v: string) => { okHeaders[k.toLowerCase()] = v; }, end: (b?: Buffer | string) => { if (b) okChunks.push(b); } };
+      await previewRoute!.handler({ req: { method: "GET", url: "/api/workbench-v2/preview?versionId=v1" }, res: okRes, url: new URL("http://127.0.0.1/api/workbench-v2/preview?versionId=v1") });
+      expect(okRes.statusCode).toBe(200);
+      expect(okHeaders["content-type"]).toContain("text/html");
+      expect(Buffer.concat(okChunks.map((c) => Buffer.isBuffer(c) ? c : Buffer.from(c))).toString("utf8")).toContain("<h1>Live Prototype</h1>");
+
+      await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "evil", filePath: "../../etc/passwd", label: "Escape" }, { actor: "coordinator", role: "coordinator" });
+      const badRes = { statusCode: 0, setHeader: () => {}, end: () => {} };
+      await previewRoute!.handler({ req: { method: "GET", url: "/api/workbench-v2/preview?versionId=evil" }, res: badRes, url: new URL("http://127.0.0.1/api/workbench-v2/preview?versionId=evil") });
+      expect(badRes.statusCode).toBe(403);
+
+      // 3. Live intervention appends to ticket.md AND steers active worker session
+      await kernel.handleTool("wb_ticket", { action: "intervene", ticketId: card.ticketId, text: "按钮改成圆角胶囊" }, { actor: "user", role: "coordinator" });
+      await new Promise((r) => setTimeout(r, 20));
+      const workerSteer = steered.find((s) => s.sessionId === "sess-worker.dev" && s.content.includes("按钮改成圆角胶囊"));
+      expect(workerSteer).toBeDefined();
+      expect(workerSteer?.mode).toBe("steer");
+    } finally {
+      await kernel.dispose();
+    }
   });
 });

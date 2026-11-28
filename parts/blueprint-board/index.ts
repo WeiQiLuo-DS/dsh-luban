@@ -1,5 +1,6 @@
 import type { PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
 import { BlueprintStore, type BlueprintNode, type PreviewOp } from "./blueprint.ts";
+import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
 import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
 export { BlueprintStore, TicketBoard, compileWorkerPacket };
@@ -57,6 +58,15 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     timeline: chassis.timeline,
     emit: (event, payload) => chassis.emit(event, payload),
   });
+
+  // Self-assemble real disk state and safe read-only preview route onto the chassis.
+  chassis.contributeState?.("tickets", () => board.getSnapshot());
+  chassis.contributeState?.("blueprint", () => ({
+    ...blueprint.load(),
+    scratchpad: collectOpenDrafts(chassis.timeline),
+  }));
+  chassis.contributeState?.("previews", () => blueprint.loadPreview());
+  chassis.registerRoute?.("/preview", createPreviewRouteHandler(env.workspaceDir, blueprint));
 
   chassis.registerTool({
     name: "wb_plan",

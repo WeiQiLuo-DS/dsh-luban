@@ -14,6 +14,23 @@ var PANEL_SIZE = {
   "activity-stream": { w: 405, h: 410 },
 };
 
+function flattenTicketSnapshot(snap) {
+  if (!snap || typeof snap !== "object" || !snap.columns) return [];
+  var cols = snap.columns;
+  var out = [];
+  var push = function (list, colKey) {
+    if (!Array.isArray(list)) return;
+    list.forEach(function (card) {
+      if (card && card.ticketId) out.push(Object.assign({}, card, { column: colKey }));
+    });
+  };
+  push(cols.backlog, "backlog");
+  push(cols.inProgress, "inProgress");
+  push(cols.inReview, "inReview");
+  push(cols.done, "done");
+  return out;
+}
+
 var toastTimer = null;
 var store = (function () {
   var state = {
@@ -33,6 +50,10 @@ var store = (function () {
     cursors: {},
     events: [],
     tickets: [],
+    ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
+    blueprint: { version: 1, updatedAt: "", nodes: [], scratchpad: [] },
+    previews: { currentVersionId: null, approvedVersionId: null, versions: [] },
+    selectedPreviewId: null,
     selectedTicketId: null,
     intervention: "",
     tab: "blueprint",
@@ -66,14 +87,36 @@ var store = (function () {
     if (type === "surface.changed" || (Array.isArray(raw.panels) && raw.panels.length && raw.panels[0] && raw.panels[0].panelId)) {
       applySurface(raw);
     }
+    if (type === "surface.cursor" && raw.cursors && typeof raw.cursors === "object") {
+      Object.keys(raw.cursors).forEach(function (k) {
+        var c = raw.cursors[k];
+        if (!c || typeof c !== "object") return;
+        cursors = Object.assign({}, cursors);
+        cursors[k] = {
+          agentId: k, roleName: roleLabel(c), color: c.color || C.link,
+          anchorId: String(c.anchorId || c.anchor || ""), action: String(c.action || "move"),
+          ticketId: c.ticketId || null, seenAt: timeOf(c.at, now),
+        };
+      });
+    }
     if (type === "agent.cursor" || raw.anchorId || raw.anchor) {
       var aid = String(raw.agentId || raw.agent || raw.roleName || "agent");
       cursors = Object.assign({}, cursors);
-      cursors[aid] = {
-        agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
-        anchorId: String(raw.anchorId || raw.anchor || ""), action: String(raw.action || "move"),
-        ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
-      };
+      if (raw.cleared === true) {
+        delete cursors[aid];
+      } else {
+        cursors[aid] = {
+          agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
+          anchorId: String(raw.anchorId || raw.anchor || ""), action: String(raw.action || "move"),
+          ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
+        };
+      }
+    }
+    if (type === "surface.draft" && raw.liveDraft && typeof raw.liveDraft === "object") {
+      var ld = raw.liveDraft;
+      var ltid = String(ld.ticketId || "draft");
+      drafts = Object.assign({}, state.drafts);
+      drafts[ltid] = { ticketId: ltid, fields: Object.assign({}, ld.fields || {}), updatedAt: ld.updatedAt || new Date().toISOString() };
     }
     if (type === "ticket.draft.field" || raw.field) {
       var tid = String(raw.ticketId || raw.id || "draft");
@@ -85,16 +128,30 @@ var store = (function () {
       drafts[tid] = Object.assign({}, prev, { ticketId: tid, nodeId: raw.nodeId || prev.nodeId, fields: fields, updatedAt: raw.at || new Date().toISOString() });
     }
     if (Array.isArray(raw.tickets)) tickets = raw.tickets;
+    else if (raw.tickets && typeof raw.tickets === "object" && raw.tickets.columns) {
+      next.ticketsSnapshot = raw.tickets;
+      tickets = flattenTicketSnapshot(raw.tickets);
+    }
     if (Array.isArray(raw.parts)) parts = raw.parts;
     if (raw.preview && typeof raw.preview === "object") next.preview = raw.preview;
-    if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed") {
+    if (raw.previews && typeof raw.previews === "object") next.previews = raw.previews;
+    if (raw.blueprint && typeof raw.blueprint === "object") next.blueprint = raw.blueprint;
+    if (
+      type !== "agent.cursor" &&
+      type !== "ticket.draft.field" &&
+      type !== "surface.changed" &&
+      type !== "surface.cursor" &&
+      type !== "surface.draft"
+    ) {
+      var summary = raw.summary || raw.text || raw.line || raw.topic || type || "系统事件";
+      var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");
       events = [{
         id: raw.id || String(now) + "-" + String(events.length),
         event: type || raw.kind || "system",
         kind: raw.kind || type,
-        actor: raw.actor || raw.roleName || "系统",
-        summary: raw.summary || raw.topic || type || "系统事件",
-        at: raw.at || new Date().toISOString(),
+        actor: actor,
+        summary: summary,
+        at: raw.at || raw.recordedAt || new Date().toISOString(),
       }].concat(state.events).slice(0, 100);
     }
     next.cursors = cursors;

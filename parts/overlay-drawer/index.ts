@@ -1,7 +1,6 @@
 import type { PanelProvider, PartDefinition, WorkbenchChassis } from "../../core/contracts.ts";
-
-/** Browser bridge prefix shared by the overlay client and the host backend. */
-export const API_PREFIX = "/api/workbench-v2";
+export { API_PREFIX, mountWebServerBridge } from "./bridge.ts";
+export type { BridgeDeps, WebServer } from "./bridge.ts";
 
 const VIEWPORT = { w: 1440, h: 900 }, MARGIN = 16, TOP = 56, GAP = 12;
 const MIN_SIZE = { w: 240, h: 160 };
@@ -11,26 +10,6 @@ type OpenPanel = { panelId: string; pinned: boolean; focus?: Record<string, unkn
 type Draft = { ticketId: string; field: string; value: unknown; fields: Record<string, unknown>; updatedAt: string };
 type State = { panels: OpenPanel[]; cursors: Record<string, Record<string, unknown>>; liveDraft: Draft | null };
 type Host = { getPanels: () => PanelProvider[]; emit: (event: string, payload: unknown) => void };
-type Listener = (event: string, payload: unknown) => void;
-type Req = any;
-type Res = any;
-type WebServer = {
-  register: (route: { kind: "exact"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
-  tapIndex?: (transform: (html: string) => string) => unknown;
-};
-export type BridgeDeps = {
-  getState: () => unknown;
-  handleSurface: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-  listParts: () => unknown;
-  onEvent: any;
-  signal?: AbortSignal;
-  onClientsChanged?: (count: number) => void;
-  togglePart?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-  getConfig?: () => unknown | Promise<unknown>;
-  updateConfig?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-  bindProject?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-  invokeTool?: (body: Record<string, unknown>) => unknown | Promise<unknown>;
-};
 
 const SURFACE_CLIENTS_KEY = Symbol.for("dsh-workbench-v2.surface-clients");
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -153,115 +132,6 @@ export class SurfaceController {
   private touch(event: string): void { this.host.emit(event, this.getState()); }
 }
 
-const json = (value: unknown): string => { try { return JSON.stringify(value) ?? "null"; } catch { return "null"; } };
-const sendJson = (res: Res, status: number, body: unknown): void => {
-  res.statusCode = status; res.setHeader?.("content-type", "application/json; charset=utf-8");
-  res.setHeader?.("cache-control", "no-store"); res.end?.(json(body));
-};
-const sendError = (res: Res, status: number, error: unknown): void => sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
-const allow = (req: Req, res: Res, method: string): boolean => {
-  if ((req.method ?? "GET").toUpperCase() === method) return true;
-  res.setHeader?.("allow", method); sendJson(res, 405, { error: `Method ${req.method ?? ""} not allowed` });
-  return false;
-};
-const toText = (chunk: unknown): string => typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
-async function readJsonBody(req: Req): Promise<Record<string, unknown>> {
-  let text = "";
-  if (req.body !== undefined) text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-  else for await (const chunk of req as AsyncIterable<unknown>) text += toText(chunk);
-  let body: unknown = {};
-  try { body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error("Invalid JSON body"); }
-  if (!isRecord(body)) throw new Error("Request body must be a JSON object");
-  return body;
-}
-const apiScript = (html: string): string => {
-  const script = `<script>window.__DSH_WORKBENCH_V2_API__ = "${API_PREFIX}";</script>`;
-  if (html.includes("__DSH_WORKBENCH_V2_API__")) return html;
-  const head = html.search(/<\/head>/i);
-  return head < 0 ? script + html : html.slice(0, head) + script + html.slice(head);
-};
-
-/** Register the JSON + SSE overlay & human control routes on DSH's native webServer surface. */
-export function mountWebServerBridge(webServer: WebServer, deps: BridgeDeps): { paths: string[]; dispose: () => void } {
-  if (typeof webServer?.register !== "function") throw new TypeError("mountWebServerBridge requires webServer.register");
-  const clients = new Set<Res>(), disposers: Array<() => void> = [];
-  let unsubscribe: (() => void) | void, stopped = false;
-  const notifyCount = () => { try { deps.onClientsChanged?.(clients.size); } catch { /* ignore */ } };
-  const stop = (): void => {
-    if (stopped) return; stopped = true; deps.signal?.removeEventListener("abort", stop);
-    if (typeof unsubscribe === "function") unsubscribe();
-    unsubscribe = undefined;
-    for (const client of clients) client.end?.();
-    clients.clear();
-    notifyCount();
-  };
-  if (deps.signal?.aborted) stop(); else deps.signal?.addEventListener("abort", stop, { once: true });
-
-  const subscribe = (listener: Listener): (() => void) | void => {
-    if (deps.onEvent.length >= 2) {
-      const names = ["surface.changed", "surface.cursor", "surface.draft", "agent.cursor", "ticket.draft.field"];
-      const offs = names.map((name) => deps.onEvent(name, (payload: unknown) => listener(name, payload)));
-      return () => { for (const off of offs) if (typeof off === "function") (off as () => void)(); };
-    }
-    return deps.onEvent(listener);
-  };
-  const ensureEvents = (): void => {
-    if (unsubscribe || stopped) return;
-    unsubscribe = subscribe((event, payload) => {
-      const name = event.replace(/[^a-zA-Z0-9_.-]/g, "") || "message";
-      for (const client of clients) client.write?.(`event: ${name}\ndata: ${json(payload)}\n\n`);
-    });
-  };
-  const postRoute = (fn?: (body: Record<string, unknown>) => unknown | Promise<unknown>) => async (req: Req, res: Res) => {
-    if (!allow(req, res, "POST")) return;
-    if (!fn) { sendError(res, 501, "Handler not configured"); return; }
-    sendJson(res, 200, (await fn(await readJsonBody(req))) ?? { ok: true });
-  };
-  const eventsHandler = (req: Req, res: Res): void => {
-    if (!allow(req, res, "GET")) return;
-    res.statusCode = 200; res.setHeader?.("content-type", "text/event-stream; charset=utf-8");
-    res.setHeader?.("cache-control", "no-cache, no-transform"); res.setHeader?.("connection", "keep-alive");
-    if (stopped) { res.end?.(); return; }
-    clients.add(res); notifyCount(); res.write?.("retry: 1000\n\n"); ensureEvents();
-    const drop = (): void => { clients.delete(res); notifyCount(); };
-    req.on?.("close", drop); res.on?.("close", drop);
-  };
-  const configHandler = async (req: Req, res: Res): Promise<void> => {
-    const m = (req.method ?? "GET").toUpperCase();
-    if (m === "GET") { sendJson(res, 200, deps.getConfig ? await deps.getConfig() : {}); return; }
-    if (m === "POST") {
-      if (!deps.updateConfig) { sendError(res, 501, "Config update not configured"); return; }
-      sendJson(res, 200, (await deps.updateConfig(await readJsonBody(req))) ?? { ok: true });
-      return;
-    }
-    res.setHeader?.("allow", "GET, POST"); sendJson(res, 405, { error: `Method ${m} not allowed` });
-  };
-
-  const entries: Array<[string, (req: Req, res: Res) => unknown]> = [
-    ["/state", (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, deps.getState()); }],
-    ["/parts", (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, deps.listParts()); }],
-    ["/surface", postRoute(deps.handleSurface)],
-    ["/events", eventsHandler],
-    ["/parts/toggle", postRoute(deps.togglePart)],
-    ["/config", configHandler],
-    ["/bind", postRoute(deps.bindProject)],
-    ["/tool", postRoute(deps.invokeTool)],
-  ];
-  for (const [suffix, handler] of entries) {
-    const wrapped = async (req: Req, res: Res): Promise<void> => {
-      try { await handler(req, res); } catch (error) { sendError(res, 400, error); }
-    };
-    const result = webServer.register({ kind: "exact", path: `${API_PREFIX}${suffix}`, handler: wrapped });
-    if (typeof result === "function") disposers.push(result as () => void);
-  }
-  if (typeof webServer.tapIndex === "function") webServer.tapIndex(apiScript);
-
-  return {
-    paths: entries.map(([suffix]) => `${API_PREFIX}${suffix}`),
-    dispose: () => { stop(); for (const dispose of disposers) dispose(); disposers.length = 0; },
-  };
-}
-
 /** Update live SSE client count on chassis so wb_surface returns honest end-to-end render receipts. */
 export function setActiveSurfaceClients(chassis: WorkbenchChassis, count: number): void {
   (chassis as unknown as Record<symbol, unknown>)[SURFACE_CLIENTS_KEY] = Math.max(0, count);
@@ -270,6 +140,7 @@ export function setActiveSurfaceClients(chassis: WorkbenchChassis, count: number
 const mount = (chassis: WorkbenchChassis): void => {
   for (const panel of CORE_PANELS) chassis.registerPanel(panel);
   const controller = new SurfaceController(chassis);
+  chassis.contributeState?.("surface", () => controller.getState());
   const getClients = (): number => {
     const v = (chassis as unknown as Record<symbol, unknown>)[SURFACE_CLIENTS_KEY];
     return typeof v === "number" ? v : -1;

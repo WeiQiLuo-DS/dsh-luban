@@ -1,0 +1,213 @@
+import type { RegisteredRoute } from "../../core/contracts.ts";
+
+/** Browser bridge prefix shared by the overlay client and the host backend. */
+export const API_PREFIX = "/api/workbench-v2";
+
+type Listener = (event: string, payload: unknown) => void;
+type Req = any;
+type Res = any;
+export type WebServer = {
+  register: (route: { kind: "exact"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
+  tapIndex?: (transform: (html: string) => string) => unknown;
+};
+
+export type BridgeDeps = {
+  getState: (req?: Req, url?: URL) => unknown | Promise<unknown>;
+  handleSurface: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  listParts: (req?: Req, url?: URL) => unknown | Promise<unknown>;
+  onEvent: any;
+  signal?: AbortSignal;
+  onClientsChanged?: (count: number) => void;
+  togglePart?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  getConfig?: (req?: Req, url?: URL) => unknown | Promise<unknown>;
+  updateConfig?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  bindProject?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  invokeTool?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  /** Dynamic part-contributed routes mounted under API_PREFIX + suffix (e.g. /preview). */
+  extraRoutes?: () => RegisteredRoute[];
+};
+
+const ALL_SSE_EVENTS = [
+  "surface.changed",
+  "surface.cursor",
+  "surface.draft",
+  "agent.cursor",
+  "ticket.draft.field",
+  "agent.sync",
+  "ticket.intervene",
+  "qa.reviewed",
+  "session.rotated",
+  "session.bound",
+  "session.spawned",
+  "session.failed",
+];
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const json = (value: unknown): string => {
+  try { return JSON.stringify(value) ?? "null"; } catch { return "null"; }
+};
+
+const sendJson = (res: Res, status: number, body: unknown): void => {
+  res.statusCode = status;
+  res.setHeader?.("content-type", "application/json; charset=utf-8");
+  res.setHeader?.("cache-control", "no-store");
+  res.end?.(json(body));
+};
+
+const sendError = (res: Res, status: number, error: unknown): void =>
+  sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
+
+const allow = (req: Req, res: Res, method: string): boolean => {
+  if ((req.method ?? "GET").toUpperCase() === method) return true;
+  res.setHeader?.("allow", method);
+  sendJson(res, 405, { error: `Method ${req.method ?? ""} not allowed` });
+  return false;
+};
+
+const toText = (chunk: unknown): string =>
+  typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+
+async function readJsonBody(req: Req): Promise<Record<string, unknown>> {
+  let text = "";
+  if (req.body !== undefined) text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+  else for await (const chunk of req as AsyncIterable<unknown>) text += toText(chunk);
+  let body: unknown = {};
+  try { body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error("Invalid JSON body"); }
+  if (!isRecord(body)) throw new Error("Request body must be a JSON object");
+  return body;
+}
+
+const parseUrl = (req: Req): URL => {
+  try { return new URL(typeof req?.url === "string" ? req.url : "/", "http://127.0.0.1"); }
+  catch { return new URL("http://127.0.0.1/"); }
+};
+
+const apiScript = (html: string): string => {
+  const script = `<script>window.__DSH_WORKBENCH_V2_API__ = "${API_PREFIX}";</script>`;
+  if (html.includes("__DSH_WORKBENCH_V2_API__")) return html;
+  const head = html.search(/<\/head>/i);
+  return head < 0 ? script + html : html.slice(0, head) + script + html.slice(head);
+};
+
+/** Register the JSON + SSE overlay, dynamic part routes, and human control routes on DSH webServer. */
+export function mountWebServerBridge(
+  webServer: WebServer,
+  deps: BridgeDeps,
+): { paths: string[]; dispose: () => void } {
+  if (typeof webServer?.register !== "function") {
+    throw new TypeError("mountWebServerBridge requires webServer.register");
+  }
+  const clients = new Set<Res>();
+  const disposers: Array<() => void> = [];
+  let unsubscribe: (() => void) | void;
+  let stopped = false;
+
+  const notifyCount = () => {
+    try { deps.onClientsChanged?.(clients.size); } catch { /* ignore */ }
+  };
+
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    deps.signal?.removeEventListener("abort", stop);
+    if (typeof unsubscribe === "function") unsubscribe();
+    unsubscribe = undefined;
+    for (const client of clients) client.end?.();
+    clients.clear();
+    notifyCount();
+  };
+  if (deps.signal?.aborted) stop();
+  else deps.signal?.addEventListener("abort", stop, { once: true });
+
+  const subscribe = (listener: Listener): (() => void) | void => {
+    if (deps.onEvent.length >= 2) {
+      const offs = ALL_SSE_EVENTS.map((name) => deps.onEvent(name, (payload: unknown) => listener(name, payload)));
+      return () => { for (const off of offs) if (typeof off === "function") (off as () => void)(); };
+    }
+    return deps.onEvent(listener);
+  };
+
+  const ensureEvents = (): void => {
+    if (unsubscribe || stopped) return;
+    unsubscribe = subscribe((event, payload) => {
+      const name = event.replace(/[^a-zA-Z0-9_.-]/g, "") || "message";
+      const data = isRecord(payload) && typeof payload.event !== "string" ? { event: name, ...payload } : payload;
+      for (const client of clients) client.write?.(`event: ${name}\ndata: ${json(data)}\n\n`);
+    });
+  };
+
+  const postRoute = (fn?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>) =>
+    async (req: Req, res: Res) => {
+      if (!allow(req, res, "POST")) return;
+      if (!fn) { sendError(res, 501, "Handler not configured"); return; }
+      sendJson(res, 200, (await fn(await readJsonBody(req), req, parseUrl(req))) ?? { ok: true });
+    };
+
+  const eventsHandler = (req: Req, res: Res): void => {
+    if (!allow(req, res, "GET")) return;
+    res.statusCode = 200;
+    res.setHeader?.("content-type", "text/event-stream; charset=utf-8");
+    res.setHeader?.("cache-control", "no-cache, no-transform");
+    res.setHeader?.("connection", "keep-alive");
+    if (stopped) { res.end?.(); return; }
+    clients.add(res);
+    notifyCount();
+    res.write?.("retry: 1000\n\n");
+    ensureEvents();
+    const drop = (): void => { clients.delete(res); notifyCount(); };
+    req.on?.("close", drop);
+    res.on?.("close", drop);
+  };
+
+  const configHandler = async (req: Req, res: Res): Promise<void> => {
+    const m = (req.method ?? "GET").toUpperCase();
+    const url = parseUrl(req);
+    if (m === "GET") { sendJson(res, 200, deps.getConfig ? await deps.getConfig(req, url) : {}); return; }
+    if (m === "POST") {
+      if (!deps.updateConfig) { sendError(res, 501, "Config update not configured"); return; }
+      sendJson(res, 200, (await deps.updateConfig(await readJsonBody(req), req, url)) ?? { ok: true });
+      return;
+    }
+    res.setHeader?.("allow", "GET, POST");
+    sendJson(res, 405, { error: `Method ${m} not allowed` });
+  };
+
+  const entries: Array<[string, (req: Req, res: Res) => unknown]> = [
+    ["/state", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.getState(req, parseUrl(req))); }],
+    ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }],
+    ["/surface", postRoute(deps.handleSurface)],
+    ["/events", eventsHandler],
+    ["/parts/toggle", postRoute(deps.togglePart)],
+    ["/config", configHandler],
+    ["/bind", postRoute(deps.bindProject)],
+    ["/tool", postRoute(deps.invokeTool)],
+  ];
+
+  const reserved = new Set(entries.map(([s]) => s));
+  for (const route of deps.extraRoutes?.() ?? []) {
+    const suffix = route.suffix.startsWith("/") ? route.suffix : `/${route.suffix}`;
+    if (reserved.has(suffix)) continue;
+    reserved.add(suffix);
+    entries.push([suffix, (req, res) => route.handler({ req, res, url: parseUrl(req) })]);
+  }
+
+  for (const [suffix, handler] of entries) {
+    const wrapped = async (req: Req, res: Res): Promise<void> => {
+      try { await handler(req, res); } catch (error) { sendError(res, 400, error); }
+    };
+    const result = webServer.register({ kind: "exact", path: `${API_PREFIX}${suffix}`, handler: wrapped });
+    if (typeof result === "function") disposers.push(result as () => void);
+  }
+  if (typeof webServer.tapIndex === "function") webServer.tapIndex(apiScript);
+
+  return {
+    paths: entries.map(([suffix]) => `${API_PREFIX}${suffix}`),
+    dispose: () => {
+      stop();
+      for (const dispose of disposers) dispose();
+      disposers.length = 0;
+    },
+  };
+}

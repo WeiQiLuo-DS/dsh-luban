@@ -1,0 +1,46 @@
+/** Push human live interventions directly into the active worker session via steer. */
+import type { AgentRuntimeDriver, RoleProvider } from "../../core/contracts.ts";
+import { resolveDriverTarget } from "./spawn.ts";
+
+export interface SteerInterventionDeps {
+  workerRoleId: string;
+  getActiveSession: (roleId: string) => { sessionId: string } | undefined;
+  getRoles: () => RoleProvider[];
+  getRuntimes: () => AgentRuntimeDriver[];
+  timeoutMs: number;
+}
+
+export async function steerTicketIntervention(
+  payload: unknown,
+  deps: SteerInterventionDeps,
+): Promise<{ delivered: boolean; sessionId?: string; reason?: string }> {
+  if (!payload || typeof payload !== "object") return { delivered: false, reason: "empty-payload" };
+  const rec = payload as Record<string, unknown>;
+  const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
+  const text = typeof rec.text === "string" ? rec.text.trim() : "";
+  if (!ticketId || !text) return { delivered: false, reason: "missing-fields" };
+
+  const targetRoleId =
+    typeof rec.roleId === "string" && rec.roleId.trim() ? rec.roleId.trim() : deps.workerRoleId;
+  const worker = deps.getActiveSession(targetRoleId) ?? deps.getActiveSession(deps.workerRoleId);
+  if (!worker) return { delivered: false, reason: "no-active-worker" };
+
+  const target = resolveDriverTarget(targetRoleId, {
+    getRoles: deps.getRoles,
+    getRuntimes: deps.getRuntimes,
+  });
+  if ("failure" in target) return { delivered: false, reason: target.failure.message };
+
+  const at = typeof rec.at === "string" && rec.at ? rec.at : new Date().toISOString();
+  const msg = `[用户实时干预 | ${ticketId} | ${at}]\n${text}\n（已原文追加到 ${String(rec.ticketPath ?? "ticket.md")}，请立即按此最新要求调整当前施工。）`;
+  try {
+    const res = await target.driver.send(worker.sessionId, msg, "steer");
+    return { delivered: res?.accepted !== false, sessionId: worker.sessionId };
+  } catch (err) {
+    return {
+      delivered: false,
+      sessionId: worker.sessionId,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

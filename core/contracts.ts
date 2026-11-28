@@ -183,6 +183,49 @@ export interface TimelineReaderWriter {
   readSince: (afterSeq: number) => TimelineEvent[];
 }
 
+export interface HttpRouteContext {
+  req: unknown;
+  res: unknown;
+  url: URL;
+}
+
+export type RouteHandler = (ctx: HttpRouteContext) => Promise<void> | void;
+
+export interface RegisteredRoute {
+  suffix: string;
+  handler: RouteHandler;
+}
+
+export interface ToolResultContext {
+  sessionId: string;
+  actor: string;
+  role?: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+}
+
+export type ToolResultHook = (
+  ctx: ToolResultContext,
+) => Promise<string | null | void> | string | null | void;
+
+export interface WorkerPrepInput {
+  ticketId: string;
+  roleId: string;
+  isolation: string;
+  workspaceDir: string;
+}
+
+export interface WorkerPrepResult {
+  workDir: string;
+  driverId: string;
+  branch?: string;
+  meta?: Record<string, unknown>;
+}
+
+export type WorkerPrepHook = (
+  input: WorkerPrepInput,
+) => Promise<WorkerPrepResult | undefined> | WorkerPrepResult | undefined;
+
 export interface WorkbenchChassis {
   readonly signal: AbortSignal;
   readonly timeline: TimelineReaderWriter;
@@ -192,6 +235,14 @@ export interface WorkbenchChassis {
   registerIsolation: (driver: IsolationDriver) => void;
   registerKnowledge: (source: KnowledgeSource) => void;
   registerTool: (tool: WorkbenchToolDef) => void;
+  contributeState?: (key: string, fn: () => unknown) => void;
+  getStateContributions?: () => Record<string, () => unknown>;
+  registerRoute?: (suffix: string, handler: RouteHandler) => void;
+  getRoutes?: () => RegisteredRoute[];
+  onToolResult?: (hook: ToolResultHook) => () => void;
+  getToolResultHooks?: () => ToolResultHook[];
+  onPrepareWorker?: (hook: WorkerPrepHook) => () => void;
+  getWorkerPrepHooks?: () => WorkerPrepHook[];
   emit: (event: string, payload: unknown) => void;
   on: (event: string, listener: (payload: unknown) => void) => () => void;
   getPanels: () => PanelProvider[];

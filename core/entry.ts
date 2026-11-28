@@ -1,6 +1,13 @@
 import { createKernel } from "./kernel.ts";
 import type { CreateKernelOptions } from "./kernel.ts";
-import type { AgentRuntimeDriver, KernelRuntime, PartDefinition, RoleProvider } from "./contracts.ts";
+import type {
+  AgentRuntimeDriver,
+  KernelRuntime,
+  PartDefinition,
+  RegisteredRoute,
+  RoleProvider,
+  ToolResultContext,
+} from "./contracts.ts";
 import { worktreeIsolationPart } from "../parts/worktree-isolation/index.ts";
 import { pythonRuntimePart } from "../parts/python-runtime/index.ts";
 import { knowledgeVaultPart } from "../parts/knowledge-vault/index.ts";
@@ -40,6 +47,21 @@ export const ALL_PARTS: PartDefinition[] = [
   externalRouterPart,
 ];
 
+const BRIDGE_EVENTS = [
+  "surface.changed",
+  "surface.cursor",
+  "surface.draft",
+  "agent.cursor",
+  "ticket.draft.field",
+  "agent.sync",
+  "ticket.intervene",
+  "qa.reviewed",
+  "session.rotated",
+  "session.bound",
+  "session.spawned",
+  "session.failed",
+];
+
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
   parts?: PartDefinition[];
   /** Host-injected session id: session created / project opened. */
@@ -52,12 +74,14 @@ export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
   sessionRuntime?: AgentRuntimeDriver;
 }
 
-export type WebServerExtraHandlers = Partial<
-  Pick<BridgeDeps, "togglePart" | "getConfig" | "updateConfig" | "bindProject" | "invokeTool">
->;
+export type WebServerExtraHandlers = Partial<BridgeDeps>;
 
 export interface WorkbenchKernel extends KernelRuntime {
   workspaceDir: string;
+  getState: () => Record<string, unknown>;
+  getRoutes: () => RegisteredRoute[];
+  subscribeBridgeEvents: (listener: (event: string, payload: unknown) => void) => () => void;
+  setActiveClients: (count: number) => void;
   attachWebServer: (
     webServer: Parameters<typeof mountWebServerBridge>[0],
     extra?: WebServerExtraHandlers,
@@ -65,6 +89,7 @@ export interface WorkbenchKernel extends KernelRuntime {
   confineAgent: (agent: Parameters<typeof applyRoleConfinement>[0], roleId: string) => ReturnType<typeof applyRoleConfinement>;
   resolveRoleForSession: (sessionId: string) => RoleProvider | undefined;
   checkToolCall: (sessionId: string, toolName: string, args?: Record<string, unknown>) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
+  collectToolResultContexts: (ctx: ToolResultContext) => Promise<string[]>;
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
   seedDropinExamples: () => string[];
@@ -119,31 +144,72 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     return [...builtIn, ...extras.filter((p) => !seen.has(p.id))];
   };
 
+  const getState = (): Record<string, unknown> => {
+    const contributed: Record<string, unknown> = {};
+    for (const [key, fn] of Object.entries(chassis.getStateContributions?.() ?? {})) {
+      try {
+        contributed[key] = fn();
+      } catch {
+        // Isolate individual part state failures.
+      }
+    }
+    return {
+      ...contributed,
+      workspaceDir: opts.workspaceDir,
+      panels: chassis.getPanels().map((p) => ({
+        id: p.id,
+        title: p.title,
+        group: p.group,
+        icon: p.icon,
+        whenToShow: p.whenToShow,
+      })),
+      parts: listAllParts(),
+      tools: chassis.getTools().map((t) => ({
+        name: t.name,
+        description: t.description,
+        roles: t.roles,
+        parameters: t.parameters,
+      })),
+      roles: chassis.getRoles().map((r) => ({
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        icon: r.icon,
+        color: r.color,
+        model: r.runtime.model ?? null,
+      })),
+      sessions: orchestrator ? orchestrator.snapshot().sessions : {},
+      timelineTail: chassis.timeline.readAll().slice(-40),
+    };
+  };
+
+  const subscribeBridgeEvents = (listener: (event: string, payload: unknown) => void): (() => void) => {
+    const offs = BRIDGE_EVENTS.map((ev) => chassis.on(ev, (payload) => listener(ev, payload)));
+    return () => {
+      for (const off of offs) off();
+    };
+  };
+
+  const getRoutes = (): RegisteredRoute[] => chassis.getRoutes?.() ?? [];
+
   return {
     ...kernel,
     workspaceDir: opts.workspaceDir,
     listParts: listAllParts,
+    getState,
+    getRoutes,
+    subscribeBridgeEvents,
+    setActiveClients: (count) => setActiveSurfaceClients(chassis, count),
     attachWebServer(webServer, extra = {}) {
       setActiveSurfaceClients(chassis, 0);
       return mountWebServerBridge(webServer, {
-        getState: () => ({
-          workspaceDir: opts.workspaceDir,
-          panels: chassis.getPanels().map((p) => ({ id: p.id, title: p.title, group: p.group, icon: p.icon, whenToShow: p.whenToShow })),
-          parts: listAllParts(),
-          tools: chassis.getTools().map((t) => ({ name: t.name, description: t.description, roles: t.roles, parameters: t.parameters })),
-          roles: chassis.getRoles().map((r) => ({ id: r.id, name: r.name, category: r.category, icon: r.icon, color: r.color, model: r.runtime.model ?? null })),
-          sessions: orchestrator ? orchestrator.snapshot().sessions : {},
-          timelineTail: chassis.timeline.readAll().slice(-40),
-        }),
-        handleSurface: (body) => kernel.handleTool("wb_surface", body, { actor: "ui", role: "coordinator" }),
-        listParts: listAllParts,
-        onClientsChanged: (count) => setActiveSurfaceClients(chassis, count),
-        onEvent: (listener: (event: string, payload: unknown) => void) => {
-          const events = ["surface.changed", "agent.cursor", "ticket.draft.field", "agent.sync", "ticket.intervene", "qa.reviewed", "session.rotated", "session.bound", "session.spawned", "session.failed"];
-          const offs = events.map((ev) => chassis.on(ev, (payload) => listener(ev, payload)));
-          return () => { for (const off of offs) off(); };
-        },
-        signal: chassis.signal,
+        getState: extra.getState ?? (() => getState()),
+        handleSurface: extra.handleSurface ?? ((body) => kernel.handleTool("wb_surface", body, { actor: "ui", role: "coordinator" })),
+        listParts: extra.listParts ?? listAllParts,
+        onClientsChanged: extra.onClientsChanged ?? ((count) => setActiveSurfaceClients(chassis, count)),
+        onEvent: extra.onEvent ?? subscribeBridgeEvents,
+        extraRoutes: extra.extraRoutes ?? getRoutes,
+        signal: extra.signal ?? chassis.signal,
         invokeTool: extra.invokeTool ?? (async (body) => {
           const name = typeof body.name === "string" ? body.name : "";
           const args = body.args && typeof body.args === "object" ? (body.args as Record<string, unknown>) : {};
@@ -174,6 +240,18 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       const guard = getExecutionGuard(chassis);
       if (!guard) return { allow: true };
       return guard.checkToolCall(sid, toolName, args);
+    },
+    async collectToolResultContexts(ctx) {
+      const out: string[] = [];
+      for (const hook of chassis.getToolResultHooks?.() ?? []) {
+        try {
+          const text = await hook(ctx);
+          if (typeof text === "string" && text.trim()) out.push(text.trim());
+        } catch {
+          // Never break host tool execution due to a post-execute hook.
+        }
+      }
+      return out;
     },
     getOrchestrator: () => orchestrator,
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],

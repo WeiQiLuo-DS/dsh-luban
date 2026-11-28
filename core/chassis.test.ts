@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createKernel } from "./kernel.ts";
 import { TimelineStore } from "./timeline.ts";
 import { createBootloader } from "../loader/index.js";
+import { resolveMainWorkspace } from "../loader/workspace-pool.js";
 
 const tempDirs: string[] = [];
 const makeTemp = () => {
@@ -175,5 +176,45 @@ describe("Bootloader (zero-drop hot swap + 200ms auto-rollback)", () => {
     expect(await loader.callTool("still-alive", {})).toEqual({ version: 2, name: "still-alive" });
 
     await loader.stop();
+  });
+});
+
+describe("Per-workspace isolation & self-assembling chassis slots", () => {
+  it("resolves .worktrees/<ticket> cwds back to their main workspace root", () => {
+    const main = resolveMainWorkspace(join("C:", "proj", "demo"));
+    expect(resolveMainWorkspace(join("C:", "proj", "demo", ".worktrees", "T-0001"))).toBe(main);
+    expect(resolveMainWorkspace(join("C:", "proj", "demo", ".worktrees", "T-0002", "src"))).toBe(main);
+    expect(resolveMainWorkspace(join("C:", "proj", "other"))).toBe(resolveMainWorkspace(join("C:", "proj", "other")));
+  });
+
+  it("collects contributeState, registerRoute, onToolResult, and onPrepareWorker slots cleanly", async () => {
+    const dir = makeTemp();
+    const kernel = await createKernel({
+      workspaceDir: dir,
+      parts: [
+        {
+          id: "slot-probe",
+          name: "Slot Probe",
+          summary: "Exercises all self-assembling chassis slots",
+          requires: [],
+          provides: [],
+          standalone: true,
+          mount(chassis) {
+            chassis.contributeState?.("customData", () => ({ ready: true }));
+            chassis.registerRoute?.("/probe", () => {});
+            chassis.onToolResult?.(() => "<sync-delta />");
+            chassis.onPrepareWorker?.((inp) => ({ workDir: inp.workspaceDir, driverId: "none" }));
+          },
+        },
+      ],
+    });
+    const ch = kernel.getChassis();
+    expect(ch.getStateContributions?.().customData()).toEqual({ ready: true });
+    expect(ch.getRoutes?.().map((r) => r.suffix)).toEqual(["/probe"]);
+    expect(ch.getToolResultHooks?.()).toHaveLength(1);
+    expect(ch.getWorkerPrepHooks?.()).toHaveLength(1);
+    await kernel.dispose();
+    expect(ch.getToolResultHooks?.()).toHaveLength(0);
+    expect(ch.getWorkerPrepHooks?.()).toHaveLength(0);
   });
 });

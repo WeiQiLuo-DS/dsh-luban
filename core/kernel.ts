@@ -9,9 +9,13 @@ import type {
   PanelProvider,
   PartDefinition,
   PartEnv,
+  RegisteredRoute,
   RoleProvider,
+  RouteHandler,
+  ToolResultHook,
   WorkbenchChassis,
   WorkbenchToolDef,
+  WorkerPrepHook,
 } from "./contracts.ts";
 import { TimelineStore } from "./timeline.ts";
 
@@ -38,9 +42,17 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   const isolations = new Map<string, IsolationDriver>();
   const knowledge = new Map<string, KnowledgeSource>();
   const tools = new Map<string, WorkbenchToolDef>();
+  const stateContributors = new Map<string, () => unknown>();
+  const routes = new Map<string, RouteHandler>();
+  const toolResultHooks = new Set<ToolResultHook>();
+  const workerPrepHooks = new Set<WorkerPrepHook>();
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
 
-  signal.addEventListener("abort", () => listeners.clear(), { once: true });
+  signal.addEventListener("abort", () => {
+    listeners.clear();
+    toolResultHooks.clear();
+    workerPrepHooks.clear();
+  }, { once: true });
 
   const chassis: WorkbenchChassis = {
     signal,
@@ -51,6 +63,27 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
     registerTool: (t) => tools.set(t.name, t),
+    contributeState: (key, fn) => {
+      if (key.trim() && typeof fn === "function") stateContributors.set(key.trim(), fn);
+    },
+    getStateContributions: () => Object.fromEntries(stateContributors.entries()),
+    registerRoute: (suffix, handler) => {
+      const clean = suffix.startsWith("/") ? suffix : `/${suffix}`;
+      if (clean.length > 1 && typeof handler === "function") routes.set(clean, handler);
+    },
+    getRoutes: (): RegisteredRoute[] => [...routes.entries()].map(([suffix, handler]) => ({ suffix, handler })),
+    onToolResult: (hook) => {
+      if (signal.aborted) return () => {};
+      toolResultHooks.add(hook);
+      return () => toolResultHooks.delete(hook);
+    },
+    getToolResultHooks: () => [...toolResultHooks],
+    onPrepareWorker: (hook) => {
+      if (signal.aborted) return () => {};
+      workerPrepHooks.add(hook);
+      return () => workerPrepHooks.delete(hook);
+    },
+    getWorkerPrepHooks: () => [...workerPrepHooks],
     emit: (event, payload) => {
       for (const fn of listeners.get(event) ?? []) fn(payload);
     },

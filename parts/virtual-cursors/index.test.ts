@@ -552,5 +552,35 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(overlaps(forced, occupant)).toBe(false);
     const freeSlot = internals.freeRectFor("activity-stream", { x: 1010, y: 600, w: 320, h: 220 });
     expect(freeSlot).toEqual({ x: 1010, y: 600, w: 320, h: 220 });
+
+    // Real disk data rendering: blueprint three faces, interactive preview iframe, task board anchors.
+    internals.store.set({
+      blueprint: {
+        version: 2,
+        nodes: [{ id: "node-1", title: "实时蓝图", form: "玻璃浮窗", scenario: "用户查看三面定稿", capability: "读取磁盘真值" }],
+        scratchpad: [{ id: "d1", topic: "draft-ux", summary: "保留轻量胶囊", recordedAt: new Date().toISOString() }],
+      },
+      previews: {
+        currentVersionId: "v1",
+        approvedVersionId: "v1",
+        versions: [{ versionId: "v1", filePath: "preview/v1.html", label: "初版沙盘", registeredAt: new Date().toISOString() }],
+      },
+      selectedPreviewId: "v1",
+      tickets: [{ ticketId: "T-0001", nodeId: "node-1", title: "接通真实面板", roleId: "worker.dev", column: "inProgress" }],
+      ticketsSnapshot: {
+        columns: { backlog: [], inProgress: [{ ticketId: "T-0001", nodeId: "node-1", title: "接通真实面板", roleId: "worker.dev" }], inReview: [], done: [] },
+        nodeProgress: { "node-1": { total: 1, backlog: 0, inProgress: 1, inReview: 0, done: 0, doneRatio: 0 } },
+      },
+    });
+    internals.openPanel("prototype-preview", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+    const dataTree = injected[0].component();
+    expect(textOf(dataTree)).toContain("玻璃浮窗");
+    expect(textOf(dataTree)).toContain("T-0001");
+    expect(find(dataTree, (node) => node.type === "iframe" && String(node.props?.src).includes("/api/workbench-v2/preview?versionId=v1"))).toBeDefined();
+    expect(find(dataTree, (node) => node.props?.["data-cursor-anchor"] === "panel:task-board")).toBeDefined();
+    expect(find(dataTree, (node) => node.props?.["data-cursor-anchor"] === "ticket:T-0001")).toBeDefined();
+    expect(source).not.toContain('"/intervene"');
+    expect(source).toContain('"/tool"');
   });
 });

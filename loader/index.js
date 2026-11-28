@@ -1,16 +1,18 @@
 /**
  * Immutable static proxy shell for dsh-workbench-v2.
  * - Resolves host `@deepseek-ai/dsh-tools` (Electron GUI & `dsh` CLI).
+ * - Maintains per-workspace kernels with worktree-safe session mapping.
  * - Dynamically syncs DSH native `tools.register()` handles with enabled parts (0 ghost tools).
  * - Bridges DSH native `sessionController` (with `steer` delivery), `agent/created` physical
- *   `tools.restrict`, `systemPrompt.section`, and `webServer` human Settings controls.
- * - Hot-swaps the inner kernel at a zero-inflight barrier with automatic rollback to `prev`.
+ *   `tools.restrict`, `tools/pre-execute`, `tools/post-execute`, `systemPrompt.section`,
+ *   `llm.registerAdapter`, and `webServer` single-router multi-workspace bridge.
  */
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createWorkspacePool, resolveMainWorkspace } from "./workspace-pool.js";
 
 export const name = "dsh-workbench-v2";
 export const inject = ["tools"];
@@ -103,7 +105,7 @@ function createDshSessionRuntime(sc, onBeforeCreate) {
     name: "DSH 原生会话",
     isAvailable: () => true,
     async spawn(opts) {
-      if (typeof onBeforeCreate === "function") onBeforeCreate(opts.roleId);
+      if (typeof onBeforeCreate === "function") onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd });
       const created = await sc.create({ cwd: opts.cwd, title: opts.title });
       const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
       if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
@@ -286,7 +288,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
 const CAPABILITY_SIGNPOST =
   "[工作台能力路标] " +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
-  "接外部模型/外部 Harness→core/contracts.ts 的 AgentRuntimeDriver（含 mcpEndpoint 工具反哺）或 DSH 原生 ctx.llm.registerAdapter；" +
+  "接外部模型/外部 Harness→通用 ACP stdio USB-C 槽（external-router）或 DSH 原生 ctx.llm.registerAdapter；" +
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
   "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
 
@@ -295,18 +297,18 @@ export function apply(ctx, config = {}) {
   const configPath = config.configPath ?? DEFAULT_CONFIG_PATH;
   const defineToolFn = typeof config.defineTool === "function" ? config.defineTool : HOST_DEFINE_TOOL;
   const userCfg = readUserConfig(configPath);
-  let activeWorkspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? userCfg.workspaceDir ?? process.cwd();
+  const initialWorkspaceDir = config.workspaceDir ?? process.env.DSH_WORKBENCH_WORKSPACE ?? userCfg.workspaceDir ?? process.cwd();
   let lastHostSessionId = null;
   let hostSessionRuntime = null;
   let hostWebServer = null;
   let lastKnownApiBase = null;
   let lastLlmSyncErrors = [];
-  const pendingSpawnRoles = [];
+  let pool = null;
+  const pendingSpawns = [];
   const sessionRoleCache = new Map();
   if (!globalThis[STABLE_LLM_KEY]) globalThis[STABLE_LLM_KEY] = new Map();
   const llmAdapterHandles = globalThis[STABLE_LLM_KEY];
 
-  /** Always prefer immortal `ctx.root.get("llm")` so effects never bind to a transient `ctx.inject` fork. */
   const resolveLlmService = (fallback) =>
     ctx?.root?.get?.("llm") ?? ctx?.get?.("llm") ?? ctx?.llm ?? fallback ?? null;
   const resolveAttachmentsService = () =>
@@ -316,16 +318,12 @@ export function apply(ctx, config = {}) {
   const resolveAgentsService = () =>
     ctx?.root?.get?.("agents") ?? ctx?.get?.("agents") ?? null;
 
-  /** Bridge ACP `session/request_permission` to DSH native `user-approval` inline UI card. */
   async function requestHostApproval(req) {
     const approvalSvc = resolveApprovalService();
     const agentsSvc = resolveAgentsService();
     if (!approvalSvc || typeof approvalSvc.request !== "function" || !agentsSvc) return "unavailable";
     let list = [];
-    try {
-      list = typeof agentsSvc.list === "function" ? agentsSvc.list() : [];
-    } catch { return "unavailable"; }
-    // Prefer the agent whose turn is currently open (matching lastHostSessionId first).
+    try { list = typeof agentsSvc.list === "function" ? agentsSvc.list() : []; } catch { return "unavailable"; }
     const activeAgent =
       list.find((a) => a?.session?.id === lastHostSessionId && approvalSvc.approvalStateOf?.(a.session)?.turnOpen) ??
       list.find((a) => approvalSvc.approvalStateOf?.(a.session)?.turnOpen) ??
@@ -339,9 +337,7 @@ export function apply(ctx, config = {}) {
         reason: req.reason,
         signal: req.signal,
       });
-    } catch {
-      return "unavailable";
-    }
+    } catch { return "unavailable"; }
   }
 
   const resolveApiBase = () => {
@@ -404,9 +400,10 @@ export function apply(ctx, config = {}) {
       async execute(args, execCtx) {
         const sid = execCtx?.sessionId;
         if (typeof sid === "string" && sid.trim()) lastHostSessionId = sid.trim();
-        const k = loader.getKernel();
+        const entry = pool.resolveEntry({ sessionId: sid });
+        const k = entry.loader.getKernel();
         const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid)?.category : undefined;
-        const data = await loader.callTool(tool.name, args ?? {}, {
+        const data = await entry.loader.callTool(tool.name, args ?? {}, {
           actor: sid ?? "dsh",
           role: boundRole ?? execCtx?.agentPreset,
         });
@@ -417,7 +414,6 @@ export function apply(ctx, config = {}) {
     toolStore.set(tool.name, { def, dispose: typeof dispose === "function" ? dispose : undefined });
   }
 
-  /** Dynamically keep DSH's native tool table strictly equal to enabled parts' tools (0 ghost tools). */
   function syncHostTools(kernel) {
     if (!defineToolFn || !toolsSvc || typeof toolsSvc.register !== "function" || !kernel) return;
     const activeTools = kernel.getChassis().getTools();
@@ -431,37 +427,78 @@ export function apply(ctx, config = {}) {
     for (const t of activeTools) registerOneHostTool(t);
   }
 
+  const onBeforeSpawn = (info) => {
+    if (info?.roleId) {
+      pendingSpawns.push({
+        roleId: info.roleId,
+        workspaceDir: resolveMainWorkspace(info.cwd) || pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+      });
+    }
+  };
+
   const resolveSessionRuntime = () => {
     if (!hostSessionRuntime) {
       const sc = ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController");
-      const rt = createDshSessionRuntime(sc, (roleId) => { if (roleId) pendingSpawnRoles.push(roleId); });
+      const rt = createDshSessionRuntime(sc, onBeforeSpawn);
       if (rt) {
         hostSessionRuntime = rt;
-        loader.setBootOptions({ sessionRuntime: rt });
-        loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
+        pool?.registerRuntimeOnAll?.(rt);
       }
     }
     return hostSessionRuntime;
   };
 
-  const buildBootOpts = (cfg = readUserConfig(configPath)) => ({
-    workspaceDir: activeWorkspaceDir,
+  const buildBootOpts = (wsDir, cfg = readUserConfig(configPath)) => ({
+    workspaceDir: wsDir,
     disabledParts: cfg.disabledParts,
     sessionRuntime: resolveSessionRuntime() ?? undefined,
     config: {
       ...config,
       roleModels: cfg.roleModels,
       disabledParts: cfg.disabledParts,
+      deferRepeatToHost: true,
       ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
-      getWorkspaceDir: () => activeWorkspaceDir,
+      getWorkspaceDir: () => wsDir,
       getAttachments: resolveAttachmentsService,
       requestApproval: requestHostApproval,
     },
   });
 
   const webServerHandlers = {
+    getState: (_req, url) => {
+      const k = pool.resolveEntryForUrl(url).loader.getKernel();
+      return k?.getState ? k.getState() : { workspaceDir: pool.getActiveWorkspaceDir(), panels: [], parts: [] };
+    },
+    listParts: (_req, url) => pool.resolveEntryForUrl(url).loader.getKernel()?.listParts?.() ?? [],
+    handleSurface: (body, _req, url) =>
+      pool.resolveEntryForUrl(url).loader.callTool("wb_surface", body, { actor: "ui", role: "coordinator" }),
+    invokeTool: async (body, _req, url) => {
+      const target = pool.resolveEntry({
+        workspaceDir: typeof body.workspaceDir === "string" ? body.workspaceDir : url?.searchParams?.get("workspaceDir") || undefined,
+        sessionId: typeof body.sessionId === "string" ? body.sessionId : url?.searchParams?.get("sessionId") || undefined,
+      });
+      const name = typeof body.name === "string" ? body.name : "";
+      const args = body.args && typeof body.args === "object" ? body.args : {};
+      const actor = typeof body.actor === "string" ? body.actor : "external";
+      const role = typeof body.role === "string" ? body.role : undefined;
+      return { ok: true, data: await target.loader.callTool(name, args, { actor, role }) };
+    },
+    onClientsChanged: (count) => pool.setActiveClients(count),
+    onEvent: (listener) => pool.subscribeAllEvents((ev, payload) => listener(ev, payload)),
+    extraRoutes: () => {
+      const primaryRoutes = pool.primary.loader.getKernel()?.getRoutes?.() ?? [];
+      return primaryRoutes.map((route) => ({
+        suffix: route.suffix,
+        handler: async (routeCtx) => {
+          const targetKernel = pool.resolveEntryForUrl(routeCtx.url).loader.getKernel();
+          const matched = targetKernel?.getRoutes?.().find((r) => r.suffix === route.suffix);
+          if (matched) return matched.handler(routeCtx);
+          return route.handler(routeCtx);
+        },
+      }));
+    },
     getConfig: async () => {
       const llmSvc = resolveLlmService();
       let hostLlmProviders = [];
@@ -479,7 +516,8 @@ export function apply(ctx, config = {}) {
       } catch { /* ignore */ }
       return {
         ...readUserConfig(configPath),
-        workspaceDir: activeWorkspaceDir,
+        workspaceDir: pool.getActiveWorkspaceDir(),
+        activeWorkspaces: pool.listWorkspaces(),
         lastSessionId: lastHostSessionId,
         sessionControllerReady: Boolean(resolveSessionRuntime()),
         llmReady: Boolean(llmSvc && typeof llmSvc.registerAdapter === "function"),
@@ -500,8 +538,8 @@ export function apply(ctx, config = {}) {
       if (enabled) set.delete(partId); else set.add(partId);
       const next = { ...cur, disabledParts: [...set] };
       writeUserConfig(configPath, next);
-      await loader.reload(buildBootOpts(next));
-      const k = loader.getKernel();
+      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next));
+      const k = pool.resolveEntry().loader.getKernel();
       return { ok: true, partId, enabled, parts: k ? k.listParts() : [] };
     },
     async updateConfig(body) {
@@ -511,60 +549,82 @@ export function apply(ctx, config = {}) {
         ...(body.roleModels && typeof body.roleModels === "object" ? { roleModels: body.roleModels } : {}),
         ...(typeof body.workspaceDir === "string" && body.workspaceDir.trim() ? { workspaceDir: body.workspaceDir.trim() } : {}),
       };
-      if (next.workspaceDir) activeWorkspaceDir = next.workspaceDir;
+      if (next.workspaceDir) pool.setActiveWorkspaceDir(next.workspaceDir);
       writeUserConfig(configPath, next);
-      await loader.reload(buildBootOpts(next));
-      if (body.seedDropin === true) loader.getKernel()?.seedDropinExamples?.();
-      return { ok: true, config: next, workspaceDir: activeWorkspaceDir };
+      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next));
+      if (body.seedDropin === true) pool.resolveEntry().loader.getKernel()?.seedDropinExamples?.();
+      return { ok: true, config: next, workspaceDir: pool.getActiveWorkspaceDir() };
     },
     async bindProject(body) {
       const rt = resolveSessionRuntime();
-      if (typeof body.workspaceDir === "string" && body.workspaceDir.trim() && body.workspaceDir.trim() !== activeWorkspaceDir) {
-        activeWorkspaceDir = body.workspaceDir.trim();
-        await loader.reload(buildBootOpts());
-      } else if (rt) {
-        loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
-      }
+      const wsDir = typeof body.workspaceDir === "string" && body.workspaceDir.trim()
+        ? pool.setActiveWorkspaceDir(body.workspaceDir.trim())
+        : pool.getActiveWorkspaceDir();
+      const entry = pool.ensureWorkspace(wsDir);
+      if (entry.startPromise) await entry.startPromise;
+      if (rt) entry.loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
       const sid = (typeof body.sessionId === "string" && body.sessionId.trim()) || lastHostSessionId || `dsh-human-${Date.now()}`;
-      const orch = loader.getKernel()?.getOrchestrator?.();
+      pool.bindSessionWorkspace(sid, wsDir);
+      const orch = entry.loader.getKernel()?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
       const res = await orch.ensure({ sessionId: sid });
-      return { ok: res.ok, sessionId: sid, workspaceDir: activeWorkspaceDir, sessionControllerReady: Boolean(rt), result: res };
+      return { ok: res.ok, sessionId: sid, workspaceDir: wsDir, sessionControllerReady: Boolean(rt), result: res };
     },
   };
 
-  const loader = createBootloader({
-    distDir,
-    bootOptions: buildBootOpts(userCfg),
-    onKernelReady: (kernel) => {
+  pool = createWorkspacePool({
+    primaryWorkspaceDir: initialWorkspaceDir,
+    createLoaderForWorkspace: (wsDir, { isPrimary, onKernelReady }) =>
+      createBootloader({
+        distDir,
+        bootOptions: buildBootOpts(wsDir, userCfg),
+        onKernelReady,
+        webServerHandlers: isPrimary ? webServerHandlers : {},
+      }),
+    onPrimaryKernelReady: (kernel) => {
       syncHostTools(kernel);
       syncHostLlmAdapters(kernel);
     },
-    webServerHandlers,
   });
 
-  // Synchronously register enabled tools on turn 1 from manifest before async boot settles
+  const primaryLoader = pool.primary.loader;
+
   const disabledSet = new Set(userCfg.disabledParts);
   const manifestTools = readManifestTools();
   for (const tool of manifestTools) {
     if (!disabledSet.has(tool.partId ?? "")) registerOneHostTool(tool);
   }
-  void loader.start().catch(() => {});
+  pool.primary.startPromise = primaryLoader.start().catch(() => {});
 
   if (typeof ctx?.on === "function") {
     ctx.on("agent/created", ({ agent } = {}) => {
       const sid = agent?.session?.id;
-      const cwd = agent?.session?.cwd ?? agent?.session?.header?.cwd;
-      if (typeof sid === "string" && sid.trim()) lastHostSessionId = sid.trim();
-      if (typeof cwd === "string" && cwd.trim() && !config.workspaceDir) activeWorkspaceDir = cwd.trim();
-      const k = loader.getKernel();
-      if (!k || typeof k.confineAgent !== "function") return;
-      const pendingRoleId = pendingSpawnRoles.length > 0 ? pendingSpawnRoles.shift() : undefined;
-      if (pendingRoleId) {
-        if (typeof sid === "string") sessionRoleCache.set(sid, pendingRoleId);
-        try { k.confineAgent(agent, pendingRoleId); } catch { /* ignore unknown */ }
+      const rawCwd = agent?.session?.cwd ?? agent?.session?.header?.cwd;
+      const pending = pendingSpawns.length > 0 ? pendingSpawns.shift() : undefined;
+
+      if (pending) {
+        // Spawned Worker / QA (possibly inside `.worktrees/T-xxxx`): bind to its main workspace, NEVER clobber activeWorkspaceDir.
+        if (typeof sid === "string" && sid.trim()) {
+          pool.bindSessionWorkspace(sid.trim(), pending.workspaceDir);
+          sessionRoleCache.set(sid.trim(), pending.roleId);
+        }
+        const k = pool.ensureWorkspace(pending.workspaceDir).loader.getKernel();
+        if (k && typeof k.confineAgent === "function") {
+          try { k.confineAgent(agent, pending.roleId); } catch { /* ignore unknown */ }
+        }
         return;
       }
+
+      const mainWs = typeof rawCwd === "string" && rawCwd.trim() ? resolveMainWorkspace(rawCwd) : "";
+      if (mainWs && !config.workspaceDir) pool.setActiveWorkspaceDir(mainWs);
+      if (typeof sid === "string" && sid.trim()) {
+        lastHostSessionId = sid.trim();
+        pool.bindSessionWorkspace(sid.trim(), mainWs || pool.getActiveWorkspaceDir());
+      }
+
+      const entry = pool.resolveEntry({ sessionId: sid, workspaceDir: mainWs || undefined });
+      const k = entry.loader.getKernel();
+      if (!k || typeof k.confineAgent !== "function") return;
       const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
       if (bySid) { k.confineAgent(agent, bySid.id); return; }
       const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
@@ -573,10 +633,11 @@ export function apply(ctx, config = {}) {
         if (known) k.confineAgent(agent, known.id);
       }
     });
+
     ctx.on("tools/pre-execute", async (exec, next) => {
-      const k = loader.getKernel();
+      const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "default";
+      const k = pool.resolveEntry({ sessionId: typeof sid === "string" ? sid : undefined }).loader.getKernel();
       if (k && typeof k.checkToolCall === "function") {
-        const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "default";
         const toolName = exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "";
         const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
         const decision = await k.checkToolCall(String(sid), String(toolName), args);
@@ -586,21 +647,42 @@ export function apply(ctx, config = {}) {
       }
       return typeof next === "function" ? next() : undefined;
     });
+
+    ctx.on("tools/post-execute", async (exec, _result, next) => {
+      const downstream = typeof next === "function" ? await next() : undefined;
+      const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "";
+      const k = pool.resolveEntry({ sessionId: typeof sid === "string" && sid ? sid : undefined }).loader.getKernel();
+      if (!k || typeof k.collectToolResultContexts !== "function") return downstream;
+      const role = typeof sid === "string" && sid ? k.resolveRoleForSession?.(sid) : undefined;
+      const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
+      const extras = await k.collectToolResultContexts({
+        sessionId: String(sid || "default"),
+        actor: role?.id ?? String(sid || "coordinator"),
+        role: role?.category,
+        toolName,
+        args: exec?.args ?? exec?.input ?? {},
+      });
+      if (!extras.length) return downstream;
+      const existing = Array.isArray(downstream?.additionalContexts) ? downstream.additionalContexts : [];
+      const injected = extras.map((text) => ({ role: "user", content: [{ type: "text", text }] }));
+      return { ...(downstream && typeof downstream === "object" ? downstream : {}), additionalContexts: [...existing, ...injected] };
+    });
+
     ctx.on("dispose", () => {
       disposeHostLlmAdapters();
-      void loader.stop();
+      void pool.stopAll();
     });
   }
   process.once("beforeExit", () => {
     disposeHostLlmAdapters();
-    void loader.stop();
+    void pool.stopAll();
   });
 
   if (typeof ctx?.inject === "function") {
     ctx.inject(["webServer"], (scoped) => {
       if (!scoped?.webServer) return;
       hostWebServer = scoped.webServer;
-      loader.attachWebServer(scoped.webServer);
+      primaryLoader.attachWebServer(scoped.webServer);
       resolveApiBase();
       for (const delay of [1000, 3000, 8000]) {
         const t = setTimeout(() => { resolveApiBase(); }, delay);
@@ -609,14 +691,13 @@ export function apply(ctx, config = {}) {
     });
     ctx.inject(["llm"], (scoped) => {
       if (!scoped?.llm) return;
-      syncHostLlmAdapters(loader.getKernel(), scoped.llm);
+      syncHostLlmAdapters(primaryLoader.getKernel(), scoped.llm);
     });
     ctx.inject(["sessionController"], (scoped) => {
-      const rt = createDshSessionRuntime(scoped?.sessionController, (roleId) => { if (roleId) pendingSpawnRoles.push(roleId); });
+      const rt = createDshSessionRuntime(scoped?.sessionController, onBeforeSpawn);
       if (!rt) return;
       hostSessionRuntime = rt;
-      loader.setBootOptions({ sessionRuntime: rt });
-      loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
+      pool.registerRuntimeOnAll(rt);
     });
     ctx.inject(["systemPrompt"], (scoped) => {
       if (typeof scoped?.systemPrompt?.section !== "function") return;
@@ -626,7 +707,7 @@ export function apply(ctx, config = {}) {
         text: (promptCtx) => {
           const sid = promptCtx?.agent?.session?.id;
           if (typeof sid !== "string") return "";
-          const role = loader.getKernel()?.resolveRoleForSession?.(sid);
+          const role = pool.resolveEntry({ sessionId: sid }).loader.getKernel()?.resolveRoleForSession?.(sid);
           if (!role) return "";
           return (
             `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n` +
@@ -637,5 +718,5 @@ export function apply(ctx, config = {}) {
       });
     });
   }
-  return loader;
+  return primaryLoader;
 }

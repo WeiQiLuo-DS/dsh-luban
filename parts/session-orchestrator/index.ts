@@ -5,6 +5,7 @@
 import type { AgentRuntimeDriver, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
 import { SessionOrchestrator } from "./engine.ts";
+import { steerTicketIntervention } from "./intervene.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
 export * from "./driver.ts";
@@ -74,9 +75,22 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     return;
   }
   engine.startWatching();
+  const workerRoleId = typeof env.config.workerRoleId === "string" && env.config.workerRoleId.trim()
+    ? env.config.workerRoleId.trim()
+    : "worker.dev";
+  const offIntervene = chassis.on("ticket.intervene", (payload) => {
+    void steerTicketIntervention(payload, {
+      workerRoleId,
+      getActiveSession: (roleId) => engine.getActiveSession(roleId),
+      getRoles: () => chassis.getRoles(),
+      getRuntimes: () => chassis.getRuntimes?.() ?? [],
+      timeoutMs: 15_000,
+    }).catch(() => {});
+  });
   chassis.signal.addEventListener(
     "abort",
     () => {
+      offIntervene();
       engine.dispose();
       const carrier = chassis as unknown as Carrier;
       if (carrier[ORCHESTRATOR_KEY] === engine) delete carrier[ORCHESTRATOR_KEY];

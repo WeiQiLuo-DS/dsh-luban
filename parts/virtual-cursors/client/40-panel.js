@@ -9,6 +9,7 @@ function panelFrame(state, id, maxZ) {
     className: "wb-panel",
     "data-dsh-workbench-panel": "true",
     "data-dsh-panel-id": id,
+    "data-cursor-anchor": "panel:" + id,
     "data-focused": panel.z >= maxZ ? "true" : "false",
     "data-drag": state.dragging === id ? "true" : "false",
     "data-resize": state.resizing === id ? "true" : "false",

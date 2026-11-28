@@ -15,6 +15,7 @@ function useStoreTick() {
 
 function Overlay() {
   var state = useStoreTick();
+  useEffect(function () { connectEvents(); loadState(); }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
   return h("div", {
