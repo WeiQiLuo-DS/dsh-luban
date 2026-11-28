@@ -3,7 +3,7 @@ import type { AgentRuntimeDriver, AgentSessionHandle, RoleProvider } from "../..
 import { BUILTIN_DRIVER_ID, withTimeout } from "./driver.ts";
 import { resolveRoleInheritance } from "./roles.ts";
 import { normalizeModel, type RoleModel, type SessionBinding } from "./state.ts";
-import { rolePrompt, ticketMessage } from "./tickets.ts";
+import { rolePrompt, ticketMessage, workerTicketMessage } from "./tickets.ts";
 import type { ReviewTicket, SessionFailure, SessionRecord } from "./types.ts";
 
 export interface SpawnContext {
@@ -71,10 +71,12 @@ export async function notifyTickets(
   tickets: readonly ReviewTicket[],
   timeoutMs: number,
   mode: "queue" | "steer" = "steer",
+  kind: "qa" | "worker" = "qa",
 ): Promise<SessionFailure | undefined> {
   try {
+    const body = kind === "worker" ? workerTicketMessage(tickets) : ticketMessage(tickets);
     const response = await withTimeout(
-      driver.send(sessionId, ticketMessage(tickets), mode),
+      driver.send(sessionId, body, mode),
       timeoutMs,
       () => `Ticket notification timed out after ${timeoutMs}ms for role "${roleId}".`,
     );

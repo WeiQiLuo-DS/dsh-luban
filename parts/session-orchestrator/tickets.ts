@@ -43,6 +43,45 @@ function mtimeOf(path: string): string {
   }
 }
 
+export function scanBacklogTickets(ticketsRoot: string, workspaceDir: string): ReviewTicket[] {
+  const dir = join(ticketsRoot, "backlog");
+  let names: string[];
+  try {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const tickets: ReviewTicket[] = [];
+  for (const name of names.filter((entry) => SAFE_TICKET.test(entry)).sort()) {
+    const ticketDir = join(dir, name);
+    try {
+      if (!statSync(ticketDir).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const ticketPath = join(ticketDir, "ticket.md");
+    if (!existsSync(ticketPath)) continue;
+    tickets.push({
+      ticketId: name,
+      ticketPath: relative(workspaceDir, ticketPath).replaceAll("\\", "/"),
+      usageGuidePath: "",
+      stamp: `backlog:${mtimeOf(ticketPath)}`,
+    });
+  }
+  return tickets;
+}
+
+export function workerTicketMessage(tickets: readonly ReviewTicket[]): string {
+  const lines = [
+    "你有新的派发工单待执行（你对代码现场拥有实现主权，请先通读工单与其中的原型直链，先调 wb_ticket(action='start') 接单，完成后跑通校验并调 wb_submit 交卷，切勿直接向人类弹窗提问）：",
+  ];
+  for (const ticket of tickets) {
+    lines.push(`- ${ticket.ticketId}: ${ticket.ticketPath}`);
+  }
+  return lines.join("\n");
+}
+
 export function ticketMessage(tickets: readonly ReviewTicket[]): string {
   const lines = ["Tickets awaiting black-box review:"];
   for (const ticket of tickets) {

@@ -6,6 +6,7 @@
  *   `tools.restrict`, `systemPrompt.section`, and `webServer` human Settings controls.
  * - Hot-swaps the inner kernel at a zero-inflight barrier with automatic rollback to `prev`.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -104,8 +105,23 @@ function createDshSessionRuntime(sc) {
     },
     async send(sessionId, content, mode = "steer") {
       if (typeof sc.prompt !== "function") return { accepted: false };
-      await sc.prompt({ requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, sessionId, mode, content });
-      return { accepted: true };
+      const blocks = [{ type: "text", text: String(content ?? "") }];
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+      const trySend = (m) =>
+        sc.prompt(
+          { requestId: randomUUID(), sessionId, mode: m, content: blocks, clientTimeZone: tz },
+          AbortSignal.timeout(30_000),
+        );
+      try {
+        await trySend(mode);
+        return { accepted: true };
+      } catch (err) {
+        if (mode === "steer") {
+          await trySend("queue");
+          return { accepted: true };
+        }
+        throw err;
+      }
     },
     async stop(sessionId) {
       if (typeof sc.cancel === "function") await sc.cancel({ sessionId }).catch(() => {});
@@ -202,7 +218,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
 
   async function reload(nextBootOptions = {}) {
     runtimeBootOptions = { ...runtimeBootOptions, ...nextBootOptions };
-    const target = currentPath ?? readPointer().current;
+    const target = readPointer().current ?? currentPath;
     if (!target) throw new Error(`No active kernel pointer in ${activeFile}`);
     return swapTo(target);
   }

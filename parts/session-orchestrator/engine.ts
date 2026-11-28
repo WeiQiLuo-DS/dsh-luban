@@ -7,7 +7,7 @@
 import { isAbsolute, join, resolve } from "node:path";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
-import { scanReviewTickets } from "./tickets.ts";
+import { scanBacklogTickets, scanReviewTickets } from "./tickets.ts";
 import { messageOf, readNumber, readString } from "./util.ts";
 import type {
   EnsureInput,
@@ -35,6 +35,7 @@ export class SessionOrchestrator {
   private disposed = false;
   private watcher: ReturnType<typeof setInterval> | undefined;
   private readonly notified = new Map<string, string>();
+  private readonly dispatched = new Map<string, string>();
   private lastQaFailure = "";
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -199,9 +200,34 @@ export class SessionOrchestrator {
     for (const failure of outcome.failures) this.addFailure(result, failure);
   }
 
+  private async deliverBacklog(result: SyncResult): Promise<void> {
+    const backlog = scanBacklogTickets(this.ticketsRoot, this.options.workspaceDir);
+    const pending = backlog.filter((t) => this.dispatched.get(t.ticketId) !== t.stamp);
+    if (pending.length === 0) return;
+    const worker = this.store.findForRole(this.workerRoleId);
+    if (!worker) return;
+    const target = resolveDriverTarget(this.workerRoleId, {
+      getRoles: this.options.getRoles,
+      getRuntimes: () => this.options.getRuntimes?.() ?? [],
+    });
+    if ("failure" in target) {
+      result.failed.push(target.failure);
+      this.recordFailure(target.failure);
+      return;
+    }
+    const failure = await notifyTickets(target.driver, target.driverId, this.workerRoleId, worker.sessionId, pending, this.spawnTimeoutMs, "steer", "worker");
+    if (failure) {
+      result.failed.push(failure);
+      this.recordFailure(failure);
+      return;
+    }
+    for (const t of pending) this.dispatched.set(t.ticketId, t.stamp);
+  }
+
   private async syncLocked(): Promise<SyncResult> {
     const result: SyncResult = { spawned: [], notified: [], failed: [] };
     if (this.disposed || !this.hostAttached) return result;
+    await this.deliverBacklog(result);
     const tickets = scanReviewTickets(this.ticketsRoot, this.options.workspaceDir);
     if (tickets.length === 0) return result;
     const active = this.store.findForRole(this.qaRoleId);
