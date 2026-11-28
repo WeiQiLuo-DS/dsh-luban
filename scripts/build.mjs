@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = process.cwd();
@@ -19,6 +21,44 @@ await build({
   external: ["node:*"],
 });
 
+const bootPy = join(root, "parts", "python-runtime", "boot.py");
+if (existsSync(bootPy)) copyFileSync(bootPy, join(releaseDir, "boot.py"));
+
+const clientSrc = join(root, "parts", "virtual-cursors", "client-overlay.js");
+if (existsSync(clientSrc)) {
+  mkdirSync(join(root, "client"), { recursive: true });
+  copyFileSync(clientSrc, join(root, "client", "index.js"));
+}
+
+// Auto-generate parts-manifest.json directly from mounted parts & tools (single source of truth)
+const mod = await import(`${pathToFileURL(outfile).href}?manifest=${Date.now()}`);
+if (Array.isArray(mod.ALL_PARTS) && typeof mod.bootKernel === "function") {
+  const probeDir = join(tmpdir(), `wb-v2-manifest-${Date.now()}`);
+  const k = await mod.bootKernel({ workspaceDir: probeDir, homeDir: probeDir });
+  const tools = k.getChassis().getTools().map((t) => ({
+    name: t.name,
+    description: t.description,
+    roles: t.roles,
+    parameters: t.parameters,
+  }));
+  await k.dispose();
+  const manifest = {
+    schemaVersion: 1,
+    generatedFrom: "core/entry.ts",
+    parts: mod.ALL_PARTS.map((p) => ({
+      id: p.id,
+      name: p.name,
+      summary: p.summary,
+      requires: p.requires,
+      provides: p.provides,
+      standalone: p.standalone,
+      path: `parts/${p.id}`,
+    })),
+    tools,
+  };
+  writeFileSync(join(root, "parts-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+}
+
 const activeFile = join(distDir, "active.json");
 const prevPtr = existsSync(activeFile) ? JSON.parse(readFileSync(activeFile, "utf8")) : {};
 const nextPtr = {
@@ -29,4 +69,4 @@ const tmp = `${activeFile}.tmp`;
 writeFileSync(tmp, JSON.stringify(nextPtr, null, 2) + "\n", "utf8");
 renameSync(tmp, activeFile);
 
-console.log(`Built kernel release: ${nextPtr.current} (prev: ${nextPtr.prev ?? "none"})`);
+console.log(`Built kernel release: ${nextPtr.current} (prev: ${nextPtr.prev ?? "none"}) + client/index.js + parts-manifest.json`);

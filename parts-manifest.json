@@ -1,0 +1,347 @@
+{
+  "schemaVersion": 1,
+  "generatedFrom": "core/entry.ts",
+  "parts": [
+    {
+      "id": "worktree-isolation",
+      "name": "Worktree Isolation",
+      "summary": "Git worktree, shadow-directory, and shared-workspace isolation drivers.",
+      "requires": [],
+      "provides": [
+        "isolation:git-worktree",
+        "isolation:shadow-dir",
+        "isolation:none"
+      ],
+      "standalone": true,
+      "path": "parts/worktree-isolation"
+    },
+    {
+      "id": "python-runtime",
+      "name": "Persistent Python Runtime",
+      "summary": "One stateful wb_python tool: variables, imports, and cwd persist across calls, with image attachments and safe output spilling.",
+      "requires": [
+        "python"
+      ],
+      "provides": [
+        "tool:wb_python",
+        "runtime:python"
+      ],
+      "standalone": true,
+      "path": "parts/python-runtime"
+    },
+    {
+      "id": "knowledge-vault",
+      "name": "Knowledge Vault",
+      "summary": "Human-editable plain-text memory (USER.md, wiki notes, journal) backed by a disposable SQLite FTS5 index.",
+      "requires": [],
+      "provides": [
+        "knowledge:memory",
+        "knowledge:corpus"
+      ],
+      "standalone": true,
+      "path": "parts/knowledge-vault"
+    },
+    {
+      "id": "temporal-pulse",
+      "name": "Temporal Pulse",
+      "summary": "Tail-mounted time anchor and cross-agent sync pulse; never rewrites the system prompt.",
+      "requires": [],
+      "provides": [
+        "tool:wb_sync",
+        "timeline:sync",
+        "pulse:temporal"
+      ],
+      "standalone": true,
+      "path": "parts/temporal-pulse"
+    },
+    {
+      "id": "role-confinement",
+      "name": "Role Confinement",
+      "summary": "Inheritable role tree with physical DSH tool-space confinement via tools.restrict.",
+      "requires": [],
+      "provides": [
+        "role:builtin",
+        "role:custom",
+        "role:confinement",
+        "tool:confinement"
+      ],
+      "standalone": true,
+      "path": "parts/role-confinement"
+    },
+    {
+      "id": "blueprint-board",
+      "name": "Blueprint Board",
+      "summary": "Confirmed three-face blueprint, scratchpad drafts, preview versions, four-directory tickets, and live intervention.",
+      "requires": [],
+      "provides": [
+        "tool:wb_plan",
+        "tool:wb_ticket",
+        "tool:wb_submit",
+        "blueprint:confirmed",
+        "tickets:board"
+      ],
+      "standalone": true,
+      "path": "parts/blueprint-board"
+    },
+    {
+      "id": "blackbox-qa",
+      "name": "Blackbox QA",
+      "summary": "Resident black-box QA pipeline: user-perspective review.md, hard pass gate, and automatic done/ archival.",
+      "requires": [],
+      "provides": [
+        "tool:wb_review",
+        "qa:blackbox-review"
+      ],
+      "standalone": true,
+      "path": "parts/blackbox-qa"
+    },
+    {
+      "id": "session-rotation",
+      "name": "Session Rotation",
+      "summary": "Lossless idle-boundary session rotation: bounded handoff, role-scoped bootstrap packs, atomic pointer switch.",
+      "requires": [],
+      "provides": [
+        "rotation:pressure",
+        "rotation:bootstrap",
+        "rotation:engine"
+      ],
+      "standalone": true,
+      "path": "parts/session-rotation"
+    },
+    {
+      "id": "overlay-drawer",
+      "name": "Overlay Drawer",
+      "summary": "Zero-intrusion desktop capsule that presents semantic panels on demand, with a native webServer JSON + SSE bridge.",
+      "requires": [],
+      "provides": [
+        "tool:wb_surface",
+        "panels:overlay-drawer",
+        "bridge:overlay-drawer"
+      ],
+      "standalone": true,
+      "path": "parts/overlay-drawer"
+    },
+    {
+      "id": "virtual-cursors",
+      "name": "Virtual Cursors & Live Drafts",
+      "summary": "Semantic-anchor virtual cursors, streaming live-draft aggregation, and a multimodal preview registry mounted through DSH shell.overlay.",
+      "requires": [],
+      "provides": [
+        "panel:virtual-cursors",
+        "preview:multimodal",
+        "event:agent.cursor",
+        "event:ticket.draft.field",
+        "client:shell.overlay"
+      ],
+      "standalone": true,
+      "path": "parts/virtual-cursors"
+    }
+  ],
+  "tools": [
+    {
+      "name": "wb_python",
+      "description": "Execute Python 3 in a persistent interpreter. Variables, imports, functions, and the working directory survive between calls. Call show_image('/abs/path.png') to attach up to 2 local images (PNG/JPEG/GIF/WebP, <=5 MiB each). Combined stdout/stderr up to 16 KiB is returned inline; larger or non-UTF-8 output is spilled to a file and only its path is returned.",
+      "roles": [
+        "worker",
+        "coordinator"
+      ],
+      "parameters": {
+        "code": {
+          "type": "string",
+          "description": "Python source code to execute in the persistent interpreter.",
+          "required": true
+        }
+      }
+    },
+    {
+      "name": "wb_sync",
+      "description": "Append a cross-agent sync pulse to the shared timeline (directed or broadcast).",
+      "roles": [
+        "coordinator",
+        "worker",
+        "qa"
+      ],
+      "parameters": {
+        "to": {
+          "type": "string",
+          "description": "Target actor, e.g. \"@worker-2\". Defaults to \"broadcast\"."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Short topic key for the sync.",
+          "required": true
+        },
+        "message": {
+          "type": "string",
+          "description": "Message to deliver to the target actor(s).",
+          "required": true
+        }
+      }
+    },
+    {
+      "name": "wb_plan",
+      "description": "Draft scratchpads, commit confirmed three-face blueprint nodes, and manage prototype preview versions.",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "draft | commit | preview",
+          "required": true
+        },
+        "topic": {
+          "type": "string",
+          "description": "Scratchpad topic for draft."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Exact draft words appended to timeline.jsonl."
+        },
+        "node": {
+          "type": "object",
+          "description": "Node with id, title, form, scenario, capability."
+        },
+        "draftId": {
+          "type": "string",
+          "description": "Draft event id closed by this commit."
+        },
+        "whyChanged": {
+          "type": "string",
+          "description": "Why the user approved this design."
+        },
+        "op": {
+          "type": "string",
+          "description": "register | switch | approve"
+        },
+        "versionId": {
+          "type": "string",
+          "description": "Preview version id."
+        },
+        "filePath": {
+          "type": "string",
+          "description": "Direct prototype link/path."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable preview label."
+        }
+      }
+    },
+    {
+      "name": "wb_ticket",
+      "description": "Dispatch zero-translation tickets from confirmed blueprint nodes and drive the four-directory board.",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "dispatch | start | rework | intervene | snapshot",
+          "required": true
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "Confirmed blueprint node id (dispatch)."
+        },
+        "roleId": {
+          "type": "string",
+          "description": "Target worker role (dispatch)."
+        },
+        "extraNote": {
+          "type": "string",
+          "description": "Optional 1-2 sentence premise appended to the packet."
+        },
+        "ticketId": {
+          "type": "string",
+          "description": "Existing primary key (start/rework/intervene)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Rework reason (rework)."
+        },
+        "text": {
+          "type": "string",
+          "description": "User's exact words (intervene)."
+        }
+      }
+    },
+    {
+      "name": "wb_submit",
+      "description": "Worker terminal: write usage-guide.md and atomically move the ticket to in-review.",
+      "roles": [
+        "worker"
+      ],
+      "parameters": {
+        "ticketId": {
+          "type": "string",
+          "description": "Existing ticket primary key.",
+          "required": true
+        },
+        "usageGuide": {
+          "type": "string",
+          "description": "Complete Markdown usage guide.",
+          "required": true
+        }
+      }
+    },
+    {
+      "name": "wb_review",
+      "description": "The QA agent's only exit: submit a long user-perspective review of real black-box usage. Any untested core path in missingBlocks forbids pass; pass archives the ticket under tickets/done.",
+      "roles": [
+        "qa"
+      ],
+      "parameters": {
+        "ticketId": {
+          "type": "string",
+          "description": "Ticket id under tickets/in-review/.",
+          "required": true
+        },
+        "verdict": {
+          "type": "string",
+          "description": "One of \"pass\", \"fail\", or \"blocked\".",
+          "required": true
+        },
+        "missingBlocks": {
+          "type": "array",
+          "description": "Core paths not exercised; non-empty forbids pass."
+        },
+        "report": {
+          "type": "string",
+          "description": "Full user-perspective narrative; never truncated.",
+          "required": true
+        },
+        "lesson": {
+          "type": "string",
+          "description": "Optional cross-ticket lesson pulse."
+        }
+      }
+    },
+    {
+      "name": "wb_surface",
+      "description": "Present, dismiss, pin, or catalog desktop panels by matching intent to whenToShow.",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "present | dismiss | pin | catalog",
+          "required": true
+        },
+        "panelId": {
+          "type": "string",
+          "description": "Registered panel id."
+        },
+        "focus": {
+          "type": "object",
+          "description": "Panel-specific focus payload."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Pin so automatic dismiss never closes it."
+        }
+      }
+    }
+  ]
+}

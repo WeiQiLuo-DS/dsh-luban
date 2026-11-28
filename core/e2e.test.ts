@@ -1,0 +1,196 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { bootKernel, ALL_PARTS } from "./entry.ts";
+import { createBootloader } from "../loader/index.js";
+
+const tempDirs: string[] = [];
+const makeTemp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-v2-e2e-"));
+  tempDirs.push(dir);
+  return dir;
+};
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    for (let i = 0; i < 10; i++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});
+
+describe("dsh-workbench-v2 full end-to-end integration (all 10 parts)", () => {
+  it("runs plan -> surface -> dispatch -> intervene -> sync/pulse -> submit -> blackbox QA -> done", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      timelinePath: join(workspaceDir, ".workbench", "timeline.jsonl"),
+    });
+
+    try {
+      expect(kernel.listParts()).toHaveLength(10);
+      const toolNames = kernel.getChassis().getTools().map((t) => t.name);
+      expect(toolNames).toEqual(
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync"]),
+      );
+
+      // 1. Dynamic surface presentation + pin sovereignty
+      await kernel.handleTool("wb_surface", { action: "present", panelId: "blueprint", pinned: true }, { role: "coordinator" });
+      await kernel.handleTool("wb_surface", { action: "present", panelId: "task-board" }, { role: "coordinator" });
+      const dismissed = (await kernel.handleTool("wb_surface", { action: "dismiss" }, { role: "coordinator" })) as {
+        closed: string[];
+      };
+      expect(dismissed.closed).toEqual(["task-board"]);
+
+      // 2. Draft -> Confirmed Blueprint (Form / Scenario / Capability) -> Preview Approve
+      const draft = (await kernel.handleTool(
+        "wb_plan",
+        { action: "draft", topic: "nmr", summary: "Add NMR peak area table" },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { id: string };
+
+      await kernel.handleTool(
+        "wb_plan",
+        {
+          action: "commit",
+          draftId: draft.id,
+          whyChanged: "User approved prototype v1",
+          node: {
+            id: "node-nmr",
+            title: "NMR Peak Area Table",
+            form: "Standalone part mounted via PanelProvider",
+            scenario: "Chemist drops spectrum file and reads integrated peak ratios",
+            capability: "Computes normalized peak areas and renders copyable table",
+          },
+        },
+        { actor: "coordinator", role: "coordinator" },
+      );
+
+      await kernel.handleTool(
+        "wb_plan",
+        { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1.html", label: "Initial" },
+        { actor: "coordinator", role: "coordinator" },
+      );
+      await kernel.handleTool(
+        "wb_plan",
+        { action: "preview", op: "approve", versionId: "v1" },
+        { actor: "coordinator", role: "coordinator" },
+      );
+
+      // 3. Zero-translation dispatch + live intervention
+      const dispatched = (await kernel.handleTool(
+        "wb_ticket",
+        { action: "dispatch", nodeId: "node-nmr", roleId: "worker.dev" },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { ticketId: string };
+      expect(dispatched.ticketId).toBeTruthy();
+
+      await kernel.handleTool("wb_ticket", { action: "start", ticketId: dispatched.ticketId }, { actor: "worker-1" });
+      await kernel.handleTool(
+        "wb_ticket",
+        { action: "intervene", ticketId: dispatched.ticketId, text: "Include ppm chemical shift column" },
+        { actor: "user" },
+      );
+
+      // 4. Cross-agent sync + tail <temporal-pulse>
+      await kernel.handleTool(
+        "wb_sync",
+        { to: "@qa", topic: "nmr", message: "Ready for black-box inspection" },
+        { actor: "@worker-1", role: "worker" },
+      );
+      const qaPulse = kernel.buildPulse("@qa", new Date());
+      expect(qaPulse).toContain("Ready for black-box inspection");
+
+      // 5. Submit -> Black-Box QA Pass (with full prose + lesson pulse)
+      await kernel.handleTool(
+        "wb_submit",
+        { ticketId: dispatched.ticketId, usageGuide: "Open NMR panel and click Integrate." },
+        { actor: "@worker-1", role: "worker" },
+      );
+      await kernel.handleTool(
+        "wb_review",
+        {
+          ticketId: dispatched.ticketId,
+          verdict: "pass",
+          missingBlocks: [],
+          report: "Tested end-to-end as a chemist: dropped spectrum, verified ppm column and peak ratios cleanly.",
+          lesson: "Always check ppm shift precision against reference TMS peak.",
+        },
+        { actor: "@qa", role: "qa" },
+      );
+
+      const doneDir = join(workspaceDir, "tickets", "done", dispatched.ticketId);
+      expect(existsSync(join(doneDir, "review.md"))).toBe(true);
+      expect(readFileSync(join(doneDir, "ticket.md"), "utf8")).toContain("Include ppm chemical shift column");
+
+      // 6. Capability confinement on strict DSH mock
+      const deniedCalls: string[][] = [];
+      const strictAgent = {
+        ctx: {
+          tools: {
+            view: () => ({ restrictableNames: ["read", "edit", "write", "pwsh", "wb_review", "wb_sync"] }),
+            restrict: ({ deny }: { deny?: string[] }) => {
+              deniedCalls.push(deny ?? []);
+              return () => {};
+            },
+          },
+        },
+      };
+      const conf = kernel.confineAgent(strictAgent, "qa.blackbox");
+      expect(conf.applied).toBe(true);
+      expect(deniedCalls[0]).toEqual(expect.arrayContaining(["read", "edit", "write", "pwsh"]));
+      expect(deniedCalls[0]).not.toContain("wb_review");
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("supports unplugging optional parts cleanly without breaking the core workbench", async () => {
+    const workspaceDir = makeTemp();
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir: makeTemp(),
+      disabledParts: ["python-runtime", "knowledge-vault", "virtual-cursors"],
+    });
+    try {
+      const statuses = Object.fromEntries(kernel.listParts().map((p) => [p.id, p.status]));
+      expect(statuses["python-runtime"]).toBe("disabled");
+      expect(statuses["knowledge-vault"]).toBe("disabled");
+      expect(statuses["virtual-cursors"]).toBe("disabled");
+      expect(statuses["blueprint-board"]).toBe("active");
+      expect(statuses["blackbox-qa"]).toBe("active");
+      expect(ALL_PARTS).toHaveLength(10);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("boots the real built release bundle through the immutable static bootloader", async () => {
+    const distDir = join(process.cwd(), "dist");
+    if (!existsSync(join(distDir, "active.json"))) return;
+    const workspaceDir = makeTemp();
+    const loader = createBootloader({ distDir, bootOptions: { workspaceDir, homeDir: makeTemp() } });
+    const started = await loader.start();
+    expect(started.ok).toBe(true);
+    const catalog = (await loader.callTool("wb_surface", { action: "catalog" }, { role: "coordinator" })) as unknown[];
+    expect(catalog.length).toBeGreaterThanOrEqual(4);
+    const py1 = (await loader.callTool("wb_python", { code: "v2_val = 21 * 2" }, { role: "worker" })) as { ok: boolean };
+    const py2 = (await loader.callTool("wb_python", { code: "print(v2_val)" }, { role: "worker" })) as {
+      ok: boolean;
+      output: string;
+    };
+    expect(py1.ok).toBe(true);
+    expect(py2.ok).toBe(true);
+    expect(py2.output.trim()).toBe("42");
+    await loader.stop();
+  });
+});

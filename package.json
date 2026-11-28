@@ -3,14 +3,28 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Composable multi-agent workbench plugin for DeepSeek Harness (chassis + zero-coupling parts).",
+  "description": "Composable multi-agent workbench plugin for DeepSeek Harness (chassis + 10 zero-coupling parts).",
   "license": "MIT",
   "main": "loader/index.js",
   "exports": {
     ".": "./loader/index.js",
+    "./client": "./client/index.js",
     "./contracts": "./core/contracts.ts",
+    "./parts-manifest.json": "./parts-manifest.json",
     "./package.json": "./package.json"
   },
+  "files": [
+    "loader",
+    "core",
+    "parts",
+    "client",
+    "dist/releases",
+    "dist/active.json",
+    "cordis.patch.yml",
+    "parts-manifest.json",
+    "README.md",
+    "!**/*.test.*"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "check:parts": "node scripts/check-parts.mjs",
