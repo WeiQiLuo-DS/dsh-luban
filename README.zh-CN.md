@@ -71,18 +71,18 @@
    - 当切换项目、蓝图定稿或上下文水位达到阈值时，系统自动开启一个干净的新会话，直接从磁盘把最新蓝图、未定稿草稿和交接摘要带过去，不丢状态也不拖着几十轮废话。
 4. **单工具持久 Python（适合科研、化学与数据分析）**：参考 `Mei` 的思路，科研/分析类角色不需要往上下文塞几十个零碎工具，只用 1 个持久 Python 解释器（`wb_python`）：变量与工作目录跨轮保留、代码报错不杀进程、内置 `show_image(path)` 直接把图片喂给多模态模型看、超过 16 KiB 的大日志自动存盘只返回文件路径，永不撑爆上下文。
 
-> **真实检验**：本仓库内的全部 10 个核心业务零件（约 3,500 行生产代码 + 3,300 行自动化测试），就是由真实 DSH 环境驱动 **DeepSeek V4.1-Flash Max**，严格按上述工单规则在独立工作树中并行开发并通过全量验收的。
+> **真实检验**：本仓库内的全部 11 个核心业务零件（约 4,500 行生产代码 + 4,000 行自动化测试），就是由真实 DSH 环境驱动 **DeepSeek V4.1-Flash Max**，严格按上述工单规则在独立工作树中并行开发并通过全量验收的。
 
 ---
 
 ## 五、「一切皆零件」：既能整套用，也能只拆走 1 块
 
-受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 10 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
+受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 11 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
 
 - **整装使用**：按需在配置里开关任意零件，关掉的零件零内存占用、零上下文开销；
 - **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力——比如只想要「持久 Python 运行时」、只想要「透明悬浮抽屉」、或只想要「防热重载断链的保护外壳」——直接读根目录的机读清单 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
 
-### 10 个标准零件总览
+### 11 个标准零件总览
 
 | 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
@@ -94,6 +94,7 @@
 | `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图（`blueprint.json`）、草稿本、原型版本、四目录任务看板、零转述派单、实时干预与 `wb_submit` | 无 |
 | `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、2 行机读头 + 完整长散文往返解析、未测路径禁放 `pass`、`done/` 自动归档 | 无 |
 | `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 订阅 DSH 原生 `contextPressure` 水位判定、4 步原子转生、旧会话超时/崩溃自动降级兜底、QA 零源码启动包 | 无 |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、主控/执行幂等拉起、黑盒 QA 懒启动、可插拔 `AgentRuntimeDriver` 选择 | 无（宿主运行时接入前，内置驱动优雅降级） |
 | `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、以及面向 DSH `webServer` 的 JSON + SSE 实时数据桥 | 无 |
 | `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 多模态预览注册表（HTML/图片/Markdown）、虚拟光标与流式填单状态机、DSH 原生 `shell.overlay` 客户端界面 | 无 |
 
@@ -110,7 +111,7 @@ flowchart LR
 
     subgraph Boot["2. 静态保护壳 + 无状态可热切内核"]
         Shell["静态外壳 loader/index.js\n根上下文稳定注册 · 在途排队 · 200ms 崩溃回滚"]
-        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n4 大正交接口 + 事件总线 + 10 个独立零件"]
+        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 11 个独立零件"]
         Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 个人纯文本")]
     end
 
@@ -134,10 +135,11 @@ DSH 插件如果直接热重载，宿主会先卸载旧插件，导致所有工�
 - **外层静态保护壳（`loader/index.js`）**：只在 DSH 启动时把工具入口注册一次到宿主根上下文（`ctx.root.get("tools")`），内部只做请求转发，平时不需要改动或卸载；
 - **内层无状态内核（`dist/releases/v*/kernel.mjs`）**：所有状态都在磁盘（`blueprint.json` + `timeline.jsonl` + 四目录 `tickets/`），内存无不可再生数据。升级工作台本身时，执行代理只在独立 `git-worktree` 里改代码和测试；验证通过后，保护壳等待在途调用归零再原子切换内核指针——如果新版加载异常，**200ms 内自动回滚到上一稳定版 `prev`**，工具一毫秒都不会消失。
 
-### 2. 四大正交开放接口（`core/contracts.ts`）
+### 2. 五大正交开放接口（`core/contracts.ts`）
 内置零件与第三方插件完全平等，只围绕 4 个接口扩展：
 - **`PanelProvider`**：往抽屉里挂新面板，写明 `whenToShow` 语义即可让主控按需呈递；
 - **`RoleProvider`**：定义新角色或用 `extends` 继承已有角色，声明工具范围、知识挂载与隔离方式；
+- **`AgentRuntimeDriver`**：统一的代理运行时驱动（内置 `dsh.session`，也可经 `chassis.registerRuntime` 接入 ACP / CLI / 远程代理）；
 - **`IsolationDriver`**：接入新的隔离环境（内置 `git-worktree` / `shadow-dir` / `none`，可扩展 Docker / ACP）；
 - **`KnowledgeSource`**：接入个人纯文本记忆、本地资料目录 FTS5、外部向量 RAG 或文献库。
 
@@ -169,7 +171,7 @@ sandbox/tabletop-v2-sandbox.html
 npm install
 npm run verify
 ```
-约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（12 个测试套件 / 107 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
+约 5 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（13 个测试套件 / 132 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
 
 ### 方式 3：作为原生插件挂入 DSH
 - **无头命令行试用（不改动你现有 DSH 配置）**：新建一个临时 patch 文件：
@@ -192,7 +194,7 @@ npm run verify
 dsh-workbench-v2/
 ├── loader/index.js              # 静态保护壳（根上下文稳定注册 + 原子热切 + 自动回滚）
 ├── core/                        # 极薄底板（4 大接口契约、timeline.jsonl 脊柱、内核装配与端到端测试）
-├── parts/                       # 10 个零横向耦合独立零件（可整装、可开关、可单件拆走）
+├── parts/                       # 11 个零横向耦合独立零件（可整装、可开关、可单件拆走）
 ├── client/index.js              # 构建输出的 DSH 原生 shell.overlay 前端悬浮层
 ├── parts-manifest.json          # 构建自动生成的机读零件与工具总表
 ├── scripts/                     # esbuild 打包脚本与零件零耦合门禁检查器

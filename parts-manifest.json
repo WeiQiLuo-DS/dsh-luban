@@ -109,6 +109,20 @@
       "path": "parts/session-rotation"
     },
     {
+      "id": "session-orchestrator",
+      "name": "Session Orchestrator",
+      "summary": "Zero-config host session binding, idempotent coordinator/worker bring-up, lazy black-box QA, and pluggable agent runtime drivers.",
+      "requires": [],
+      "provides": [
+        "bind:session-role",
+        "orchestrator:sessions",
+        "driver:dsh-session",
+        "orchestrator:lazy-qa"
+      ],
+      "standalone": true,
+      "path": "parts/session-orchestrator"
+    },
+    {
       "id": "overlay-drawer",
       "name": "Overlay Drawer",
       "summary": "Zero-intrusion desktop capsule that presents semantic panels on demand, with a native webServer JSON + SSE bridge.",

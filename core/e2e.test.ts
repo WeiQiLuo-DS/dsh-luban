@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootKernel, ALL_PARTS } from "./entry.ts";
+import type { AgentRuntimeDriver } from "./contracts.ts";
+import { getSessionOrchestrator } from "../parts/session-orchestrator/index.ts";
 import { createBootloader } from "../loader/index.js";
 
 const tempDirs: string[] = [];
@@ -26,7 +28,7 @@ afterEach(async () => {
   }
 });
 
-describe("dsh-workbench-v2 full end-to-end integration (all 10 parts)", () => {
+describe("dsh-workbench-v2 full end-to-end integration (all 11 parts)", () => {
   it("runs plan -> surface -> dispatch -> intervene -> sync/pulse -> submit -> blackbox QA -> done", async () => {
     const workspaceDir = makeTemp();
     const homeDir = makeTemp();
@@ -37,7 +39,7 @@ describe("dsh-workbench-v2 full end-to-end integration (all 10 parts)", () => {
     });
 
     try {
-      expect(kernel.listParts()).toHaveLength(10);
+      expect(kernel.listParts()).toHaveLength(11);
       const toolNames = kernel.getChassis().getTools().map((t) => t.name);
       expect(toolNames).toEqual(
         expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync"]),
@@ -159,18 +161,87 @@ describe("dsh-workbench-v2 full end-to-end integration (all 10 parts)", () => {
     const kernel = await bootKernel({
       workspaceDir,
       homeDir: makeTemp(),
-      disabledParts: ["python-runtime", "knowledge-vault", "virtual-cursors"],
+      disabledParts: ["python-runtime", "knowledge-vault", "virtual-cursors", "session-orchestrator"],
     });
     try {
       const statuses = Object.fromEntries(kernel.listParts().map((p) => [p.id, p.status]));
       expect(statuses["python-runtime"]).toBe("disabled");
       expect(statuses["knowledge-vault"]).toBe("disabled");
       expect(statuses["virtual-cursors"]).toBe("disabled");
+      expect(statuses["session-orchestrator"]).toBe("disabled");
       expect(statuses["blueprint-board"]).toBe("active");
       expect(statuses["blackbox-qa"]).toBe("active");
-      expect(ALL_PARTS).toHaveLength(10);
+      expect(ALL_PARTS).toHaveLength(11);
+      expect(kernel.getChassis().getTools().map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync"]),
+      );
     } finally {
       await kernel.dispose();
+    }
+  });
+
+  it("binds the injected host session, spawns the worker once, and restores without respawning", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    type RoleModel = { provider?: string; model: string; reasoningEffort?: string };
+    const model: RoleModel = { provider: "host-provider", model: "host-model", reasoningEffort: "high" };
+    const fakeDriver = (spawned: Array<{ roleId: string; model?: RoleModel }>): AgentRuntimeDriver => ({
+      id: "dsh.session",
+      name: "Fake host runtime",
+      async isAvailable() {
+        return true;
+      },
+      async spawn(opts) {
+        spawned.push({ roleId: opts.roleId, model: opts.model });
+        return { sessionId: `fake-session-${spawned.length}`, driverId: "dsh.session", roleId: opts.roleId };
+      },
+      async send() {
+        return { accepted: true };
+      },
+      async stop() {},
+    });
+
+    const firstSpawns: Array<{ roleId: string; model?: RoleModel }> = [];
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      sessionId: "host-session-1",
+      model,
+      runtimes: [fakeDriver(firstSpawns)],
+    });
+    try {
+      const engine = getSessionOrchestrator(kernel.getChassis());
+      expect(engine).toBeDefined();
+      expect(firstSpawns).toEqual([{ roleId: "worker.dev", model }]);
+      expect(engine!.snapshot().sessions["host-session-1"]).toMatchObject({ roleId: "coordinator", model });
+      expect(engine!.getActiveSession("worker.dev")?.sessionId).toBe("fake-session-1");
+      expect(engine!.getActiveSession("qa.blackbox")).toBeUndefined();
+      const sessionEvents = kernel
+        .getChassis()
+        .timeline.readAll()
+        .filter((event) => event.topic === "session.bound" || event.topic === "session.spawned");
+      expect(sessionEvents.map((event) => event.topic)).toEqual(
+        expect.arrayContaining(["session.bound", "session.spawned"]),
+      );
+    } finally {
+      await kernel.dispose();
+    }
+
+    const restartSpawns: Array<{ roleId: string; model?: RoleModel }> = [];
+    const restarted = await bootKernel({
+      workspaceDir,
+      homeDir,
+      sessionId: "host-session-1",
+      model,
+      runtimes: [fakeDriver(restartSpawns)],
+    });
+    try {
+      expect(restartSpawns).toHaveLength(0);
+      expect(getSessionOrchestrator(restarted.getChassis())!.getActiveSession("worker.dev")?.sessionId).toBe(
+        "fake-session-1",
+      );
+    } finally {
+      await restarted.dispose();
     }
   });
 

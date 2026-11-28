@@ -71,18 +71,18 @@ Instead of relying on expensive flagship models or bloated *"do NOT do X"* promp
    - On project switch, blueprint approval, or DSH's native `contextPressure` threshold, `RotationEngine` rotates to a clean session bootstrapped strictly from disk truth (gracefully degrading if the old session times out or crashes).
 4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, surviving exceptions, attaching visual images via `show_image(path)`, and spilling outputs over 16 KiB to disk automatically.
 
-> **Dogfooded in production**: All 10 parts in this repository (~3,500 production LOC + ~3,300 test LOC) were implemented in parallel inside real DSH by **DeepSeek V4.1-Flash Max** workers using this exact ticket protocol.
+> **Dogfooded in production**: All 11 parts in this repository (~4,500 production LOC + ~4,000 test LOC) were implemented in parallel inside real DSH by **DeepSeek V4.1-Flash Max** workers using this exact ticket protocol.
 
 ---
 
 ## 5. "Everything is a Part": Use Whole or Cherry-Pick One
 
-Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 10 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
+Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 11 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
 
 - **Use the whole workbench**: Toggle any part on or off in config; disabled parts consume zero memory and zero prompt tokens.
 - **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need (e.g., `parts/python-runtime`, `parts/temporal-pulse`, or `parts/overlay-drawer`) straight into their own workbench.
 
-### All 10 Standard Parts
+### All 11 Standard Parts
 
 | Part ID | Path | Responsibility | External Requirements |
 |---|---|---|---|
@@ -94,6 +94,7 @@ Inspired by the *"Everything is a Part"* philosophy, the repository is organized
 | `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions, 4-directory ticket board, zero-translation dispatch, intervention | None |
 | `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, 2-line header + unbounded prose round-tripping, hard `missingBlocks` pass gate, `done/` archival | None |
 | `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | Native `contextPressure` check, 4-step atomic rotation, crash/timeout degraded fallback, zero-source QA bootstrap packs | None |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, idempotent coordinator/worker bring-up, lazy black-box QA, pluggable `AgentRuntimeDriver` selection | None (built-in driver degrades gracefully until a host runtime is attached) |
 | `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, native DSH `webServer` JSON + SSE bridge | None |
 | `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | Multimodal preview registry (HTML/image/Markdown), cursor & live-draft state machines, DSH native `shell.overlay` client UI | None |
 
@@ -110,7 +111,7 @@ flowchart LR
 
     subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
         Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
-        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n4 Orthogonal Contracts + Event Bus + 10 Independent Parts"]
+        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 11 Independent Parts"]
         Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
     end
 
@@ -134,9 +135,10 @@ Normally, editing a live DSH plugin triggers hot reload, tearing down its regist
 - **Immutable static proxy shell (`loader/index.js`)**: Registers stable tool facades once on DSH's root context (`ctx.root.get("tools")`) and forwards calls — never unloaded during routine upgrades.
 - **Stateless bundled kernel (`dist/releases/v*/kernel.mjs`)**: All real state lives on disk (`blueprint.json`, `timeline.jsonl`, `tickets/`). Edits to the workbench itself happen inside isolated `git-worktree` sandboxes; once verified, the shell drains in-flight calls and swaps the kernel pointer atomically — rolling back to `prev` within **200ms** if the new bundle throws on load.
 
-### 2. Four Orthogonal Core Interfaces (`core/contracts.ts`)
+### 2. Five Orthogonal Core Interfaces (`core/contracts.ts`)
 - **`PanelProvider`**: Register UI panels into the drawer with semantic `whenToShow` descriptions.
 - **`RoleProvider`**: Define or extend (`extends`) specialized roles with tool boundaries, knowledge mounts, and isolation drivers.
+- **`AgentRuntimeDriver`**: Generic outbound runtime driver (built-in `dsh.session`, or any ACP / CLI / remote agent registered via `chassis.registerRuntime`).
 - **`IsolationDriver`**: Plug in execution sandboxes (`git-worktree`, `shadow-dir`, `none`, or future Docker/ACP).
 - **`KnowledgeSource`**: Plug in plain-text memory, local FTS5 corpora, vector RAG, or MCP knowledge bases.
 
@@ -164,7 +166,7 @@ Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) dire
 npm install
 npm run verify
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (12 suites / 107 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (13 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
 
 ### Option 3: Mount Inside DeepSeek Harness (DSH)
 - **Headless CLI smoke test (zero changes to existing profiles)**:
@@ -187,7 +189,7 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
 dsh-workbench-v2/
 ├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
 ├── core/                        # Thin chassis (4 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
-├── parts/                       # 10 zero-coupling standalone parts
+├── parts/                       # 11 zero-coupling standalone parts
 ├── client/index.js              # Built DSH native shell.overlay client bundle
 ├── parts-manifest.json          # Auto-generated machine-readable part & tool catalog
 ├── scripts/                     # esbuild release pipeline & cross-part architecture checker

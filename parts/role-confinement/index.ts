@@ -25,8 +25,12 @@ function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): Role
   const runtime = { isolation: child.runtime.isolation } as RoleProvider["runtime"];
   const preset = child.runtime.preset ?? parent?.runtime.preset;
   const preCheck = child.runtime.preCheck ?? parent?.runtime.preCheck;
+  const model = child.runtime.model ?? parent?.runtime.model;
+  const driver = child.runtime.driver ?? parent?.runtime.driver;
   if (preset !== undefined) runtime.preset = preset;
   if (preCheck !== undefined) runtime.preCheck = [...preCheck];
+  if (model !== undefined) runtime.model = { ...model };
+  if (driver !== undefined) runtime.driver = driver;
   const result: RoleProvider = {
     id: child.id,
     category: child.category,

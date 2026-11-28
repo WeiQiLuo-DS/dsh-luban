@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Composable multi-agent workbench plugin for DeepSeek Harness (chassis + 10 zero-coupling parts).",
+  "description": "Composable multi-agent workbench plugin for DeepSeek Harness (chassis + 11 zero-coupling parts).",
   "license": "MIT",
   "main": "loader/index.js",
   "exports": {

@@ -144,6 +144,39 @@ describe("resolveRole", () => {
     expect(resolved.rules).toEqual(["g", "p", "c"]);
   });
 
+  it("inherits runtime.model and runtime.driver and lets the child override both", () => {
+    const base = makeRole("base", {
+      runtime: {
+        isolation: "none",
+        driver: "parent.driver",
+        model: { provider: "parent-provider", model: "parent-model" },
+      },
+    });
+    const inherited = makeRole("inherited", { extends: "base", runtime: { isolation: "shadow-dir" } });
+    const overridden = makeRole("overridden", {
+      extends: "base",
+      runtime: {
+        isolation: "shadow-dir",
+        driver: "child.driver",
+        model: { provider: "child-provider", model: "child-model", reasoningEffort: "low" },
+      },
+    });
+
+    const inheritedResult = resolveRole("inherited", [base, inherited]);
+    expect(inheritedResult.runtime.driver).toBe("parent.driver");
+    expect(inheritedResult.runtime.model).toEqual({ provider: "parent-provider", model: "parent-model" });
+    expect(inheritedResult.runtime.isolation).toBe("shadow-dir");
+
+    const overriddenResult = resolveRole("overridden", [base, overridden]);
+    expect(overriddenResult.runtime.driver).toBe("child.driver");
+    expect(overriddenResult.runtime.model).toEqual({
+      provider: "child-provider",
+      model: "child-model",
+      reasoningEffort: "low",
+    });
+    expect(base.runtime.model).toEqual({ provider: "parent-provider", model: "parent-model" });
+  });
+
   it("raises clear errors for cycles, missing parents, and unknown ids", () => {
     const a = makeRole("a", { extends: "b" });
     const b = makeRole("b", { extends: "a" });

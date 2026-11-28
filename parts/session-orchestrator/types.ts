@@ -1,0 +1,69 @@
+/** Public types shared by the session-orchestrator engine, spawner, and part. */
+import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter } from "../../core/contracts.ts";
+import type { RoleModel, SessionBinding } from "./state.ts";
+
+export interface SessionOrchestratorOptions {
+  workspaceDir: string;
+  config?: Record<string, unknown>;
+  timeline: TimelineReaderWriter;
+  getRoles: () => RoleProvider[];
+  getRuntimes?: () => AgentRuntimeDriver[];
+  registerRuntime?: (driver: AgentRuntimeDriver) => void;
+  emit?: (event: string, payload: unknown) => void;
+  signal?: AbortSignal;
+}
+
+export interface EnsureInput {
+  /** Host-injected session id (session created / project opened). */
+  sessionId?: string;
+  /** The host's current model; inherited by roles without an explicit model. */
+  model?: RoleProvider["runtime"]["model"];
+}
+
+export interface SessionRecord {
+  roleId: string;
+  sessionId: string;
+  driverId?: string;
+  model: RoleModel | null;
+}
+
+export type FailurePhase = "bind" | "state" | "role" | "driver" | "available" | "spawn" | "notify";
+
+export interface SessionFailure {
+  roleId: string;
+  phase: FailurePhase;
+  message: string;
+  driverId?: string;
+  sessionId?: string;
+}
+
+export interface EnsureResult {
+  ok: boolean;
+  degraded: boolean;
+  hostAttached: boolean;
+  bound: SessionRecord[];
+  spawned: SessionRecord[];
+  reused: SessionRecord[];
+  failed: SessionFailure[];
+}
+
+export interface SyncResult {
+  qaSessionId?: string;
+  spawned: SessionRecord[];
+  notified: string[];
+  failed: SessionFailure[];
+}
+
+export interface ReviewTicket {
+  ticketId: string;
+  ticketPath: string;
+  usageGuidePath: string;
+  /** File mtimes: a reworked or re-submitted ticket looks new again. */
+  stamp: string;
+}
+
+export interface OrchestratorSnapshot {
+  hostAttached: boolean;
+  statePath: string;
+  sessions: Record<string, SessionBinding>;
+}
