@@ -309,6 +309,40 @@ export function apply(ctx, config = {}) {
   /** Always prefer immortal `ctx.root.get("llm")` so effects never bind to a transient `ctx.inject` fork. */
   const resolveLlmService = (fallback) =>
     ctx?.root?.get?.("llm") ?? ctx?.get?.("llm") ?? ctx?.llm ?? fallback ?? null;
+  const resolveAttachmentsService = () =>
+    ctx?.root?.get?.("attachments") ?? ctx?.get?.("attachments") ?? null;
+  const resolveApprovalService = () =>
+    ctx?.root?.get?.("approval") ?? ctx?.get?.("approval") ?? null;
+  const resolveAgentsService = () =>
+    ctx?.root?.get?.("agents") ?? ctx?.get?.("agents") ?? null;
+
+  /** Bridge ACP `session/request_permission` to DSH native `user-approval` inline UI card. */
+  async function requestHostApproval(req) {
+    const approvalSvc = resolveApprovalService();
+    const agentsSvc = resolveAgentsService();
+    if (!approvalSvc || typeof approvalSvc.request !== "function" || !agentsSvc) return "unavailable";
+    let list = [];
+    try {
+      list = typeof agentsSvc.list === "function" ? agentsSvc.list() : [];
+    } catch { return "unavailable"; }
+    // Prefer the agent whose turn is currently open (matching lastHostSessionId first).
+    const activeAgent =
+      list.find((a) => a?.session?.id === lastHostSessionId && approvalSvc.approvalStateOf?.(a.session)?.turnOpen) ??
+      list.find((a) => approvalSvc.approvalStateOf?.(a.session)?.turnOpen) ??
+      null;
+    if (!activeAgent) return "unavailable";
+    try {
+      return await approvalSvc.request({
+        agent: activeAgent,
+        toolName: req.toolName,
+        callId: req.callId,
+        reason: req.reason,
+        signal: req.signal,
+      });
+    } catch {
+      return "unavailable";
+    }
+  }
 
   const resolveApiBase = () => {
     if (hostWebServer) {
@@ -422,6 +456,8 @@ export function apply(ctx, config = {}) {
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
       getWorkspaceDir: () => activeWorkspaceDir,
+      getAttachments: resolveAttachmentsService,
+      requestApproval: requestHostApproval,
     },
   });
 

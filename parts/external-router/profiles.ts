@@ -6,7 +6,14 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export type CliProtocol = "agy-stream-json" | "claude-stream-json";
+export type CliProtocol = "acp-stdio" | "agy-stream-json" | "claude-stream-json";
+
+const PROCESS_KILL_RE = /(stop-process|taskkill|tskill|pkill|killall|\bkill\b|wmic\s+process.*delete)/i;
+
+/** Shared unconditional process-kill detector enforcing human approval before killing software. */
+export function isProcessKillCommand(text: string): boolean {
+  return PROCESS_KILL_RE.test(text);
+}
 
 export interface CliModelEntry {
   id: string;
@@ -97,7 +104,12 @@ function normalizeUserProfile(raw: unknown): CliRouterProfile | null {
   const id = typeof obj.id === "string" ? obj.id.trim() : "";
   const name = typeof obj.name === "string" ? obj.name.trim() : id;
   const binary = typeof obj.binary === "string" ? obj.binary.trim() : "";
-  const protocol = obj.protocol === "claude-stream-json" ? "claude-stream-json" : "agy-stream-json";
+  const protocol: CliProtocol =
+    obj.protocol === "claude-stream-json"
+      ? "claude-stream-json"
+      : obj.protocol === "agy-stream-json"
+        ? "agy-stream-json"
+        : "acp-stdio";
   if (!id || !binary) return null;
   const models = Array.isArray(obj.models)
     ? obj.models
@@ -131,11 +143,11 @@ export function discoverLocalCliProfiles(userConfigured?: unknown): CliRouterPro
   if (agyBin) {
     byId.set("external-agy", {
       id: "external-agy",
-      name: "Antigravity CLI (免API)",
+      name: "Antigravity ACP (免API)",
       binary: agyBin,
-      protocol: "agy-stream-json",
-      ...(process.platform === "win32" ? {} : { mode: "auto" }),
-      badgeText: "免API",
+      protocol: "acp-stdio",
+      extraArgs: ["acp", "--stdio"],
+      badgeText: "ACP·免API",
       wireWorkbenchMcp: true,
     });
   }
@@ -185,22 +197,25 @@ export async function discoverProfileModels(profile: CliRouterProfile): Promise<
   if (profile.models && profile.models.length > 0) return profile.models;
   const cached = modelCache.get(profile.id);
   if (cached && Date.now() - cached.fetchedAt < MODEL_CACHE_TTL_MS) return cached.models;
-  if (profile.protocol === "agy-stream-json") {
-    try {
-      const { stdout } = await execFileAsync(profile.binary, ["models"], {
-        timeout: 12_000,
-        windowsHide: true,
-        encoding: "utf8",
-      });
-      const parsed = parseAgyModelsOutput(stdout);
-      if (parsed.length > 0) {
-        modelCache.set(profile.id, { fetchedAt: Date.now(), models: parsed });
-        return parsed;
+  if (profile.protocol === "acp-stdio" || profile.protocol === "agy-stream-json") {
+    if (profile.id === "external-agy" || /agy(\.exe)?$/i.test(profile.binary)) {
+      try {
+        const { stdout } = await execFileAsync(profile.binary, ["models"], {
+          timeout: 12_000,
+          windowsHide: true,
+          encoding: "utf8",
+        });
+        const parsed = parseAgyModelsOutput(stdout);
+        if (parsed.length > 0) {
+          modelCache.set(profile.id, { fetchedAt: Date.now(), models: parsed });
+          return parsed;
+        }
+      } catch {
+        // Fall back to curated defaults when CLI listing times out or offline.
       }
-    } catch {
-      // Fall back to curated defaults when CLI listing times out or offline.
+      return DEFAULT_AGY_FALLBACK_MODELS;
     }
-    return DEFAULT_AGY_FALLBACK_MODELS;
+    return [{ id: "default", name: `${profile.name} (Default)`, description: "通用 ACP 引擎默认模型" }];
   }
   return DEFAULT_CLAUDE_MODELS;
 }

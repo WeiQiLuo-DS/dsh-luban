@@ -8,6 +8,90 @@ export interface DshMessageLike {
   content?: unknown;
 }
 
+export type AcpPromptBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+export interface DshImageBlockLike {
+  type: "image";
+  data?: string;
+  mimeType?: string;
+  mediaType?: string;
+  attachment?: {
+    attachmentId?: string;
+    mediaType?: string;
+    name?: string;
+    [k: string]: unknown;
+  };
+}
+
+/** Extract both text and image blocks from the latest real human turn(s). */
+export function extractLatestUserTurn(messages: DshMessageLike[] = []): {
+  text: string;
+  images: DshImageBlockLike[];
+} {
+  const texts: string[] = [];
+  const images: DshImageBlockLike[] = [];
+  const collectFrom = (m: DshMessageLike) => {
+    const t = contentToText(m.content);
+    if (t) texts.unshift(t);
+    if (Array.isArray(m.content)) {
+      const found: DshImageBlockLike[] = [];
+      for (const b of m.content) {
+        if (b && typeof b === "object" && (b as { type?: string }).type === "image") {
+          found.push(b as DshImageBlockLike);
+        }
+      }
+      if (found.length) images.unshift(...found);
+    }
+  };
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "assistant" && contentToText(m.content)) break;
+    if (isRealHumanUserMessage(m)) collectFrom(m);
+  }
+  if (texts.length === 0 && images.length === 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m?.role === "assistant" && contentToText(m.content)) break;
+      if (m?.role === "user") {
+        const t = contentToText(m.content);
+        if ((t && !SYNTHETIC_USER_TEXT_RE.test(t)) || (Array.isArray(m.content) && m.content.some((b: any) => b?.type === "image"))) {
+          collectFrom(m);
+          break;
+        }
+      }
+    }
+  }
+  return { text: texts.join("\n\n"), images };
+}
+
+/** Render ACP `tool_call` notification into a crisp white-box line for DSH reasoning block. */
+export function formatAcpToolCall(upd: Record<string, unknown>): string {
+  const name = String(upd.name ?? "tool");
+  const title = typeof upd.title === "string" && upd.title ? upd.title : name;
+  const args = (upd.args ?? upd.rawInput) as Record<string, unknown> | undefined;
+  const hint =
+    (typeof args?.query === "string" && args.query) ||
+    (typeof args?.action === "string" && args.action) ||
+    (typeof args?.Path === "string" && args.Path) ||
+    (typeof args?.path === "string" && args.path) ||
+    (typeof args?.CommandLine === "string" && args.CommandLine) ||
+    (typeof args?.command === "string" && args.command) ||
+    "";
+  const shortHint = hint ? ` (${hint.slice(0, 90)})` : "";
+  return `\n▶ ${title}${shortHint}\n`;
+}
+
+/** Render ACP `tool_call_update` completion/failure cleanly without noisy duplicate lines. */
+export function formatAcpToolUpdate(upd: Record<string, unknown>): string {
+  const status = String(upd.status ?? "");
+  const name = String(upd.title ?? upd.name ?? "tool");
+  if (status === "completed") return `✓ ${name} 完成\n`;
+  if (status === "failed" || status === "error") return `✗ ${name} 失败\n`;
+  return "";
+}
+
 const HUMAN_SOURCE_KINDS = new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal"]);
 const SYNTHETIC_USER_TEXT_RE = /^(?:<system-reminder>|Time sampled while preparing turn\b)/i;
 
@@ -25,6 +109,10 @@ export function contentToText(content: unknown): string {
   return parts.join("\n").trim();
 }
 
+function hasImageBlock(content: unknown): boolean {
+  return Array.isArray(content) && content.some((b) => Boolean(b && typeof b === "object" && (b as { type?: string }).type === "image"));
+}
+
 /**
  * Distinguish real human user messages from DSH's synthetic `role: "user"` injections
  * (`dsh-time-context` RequestUserInput with no `id`/`source`, `agent-instructions`,
@@ -38,8 +126,10 @@ export function isRealHumanUserMessage(m: DshMessageLike | undefined | null): bo
   } else if (!m.id) {
     return false;
   }
+  const hasImg = hasImageBlock(m.content);
   const txt = contentToText(m.content);
-  if (!txt || SYNTHETIC_USER_TEXT_RE.test(txt)) return false;
+  if (!txt && !hasImg) return false;
+  if (txt && SYNTHETIC_USER_TEXT_RE.test(txt) && !hasImg) return false;
   return true;
 }
 

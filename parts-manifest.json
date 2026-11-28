@@ -178,11 +178,11 @@
     },
     {
       "id": "external-router",
-      "name": "外部 CLI 路由适配器",
-      "summary": "免海外 API Key 的可插拔外部 CLI 路由层：自动发现本机 Antigravity (agy) / Claude 等官方 CLI 并注册为 DSH 原生模型提供方，同时经 MCP 反哺工作台工具与派单能力。",
+      "name": "外部 ACP / CLI 路由插槽",
+      "summary": "免海外 API Key 的通用 ACP (USB-C) 外部路由插槽：支持本机 Antigravity (agy acp) 及任意支持 ACP 的订阅/开源 CLI，自带多模态贴图、白盒思维链/工具流、审批透传与零污染按会话注入工作台 MCP。",
       "requires": [],
       "provides": [
-        "llm:external-cli",
+        "llm:external-acp",
         "runtime:external.cli"
       ],
       "standalone": true,

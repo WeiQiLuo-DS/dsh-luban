@@ -285,4 +285,147 @@ rl.on("line", (line) => {
     expect(extractConversationKey([{ id: "abc-1", role: "user", content: "hi" }])).toBe("abc-1");
     expect(makeDeterministicTitle([{ role: "user", content: "  ## 测试一个很长很长很长很长很长很长很长很长的标题  " }]).length).toBeLessThanOrEqual(24);
   });
+
+  it("drives generic ACP stdio server: negotiates image capability, injects per-session MCP, streams thought/tool/text, switches models, and enforces process-kill red line", async () => {
+    const dir = makeTempDir();
+    const fakeBridge = join(dir, "mcp-bridge.mjs");
+    writeFileSync(fakeBridge, "// fake bridge\n", "utf8");
+    const fakeAcp = join(dir, "fake-acp.mjs");
+    writeFileSync(
+      fakeAcp,
+      `
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let mcpSeen = [];
+let currentModel = "init-model";
+let permReqId = 1000;
+const permWaiters = new Map();
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id && !msg.method && permWaiters.has(msg.id)) {
+    const fn = permWaiters.get(msg.id);
+    permWaiters.delete(msg.id);
+    fn(msg.result);
+    return;
+  }
+  const { id, method, params } = msg;
+  if (method === "initialize") {
+    return send({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } });
+  }
+  if (method === "session/new") {
+    mcpSeen = params?.mcpServers || [];
+    return send({ jsonrpc: "2.0", id, result: { sessionId: "acp-sess-1", models: { currentModelId: currentModel } } });
+  }
+  if (method === "session/set_model") {
+    currentModel = params?.modelId || currentModel;
+    return send({ jsonrpc: "2.0", id, result: {} });
+  }
+  if (method === "session/prompt") {
+    const blocks = params?.prompt || [];
+    const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
+    const imgCount = blocks.filter((b) => b.type === "image").length;
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考步骤A" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", name: "mcp_dsh-workbench-v2_wb_surface", title: "Run wb_surface", args: { action: "catalog" }, status: "in_progress" } } });
+    // Ask permission for workbench MCP (should auto-allow)
+    const p1 = await new Promise((res) => {
+      const pid = ++permReqId;
+      permWaiters.set(pid, res);
+      send({ jsonrpc: "2.0", id: pid, method: "session/request_permission", params: { sessionId: "acp-sess-1", toolCall: { toolCallId: "tc-1", name: "mcp_dsh-workbench-v2_wb_surface", title: "Run wb_surface" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    });
+    // Ask permission for dangerous taskkill (MUST deny unless human approved)
+    const p2 = await new Promise((res) => {
+      const pid = ++permReqId;
+      permWaiters.set(pid, res);
+      send({ jsonrpc: "2.0", id: pid, method: "session/request_permission", params: { sessionId: "acp-sess-1", toolCall: { toolCallId: "tc-kill", name: "run_command", args: { command: "taskkill /PID 1234" }, title: "Kill process" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", title: "Run wb_surface", status: "completed" } } });
+    const out = "MODEL=" + currentModel + " IMGS=" + imgCount + " MCP=" + mcpSeen.map((m) => m.name).join(",") + " P1=" + p1?.outcome?.optionId + " P2=" + p2?.outcome?.optionId + " TXT=" + text.slice(-10);
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } } } });
+    return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 15, cachedReadTokens: 40, totalTokens: 95 } } });
+  }
+});
+`,
+      "utf8",
+    );
+    const shim = process.platform === "win32" ? join(dir, "fake-acp.cmd") : join(dir, "fake-acp.sh");
+    if (process.platform === "win32") {
+      writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fakeAcp}" %*\r\n`, "utf8");
+    } else {
+      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeAcp}" "$@"\n`, { mode: 0o755 });
+    }
+    const scriptsDir = join(dir, "scripts");
+    writeFileSync(join(dir, "dummy-img.png"), Buffer.from([137, 80, 78, 71]), "binary");
+    const fakePkgRoot = dir;
+    // Place bridge at <pkgRoot>/scripts/mcp-bridge.mjs
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(scriptsDir, { recursive: true });
+    writeFileSync(join(scriptsDir, "mcp-bridge.mjs"), "// bridge\n", "utf8");
+
+    const approvalLog: string[] = [];
+    const kernel = await createKernel({
+      workspaceDir: dir,
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        autoConfigureMcp: false,
+        pkgRoot: fakePkgRoot,
+        getApiBase: () => "http://127.0.0.1:7777/api/workbench-v2",
+        getAttachments: () => ({
+          readImage: async () => new Uint8Array([137, 80, 78, 71]),
+        }),
+        requestApproval: async (req: { toolName: string; isDangerous: boolean }) => {
+          approvalLog.push(`${req.toolName}:${req.isDangerous}`);
+          return "rejected";
+        },
+        externalRouters: [
+          {
+            id: "external-acp-test",
+            name: "Fake ACP",
+            binary: shim,
+            extraArgs: ["acp", "--stdio"],
+            protocol: "acp-stdio",
+            models: [{ id: "model-alpha", name: "Model Alpha" }, { id: "model-beta", name: "Model Beta" }],
+          },
+        ],
+      },
+    });
+
+    const adapter = getExternalRouterHub(kernel.getChassis())!.getLlmAdapters()[0].adapter;
+    const models = await adapter.listModels("external-acp-test");
+    expect(models[0].inputModalities).toEqual(["text", "image"]);
+
+    const chunks = [];
+    for await (const c of adapter.stream({
+      provider: "external-acp-test",
+      model: "model-beta",
+      messages: [
+        {
+          id: "human-img-1",
+          role: "user",
+          source: { kind: "user" },
+          content: [
+            { type: "text", text: "看下这张图" },
+            { type: "image", attachment: { attachmentId: "att-1", mediaType: "image/png" } },
+          ],
+        },
+        { role: "user", content: [{ type: "text", text: "Time sampled while preparing turn 1, step 1" }] },
+      ],
+    })) chunks.push(c);
+
+    const reasoning = chunks.filter((c) => c.type === "reasoning-delta").map((c) => c.text).join("");
+    const text = chunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
+    expect(reasoning).toContain("思考步骤A");
+    expect(reasoning).toContain("Run wb_surface");
+    expect(text).toContain("MODEL=model-beta");
+    expect(text).toContain("IMGS=1");
+    expect(text).toContain("MCP=dsh-workbench-v2");
+    expect(text).toContain("P1=allow");
+    expect(text).toContain("P2=deny");
+    expect(approvalLog).toContain("acp:run_command:true");
+    expect(chunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
+
+    await kernel.dispose();
+  });
 });
