@@ -1,10 +1,11 @@
 # dsh-workbench-v2
 
 <p>
-  <a href="README.zh-CN.md"><strong>简体中文</strong></a> ·
-  <a href="README.md">English</a> ·
+  <a href="README.md"><strong>简体中文</strong></a> ·
+  <a href="README.en.md">English</a> ·
   <a href="parts-manifest.json">机读零件清单 (parts-manifest.json)</a> ·
-  <a href="docs/blueprint.md">架构摘要</a>
+  <a href="docs/blueprint.md">架构摘要</a> ·
+  <a href="docs/HANDOFF.md">开发交接文档</a>
 </p>
 
 > **面向 DeepSeek Harness（DSH）的开源多 Agent 协作工作台插件。**
@@ -71,32 +72,40 @@
    - 当切换项目、蓝图定稿或上下文水位达到阈值时，系统自动开启一个干净的新会话，直接从磁盘把最新蓝图、未定稿草稿和交接摘要带过去，不丢状态也不拖着几十轮废话。
 4. **单工具持久 Python（适合科研、化学与数据分析）**：参考 `Mei` 的思路，科研/分析类角色不需要往上下文塞几十个零碎工具，只用 1 个持久 Python 解释器（`wb_python`）：变量与工作目录跨轮保留、代码报错不杀进程、内置 `show_image(path)` 直接把图片喂给多模态模型看、超过 16 KiB 的大日志自动存盘只返回文件路径，永不撑爆上下文。
 
-> **真实检验**：本仓库内的全部 11 个核心业务零件（约 4,500 行生产代码 + 4,000 行自动化测试），就是由真实 DSH 环境驱动 **DeepSeek V4.1-Flash Max**，严格按上述工单规则在独立工作树中并行开发并通过全量验收的。
+- **无海外 API 门槛的异构可插拔路由层（中文社区专属兼容特色）**：  
+  中文社区用户往往难以直接购买海外官方 API，但每个人手里都有不同的现成订阅客户端、CLI、SDK 或本地模型（例如 Antigravity SDK/CLI、Claude Code、Codex、本地模型等）。本工作台允许**执行层与黑盒 QA 继续原生跑便宜快速的 DeepSeek Flash（零桥接摩擦）**，而低频高智商的**路由层（主控）**可通过统一的 `AgentRuntimeDriver`（支持 `mcpEndpoint` 把 DSH 自定义插件反哺给外部 Agent）或 DSH 原生 `ctx.llm.registerAdapter` 自由插拔你手头最强的外部代理或模型，各取所长、按人配齐。
+- **不放水的真机黑盒验收铁律**：  
+  ① **考生不得自建考场**（QA 严禁直接复用执行层自编的模拟后端或假夹具）；② **替身环境永不签发最终 `pass`**（仅用 Mock 跑通最高算逻辑自检，未在真实宿主/真实下游验真的链路必须显式挂起待真机复核）。
+
+> **真实检验**：本仓库内的全部 13 个核心业务零件，以及按定稿沙盘重构的独立浮窗客户端 UI，均已在真实 DSH 桌面端与 `DeepSeek V4.1-Flash Max` 上跑通全量验收。
 
 ---
 
-## 五、「一切皆零件」：既能整套用，也能只拆走 1 块
+## 五、「一切皆零件」：既能整套用、也能单文件热加、也能只拆走 1 块
 
-受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 11 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
+受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 13 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
 
-- **整装使用**：按需在配置里开关任意零件，关掉的零件零内存占用、零上下文开销；
-- **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力——比如只想要「持久 Python 运行时」、只想要「透明悬浮抽屉」、或只想要「防热重载断链的保护外壳」——直接读根目录的机读清单 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
+- **整装使用 + 人类一键开关**：默认全套开箱即用；打开 DSH 原生 **「设置 → 工作台」** 或右下角抽屉 `⚙ 设置与零件`，人随时可以逐个启停任意零件，关掉的零件会**立刻从 DSH 原生工具表注销（0 工具残留、0 token 消耗）**；
+- **单文件扔进即成原生零件（Drop-in）**：想加自己的新能力，不需要改核心代码或重新编译——往 `.workbench/parts/` 扔 1 个 `.mjs`/`.ts` 或带 3 行 `# @wb-part` 声明头的 `.py` 文件（槽内自带 15 行样板），立刻自动成为原生工具并出现在设置页开关；
+- **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力，直接读根目录 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
 
-### 11 个标准零件总览
+### 13 个标准零件总览
 
 | 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
-| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动 + 16 KiB 自动溢写落盘 | 无（目录是 Git 仓时自动启用 worktree） |
-| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 单工具持久 Python 运行时（`boot.py`）：变量持久、异常恢复、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默不挂载，不影响其他零件） |
-| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 人类可直接编辑的纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索（支持挂载本地资料目录） | 无（Node 24 内置 `node:sqlite`） |
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动 + 16 KiB 自动溢写落盘 | 无（Git 仓自动启用 worktree） |
+| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 单工具持久 Python 运行时（`boot.py`）：变量持久、异常恢复、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默跳过） |
+| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 人类可直接编辑的纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索 | 无（Node 24 内置 `node:sqlite`） |
 | `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 尾挂式时间节拍脉冲 `<temporal-pulse>` + `wb_sync` 定向/广播跨代理同步 + 久置草稿提醒 | 无 |
-| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个内置角色 + 支持 `extends` 继承的自定义角色树 + DSH `tools.restrict` 精确交集权限封闭 | 无 |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个内置角色 + `extends` 继承树 + DSH `tools.restrict` 物理封工具（禁止执行层/QA 直接弹窗打扰人类） | 无 |
 | `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图（`blueprint.json`）、草稿本、原型版本、四目录任务看板、零转述派单、实时干预与 `wb_submit` | 无 |
-| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、2 行机读头 + 完整长散文往返解析、未测路径禁放 `pass`、`done/` 自动归档 | 无 |
-| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 订阅 DSH 原生 `contextPressure` 水位判定、4 步原子转生、旧会话超时/崩溃自动降级兜底、QA 零源码启动包 | 无 |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、主控/执行幂等拉起、黑盒 QA 懒启动、可插拔 `AgentRuntimeDriver` 选择 | 无（宿主运行时接入前，内置驱动优雅降级） |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、以及面向 DSH `webServer` 的 JSON + SSE 实时数据桥 | 无 |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 多模态预览注册表（HTML/图片/Markdown）、虚拟光标与流式填单状态机、DSH 原生 `shell.overlay` 客户端界面 | 无 |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、考生不得自建考场与替身禁签 `pass` 硬门禁、`done/` 自动归档 | 无 |
+| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 订阅 DSH 原生 `contextPressure` 水位判定、4 步原子转生、旧会话超时/崩溃兜底、QA 零源码启动包 | 无 |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、主控/执行拉起与 `steer` 推单、黑盒 QA 懒启动、跨进程锁与可插拔 `AgentRuntimeDriver` | 无 |
+| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | 单文件热收录零件槽：自动发现 `.workbench/parts/` 下 `.mjs/.ts` 与带声明头的 `.py` 升格为原生工具 | 无（`.py` 需本机 `python`） |
+| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零填表纯机械防线：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接 | 无 |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、DSH `webServer` 桥接与诚实前端渲染回执（0 连接绝不谎报成功） | 无 |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉选单、独立可拖缩钉住毛玻璃浮窗、Figma 虚拟光标与 DSH 原生 `settings.section` 人类设置页 | 无 |
 
 ---
 

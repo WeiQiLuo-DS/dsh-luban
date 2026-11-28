@@ -86,7 +86,7 @@
     {
       "id": "blackbox-qa",
       "name": "黑盒 QA 验收",
-      "summary": "常驻黑盒验收流：从真实用户视角写 review.md，发现未测路径、静默丢数据/通知或竞态孤儿资源禁止放行，通过后自动归档。",
+      "summary": "常驻黑盒验收流：考生不得自建考场、替身环境永不签发最终 pass，发现未测路径、静默丢数据或竞态孤儿资源禁止放行。",
       "requires": [],
       "provides": [
         "tool:wb_review",
@@ -333,7 +333,7 @@
     {
       "name": "wb_review",
       "partId": "blackbox-qa",
-      "description": "黑盒 QA 验收代理的唯一出口：提交真实黑盒实测后的完整用户视角报告。凡存在未测核心路径（missingBlocks 非空）、静默数据/通知丢失或并发竞态孤儿资源，严禁判 pass，必须判 fail 或 blocked 退回返工；pass 时自动归档至 tickets/done/。",
+      "description": "黑盒 QA 验收代理的唯一出口：提交真实运行态下的用户视角报告。硬铁律：① 严禁直接复用执行层自建的模拟后端/假数据考场；② 凡仅靠替身/Mock 跑通而未在真实宿主或真实下游验真的链路，禁止签发最终 pass，必须在 missingBlocks 标明待真机验真并判 blocked/fail；③ 凡存在静默数据/通知丢失或竞态孤儿资源一律禁判 pass。",
       "roles": [
         "qa"
       ],

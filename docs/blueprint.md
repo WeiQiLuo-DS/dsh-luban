@@ -351,7 +351,13 @@ export interface KnowledgeSource {
 
 1. **跨会话投递默认走 `steer` 插入指令**：避免 DSH `queue` 模式下消息卡在队列里干等人类手动触发下一轮；且仅在 `send` 真正成功后才落账去重，失败自动保留重试，跨进程共享 `.workbench/sessions.json.lock` 杜绝双开竞态与 Windows `EPERM`。
 2. **保护人类注意力：Worker / QA 物理禁直达人类提问窗**：`role-confinement` 显式封死 `ask_user_question` / `ask_user` / `ask_question` / `user_questions`；执行层遇到缺工具或阻塞**只向路由层（主控）上报**，主控能拍板直接消化，决不了再翻译成人话找用户。
-3. **黑盒 QA 零放水硬判据**：实测发现任何静默数据/通知丢失、竞态孤儿资源或未测核心路径，一律判 `fail` / `blocked`，严禁心软给 `pass`。
-4. **运行期彻底零件化（单文件 Drop-in 热收录槽 `parts/dropin-parts/`）**：支持把 1 个 `.mjs`/`.ts` 或带 3 行 `# @wb-part` 声明头的 `.py` 直接扔进 `.workbench/parts/`（自带 15 行 `_example.mjs` / `_example.py` 样板），零编译即自动升格为工作台原生工具并出现在人类设置页开关列表——反转阻力，让长成真零件比写外挂脚本更省事。
+3. **黑盒 QA 零放水通用铁律（与具体任务无关）**：
+   - **考生不得自建考场**：Worker 可写开发单测，但 QA 严禁直接复用 Worker 自编的 Mock 后端或假夹具作为验收环境；
+   - **替身永不出最终 `pass`（No-Mock-Pass）**：模拟环境跑通最高只能算逻辑自检，只有把产物放进真实最终运行态/真实下游链路跑通才配签发 `pass`；凡受限于条件未能真机验真的边界，必须显式写入 `missingBlocks` 标为待真机/人工复核；
+   - **零容忍静默丢失与竞态**：实测发现任何静默数据/通知丢失或并发孤儿资源，一律判 `fail` / `blocked`。
+4. **运行期彻底零件化（单文件 Drop-in 热收录槽 `parts/dropin-parts/`）与一刀切防误杀机械防线（`parts/execution-guard/`）**：
+   - 支持把 1 个 `.mjs`/`.ts` 或带 3 行 `# @wb-part` 声明头的 `.py` 直接扔进 `.workbench/parts/`（自带 15 行样板），零编译即升格为工作台原生工具并出现在人类设置页；
+   - `parts/execution-guard/` 吸收旧 `dsh-workflow-guard` 的 4 条无填表真金机械防线（**一刀切防误杀用户软件——任何代理含路由层杀任何软件进程必报人类本人决定**、重复同参写调用熔断、只读空转熔断、写前真语法检查与重启中断续接），彻底淘汰写前零件库填表审计。
 5. **人机同面与动态工具注销**：全中文开源社区主文档（`README.md` 中文主视角）+ DSH 原生 `settings.section` 与 `shell.overlay` 双入口人类控制台；人关掉某个零件时，`loader/index.js` 立刻调用 DSH `tools.register()` 注销句柄从原生工具表撤下对应工具（0 残留）；`wb_surface` 按前端 SSE 活跃连接数诚实回报 `rendered: true/false`。
-6. **DSH 外壳包裹外部 Harness 的对称插座**：对内复用 DSH 原生 `sessionController` / `systemPrompt.section` / `tools.restrict` / `ctx.llm.registerAdapter`；对外通过 `AgentRuntimeDriver.spawn({ mcpEndpoint })` + `POST /api/workbench-v2/tool` + `scripts/mcp-bridge.mjs` 预留「外壳包裹外部 Harness 并把 DSH 自定义工具反哺给外部 Agent」的通用对称通道。
+6. **面向中文社区无 API 门槛的异构可插拔路由层（核心兼容性特色）**：
+   - 考虑到中文开源社区用户往往难以购买海外官方 API，但手里持有各不相同的本地订阅客户端、CLI 或 SDK（如 Antigravity SDK/CLI、Claude Code、Codex、本地模型等）：**执行层与 QA 继续原生跑便宜快速的 DeepSeek Flash Max（零桥接摩擦），路由层（低频高智商）则可通过统一 `AgentRuntimeDriver`（含 `mcpEndpoint` 把 DSH 自定义插件反哺给外部 Harness）或 DSH 原生 `ctx.llm.registerAdapter` 自由插拔任意外部强代理/模型**，按需配齐、不锁死任何厂商。
