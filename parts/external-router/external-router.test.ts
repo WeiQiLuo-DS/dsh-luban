@@ -96,7 +96,12 @@ describe("external-router part", () => {
     expect(ensureAgyMcpAllowRule(settings)).toBe(true); // idempotent
     const parsedSettings = JSON.parse(readFileSync(settings, "utf8"));
     expect(parsedSettings.colorScheme).toBe("dark");
-    expect(parsedSettings.permissions.allow).toEqual(["command(git)", "mcp(dsh-workbench-v2/*)"]);
+    expect(parsedSettings.permissions.allow).toEqual(
+      expect.arrayContaining(["command(git)", "mcp(dsh-workbench-v2/*)", "read_file(*)", "read_url(*)", "command(*)"]),
+    );
+    expect(parsedSettings.permissions.deny).toHaveLength(1);
+    expect(parsedSettings.permissions.deny[0]).toContain("stop-process");
+    expect(parsedSettings.permissions.deny[0]).toContain("taskkill");
 
     // Also handles pre-existing 0-byte empty mcp_config.json cleanly
     const emptyMcp = join(dir, "empty_mcp_config.json");

@@ -161,7 +161,7 @@ async function* yieldSingleText(text: string): AsyncGenerator<DshStreamChunk> {
 function buildDshAdapter(
   profile: CliRouterProfile,
   pool: ExternalCliSessionPool,
-  workspaceDir: string,
+  getWorkspaceDir: () => string,
 ): DshLlmAdapter {
   let cachedCatalog: CliModelEntry[] = profile.models ? [...profile.models] : [];
   const resolveEntry = async (modelId: string): Promise<CliModelEntry> => {
@@ -224,7 +224,7 @@ function buildDshAdapter(
       const convKey = extractConversationKey(messages);
       const sessionKey = `${profile.id}:${options.model}:${convKey}`;
       const isWarm = pool.hasWarmSession(sessionKey);
-      const prompt = isWarm ? latestUser : buildFirstTurnPrompt(workspaceDir, messages, latestUser);
+      const prompt = isWarm ? latestUser : buildFirstTurnPrompt(getWorkspaceDir(), messages, latestUser);
       yield* pool.sendTurn(sessionKey, profile, options.model, prompt, options.signal);
     },
   };
@@ -292,10 +292,12 @@ export const externalRouterPart: PartDefinition = {
       }
     }
 
-    const pool = new ExternalCliSessionPool(env.workspaceDir, getApiBase, chassis.signal);
+    const getWorkspaceDir =
+      typeof cfg.getWorkspaceDir === "function" ? (cfg.getWorkspaceDir as () => string) : () => env.workspaceDir;
+    const pool = new ExternalCliSessionPool(getWorkspaceDir, getApiBase, chassis.signal);
     const entries: RegisteredLlmAdapterEntry[] = [];
     for (const profile of profiles) {
-      const adapter = buildDshAdapter(profile, pool, env.workspaceDir);
+      const adapter = buildDshAdapter(profile, pool, getWorkspaceDir);
       entries.push({ provider: profile.id, name: profile.name, adapter });
       chassis.registerRuntime?.(buildRuntimeDriver(profile, pool));
     }

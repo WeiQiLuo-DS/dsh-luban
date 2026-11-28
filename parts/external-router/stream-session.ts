@@ -59,11 +59,11 @@ export class ExternalCliSessionPool {
   private readonly reaper: ReturnType<typeof setInterval>;
 
   constructor(
-    private readonly workspaceDir: string,
+    private readonly getWorkspaceDir: () => string,
     private readonly getApiBase: () => string | null,
     signal?: AbortSignal,
   ) {
-    this.storePath = join(workspaceDir, ".workbench", "external-router-sessions.json");
+    this.storePath = join(getWorkspaceDir(), ".workbench", "external-router-sessions.json");
     this.convIds = readConversationMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.reaper.unref?.();
@@ -91,11 +91,12 @@ export class ExternalCliSessionPool {
     const savedConvId = existing?.conversationId ?? this.convIds[key] ?? null;
     const args = buildCliSpawnArgs(profile, model, savedConvId);
     const apiBase = this.getApiBase();
+    const cwd = this.getWorkspaceDir();
     const env: NodeJS.ProcessEnv = { ...process.env, ...(apiBase ? { DSH_WORKBENCH_API: apiBase } : {}) };
     const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary);
     const proc = isWinBatch
-      ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd: this.workspaceDir, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
-      : spawn(profile.binary, args, { cwd: this.workspaceDir, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      : spawn(profile.binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 
     const next: SessionEntry = {
       key,
@@ -239,9 +240,12 @@ export class ExternalCliSessionPool {
 
       if (!emittedText) {
         for (const c of ensureBlock("text")) yield c;
-        const fallback = live.stderrTail.trim()
-          ? `[外部路由 ${profile.name} 无正文输出]\n${live.stderrTail.trim()}`
-          : `[外部路由 ${profile.name} 已完成本轮响应]`;
+        const stderr = live.stderrTail.trim();
+        const fallback = stderr.includes("auto-denied") || stderr.includes("permission")
+          ? `[外部路由 ${profile.name} 触发权限拦截] 无头模式下有工具被权限策略拦截（如需放行，请检查 ~/.gemini/antigravity-cli/settings.json；杀进程类命令受红线保护必须由人类确认）。\n原始提示：${stderr}`
+          : stderr
+            ? `[外部路由 ${profile.name} 无正文输出]\n${stderr}`
+            : `[外部路由 ${profile.name} 已完成本轮响应]`;
         activeBlock!.text += fallback;
         yield { type: "text-delta", index: activeBlock!.index, text: fallback };
       }

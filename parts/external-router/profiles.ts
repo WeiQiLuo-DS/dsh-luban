@@ -262,15 +262,30 @@ export function ensureWorkbenchMcpConfig(
   }
 }
 
+/** Default safe allow rules for headless Antigravity CLI routing inside DSH. */
+export const AGY_HEADLESS_ALLOW_RULES = [
+  "mcp(dsh-workbench-v2/*)",
+  "read_file(*)",
+  "read_url(*)",
+  "command(*)",
+] as const;
+
 /**
- * Non-destructively ensure `mcp(dsh-workbench-v2/*)` is in Antigravity CLI's
- * `~/.gemini/antigravity-cli/settings.json -> permissions.allow` so headless
- * `agy --mode auto` can invoke workbench tools without needing unsafe global skip flags.
+ * Unconditional deny rule (Deny > Allow in Antigravity CLI) enforcing the user's red line:
+ * never kill/terminate user software processes without explicit human approval.
+ */
+export const AGY_PROCESS_KILL_DENY_RULES = [
+  "command(regex:(?i).*(stop-process|taskkill|tskill|pkill|killall|\\bkill\\b|wmic\\s+process.*delete).*) ",
+].map((s) => s.trim());
+
+/**
+ * Non-destructively ensure headless Antigravity CLI has the required `permissions.allow`
+ * rules (workbench MCP, file read, web read, commands) paired with unconditional
+ * `permissions.deny` blocking process-killing commands (Deny > Allow).
  */
 export function ensureAgyMcpAllowRule(
   settingsPath = join(homedir(), ".gemini", "antigravity-cli", "settings.json"),
 ): boolean {
-  const rule = "mcp(dsh-workbench-v2/*)";
   try {
     let doc: Record<string, unknown> = {};
     if (existsSync(settingsPath)) {
@@ -286,9 +301,17 @@ export function ensureAgyMcpAllowRule(
         ? { ...(doc.permissions as Record<string, unknown>) }
         : {};
     const allow = Array.isArray(perms.allow) ? [...perms.allow] : [];
-    if (allow.includes(rule)) return true;
-    allow.push(rule);
+    const deny = Array.isArray(perms.deny) ? [...perms.deny] : [];
+    let changed = false;
+    for (const r of AGY_HEADLESS_ALLOW_RULES) {
+      if (!allow.includes(r)) { allow.push(r); changed = true; }
+    }
+    for (const r of AGY_PROCESS_KILL_DENY_RULES) {
+      if (!deny.includes(r)) { deny.push(r); changed = true; }
+    }
+    if (!changed) return true;
     perms.allow = allow;
+    perms.deny = deny;
     mkdirSync(dirname(settingsPath), { recursive: true });
     const tmp = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify({ ...doc, permissions: perms }, null, 2) + "\n", "utf8");

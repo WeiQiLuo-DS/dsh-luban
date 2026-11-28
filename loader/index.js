@@ -421,6 +421,7 @@ export function apply(ctx, config = {}) {
       ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
+      getWorkspaceDir: () => activeWorkspaceDir,
     },
   });
 
