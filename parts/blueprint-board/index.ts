@@ -18,6 +18,7 @@ export type {
   DispatchInput,
   NodeProgress,
   PreviewRef,
+  QuickDispatchInput,
   TicketBoardOptions,
   TicketCard,
   TicketColumn,
@@ -117,16 +118,19 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 
   chassis.registerTool({
     name: "wb_ticket",
-    description: "Dispatch zero-translation tickets from confirmed blueprint nodes and drive the four-directory board.",
+    description: "Dispatch confirmed blueprint tickets or 1-step lightweight quick tickets and drive the four-directory board.",
     roles: ["coordinator"],
     parameters: {
       action: {
         type: "string",
-        description: "dispatch | start | rework | intervene | snapshot",
+        description: "dispatch | quick | start | rework | intervene | snapshot",
         required: true,
       },
       nodeId: { type: "string", description: "Confirmed blueprint node id (dispatch)." },
-      roleId: { type: "string", description: "Target worker role (dispatch)." },
+      title: { type: "string", description: "Short ticket title (quick)." },
+      goal: { type: "string", description: "Clear concrete goal (quick)." },
+      verifyHint: { type: "string", description: "Optional verification instruction (quick)." },
+      roleId: { type: "string", description: "Target worker role (dispatch/quick, default worker.dev)." },
       extraNote: { type: "string", description: "Optional 1-2 sentence premise appended to the packet." },
       ticketId: { type: "string", description: "Existing primary key (start/rework/intervene)." },
       reason: { type: "string", description: "Rework reason (rework)." },
@@ -139,6 +143,16 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
         return board.dispatch({
           nodeId: text(args, "nodeId"),
           roleId: text(args, "roleId"),
+          extraNote: raw(args, "extraNote") || undefined,
+          actor,
+        });
+      }
+      if (action === "quick") {
+        return board.quick({
+          title: text(args, "title"),
+          goal: raw(args, "goal") || raw(args, "summary"),
+          roleId: optional(args, "roleId"),
+          verifyHint: raw(args, "verifyHint") || undefined,
           extraNote: raw(args, "extraNote") || undefined,
           actor,
         });

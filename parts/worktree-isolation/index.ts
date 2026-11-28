@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { IsolationDriver, IsolationHandle, PartDefinition } from "../../core/contracts.ts";
+import { safeMergeWorktree } from "./safe-merge.ts";
 
 export { captureOutput, DEFAULT_INLINE_LIMIT, runWithCapture } from "./capture.ts";
+export { safeMergeWorktree } from "./safe-merge.ts";
+export type { SafeMergeOutcome } from "./safe-merge.ts";
 export type {
   CaptureResult,
   InlineCaptureResult,
@@ -70,6 +73,18 @@ async function availableBranch(workspaceDir: string, base: string): Promise<stri
   throw new Error(`Unable to allocate a branch name for ${base}`);
 }
 
+async function ensureLocalWorktreeExclude(workspaceDir: string): Promise<void> {
+  try {
+    const common = (await git(workspaceDir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
+    const excludeFile = join(isAbsolute(common) ? common : resolve(workspaceDir, common), "info", "exclude");
+    await mkdir(dirname(excludeFile), { recursive: true });
+    const content = existsSync(excludeFile) ? readFileSync(excludeFile, "utf8") : "";
+    if (!/(^|\r?\n)\.worktrees\/?(\r?\n|$)/.test(content)) {
+      appendFileSync(excludeFile, `${content.length > 0 && !content.endsWith("\n") ? "\n" : ""}.worktrees/\n`, "utf8");
+    }
+  } catch { /* best-effort local exclude */ }
+}
+
 export function createGitWorktreeDriver(): IsolationDriver {
   const id = "git-worktree";
   return {
@@ -86,6 +101,7 @@ export function createGitWorktreeDriver(): IsolationDriver {
       const safe = safeTicketId(ticketId);
       const workDir = join(workspaceDir, ".worktrees", safe);
       if (existsSync(workDir)) throw new Error(`Worktree already exists: ${workDir}`);
+      await ensureLocalWorktreeExclude(workspaceDir);
       await mkdir(join(workspaceDir, ".worktrees"), { recursive: true });
       const branch = await availableBranch(workspaceDir, `worktree/${safe}`);
       await git(workspaceDir, ["worktree", "add", "-b", branch, workDir, "HEAD"]);
@@ -236,13 +252,83 @@ export function createNoneDriver(): IsolationDriver {
 export const worktreeIsolationPart: PartDefinition = {
   id: "worktree-isolation",
   name: "执行隔离工作区",
-  summary: "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，以及 16 KiB 长输出防爆盘机制。",
+  summary: "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，并自动挂载先验后合与冲突安全中止护栏。",
   requires: [],
-  provides: ["isolation:git-worktree", "isolation:shadow-dir", "isolation:none"],
+  provides: ["isolation:git-worktree", "isolation:shadow-dir", "isolation:none", "lifecycle:worktree-merge"],
   standalone: true,
   mount(chassis) {
-    chassis.registerIsolation(createGitWorktreeDriver());
-    chassis.registerIsolation(createShadowDirDriver());
-    chassis.registerIsolation(createNoneDriver());
+    const gitDriver = createGitWorktreeDriver();
+    const shadowDriver = createShadowDirDriver();
+    const noneDriver = createNoneDriver();
+    const byId = new Map<string, IsolationDriver>([
+      [gitDriver.id, gitDriver],
+      [shadowDriver.id, shadowDriver],
+      [noneDriver.id, noneDriver],
+    ]);
+    chassis.registerIsolation(gitDriver);
+    chassis.registerIsolation(shadowDriver);
+    chassis.registerIsolation(noneDriver);
+
+    const activeHandles = new Map<string, { driver: IsolationDriver; handle: IsolationHandle; workspaceDir: string }>();
+    let mergeChain: Promise<unknown> = Promise.resolve();
+
+    chassis.onPrepareWorker?.(async ({ ticketId, isolation, workspaceDir }) => {
+      const existing = activeHandles.get(ticketId);
+      if (existing && existsSync(existing.handle.workDir)) {
+        return {
+          workDir: existing.handle.workDir,
+          driverId: existing.handle.driverId,
+          branch: typeof existing.handle.meta.branch === "string" ? existing.handle.meta.branch : undefined,
+          meta: existing.handle.meta,
+        };
+      }
+      const requested = (isolation || "none").trim();
+      if (requested === "none") return { workDir: workspaceDir, driverId: "none" };
+      let chosen = byId.get(requested) ?? gitDriver;
+      if (!(await chosen.isAvailable(workspaceDir))) {
+        chosen = requested === "git-worktree" ? shadowDriver : noneDriver;
+      }
+      const handle = await chosen.prepare(ticketId, workspaceDir);
+      activeHandles.set(ticketId, { driver: chosen, handle, workspaceDir });
+      return {
+        workDir: handle.workDir,
+        driverId: handle.driverId,
+        branch: typeof handle.meta.branch === "string" ? handle.meta.branch : undefined,
+        meta: handle.meta,
+      };
+    });
+
+    chassis.on?.("qa.reviewed", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const rec = payload as Record<string, unknown>;
+      if (rec.verdict !== "pass") return;
+      const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
+      const entry = ticketId ? activeHandles.get(ticketId) : undefined;
+      if (!entry) return;
+      mergeChain = mergeChain.then(async () => {
+        const outcome = await safeMergeWorktree(entry.driver, entry.handle.workDir, entry.workspaceDir);
+        if (outcome.ok) {
+          activeHandles.delete(ticketId);
+          chassis.emit?.("worktree.merged", { ticketId, ...outcome });
+          chassis.timeline?.append({
+            kind: "system",
+            topic: ticketId,
+            actor: "worktree-isolation",
+            summary: `QA pass merged worktree (${outcome.branch ?? entry.driver.id}) for ${ticketId}`,
+            data: { ticketId, ...outcome },
+          });
+        } else {
+          chassis.emit?.("worktree.conflict", { ticketId, ...outcome });
+          chassis.timeline?.append({
+            kind: "sync",
+            topic: ticketId,
+            actor: "worktree-isolation",
+            to: "coordinator",
+            summary: `Worktree merge conflict on ${ticketId} (main workspace untouched; worktree kept at ${outcome.workDir}): ${outcome.detail ?? "conflict"}`,
+            data: { ticketId, ...outcome },
+          });
+        }
+      }).catch(() => {});
+    });
   },
 };

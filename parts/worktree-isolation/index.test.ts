@@ -11,6 +11,7 @@ import {
   createNoneDriver,
   createShadowDirDriver,
   runWithCapture,
+  safeMergeWorktree,
   worktreeIsolationPart,
 } from "./index.ts";
 
@@ -80,6 +81,35 @@ describe("git-worktree isolation driver", () => {
     expect(second.workDir).toBe(join(repo, ".worktrees", "retry"));
     expect(second.meta.branch).not.toBe(first.meta.branch);
     await driver.cleanup(second.workDir);
+  });
+
+  it("safeMergeWorktree commits clean merges and aborts cleanly without polluting main on conflict", async () => {
+    const repo = initRepo();
+    const driver = createGitWorktreeDriver();
+
+    // 1. Clean merge path
+    const clean = await driver.prepare("T-clean", repo);
+    writeFileSync(join(clean.workDir, "feature.txt"), "ok\n");
+    const cleanRes = await safeMergeWorktree(driver, clean.workDir, repo);
+    expect(cleanRes.ok).toBe(true);
+    expect(cleanRes.merged).toBe(true);
+    expect(readFileSync(join(repo, "feature.txt"), "utf8")).toBe("ok\n");
+    expect(existsSync(clean.workDir)).toBe(false);
+
+    // 2. Conflict path: divergent edit to tracked.txt in main and worktree
+    const conflict = await driver.prepare("T-conflict", repo);
+    writeFileSync(join(conflict.workDir, "tracked.txt"), "worker-edit\n");
+    writeFileSync(join(repo, "tracked.txt"), "main-edit\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-m", "main edit");
+
+    const badRes = await safeMergeWorktree(driver, conflict.workDir, repo);
+    expect(badRes.ok).toBe(false);
+    expect(badRes.conflict).toBe(true);
+    expect(readFileSync(join(repo, "tracked.txt"), "utf8")).toBe("main-edit\n");
+    expect(git(repo, "status", "--short").trim()).toBe("");
+    expect(existsSync(conflict.workDir)).toBe(true);
+    await driver.cleanup(conflict.workDir);
   });
 });
 

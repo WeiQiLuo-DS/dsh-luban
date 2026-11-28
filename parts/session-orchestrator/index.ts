@@ -61,6 +61,7 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     timeline: chassis.timeline,
     getRoles: () => chassis.getRoles(),
     getRuntimes: () => chassis.getRuntimes?.() ?? [],
+    getWorkerPrepHooks: () => chassis.getWorkerPrepHooks?.() ?? [],
     registerRuntime:
       typeof chassis.registerRuntime === "function"
         ? (driver: AgentRuntimeDriver) => chassis.registerRuntime?.(driver)

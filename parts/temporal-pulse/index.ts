@@ -164,16 +164,41 @@ export class TemporalPulseTracker {
     lines.push("</temporal-pulse>");
     return lines.join("\n");
   }
+
+  /**
+   * Slim DSH-native delta: returns ONLY unread cross-agent `wb_sync` events
+   * (clock ownership is deferred to DSH's native `dsh-time-context`).
+   * Emits 0 bytes ("") when nothing is unread so prompt prefix cache stays intact.
+   */
+  buildSyncDelta(actor: string): string {
+    const key = actor.trim() || "default";
+    let cursor = this.cursors.get(key);
+    if (!cursor) {
+      cursor = { tick: 0, lastSeenSeq: 0, lastTickAt: Date.now() };
+      this.cursors.set(key, cursor);
+    }
+    const all = this.timeline.readAll();
+    const unread = this.timeline
+      .readSince(cursor.lastSeenSeq)
+      .filter((ev) => ev.kind === "sync" && isRelevant(ev, key))
+      .sort((a, b) => a.seq - b.seq);
+    cursor.lastSeenSeq = Math.max(cursor.lastSeenSeq, maxSeq(all));
+    cursor.tick += 1;
+    if (unread.length === 0) return "";
+    return ["<sync-pulse>", ...unread.map(renderEvent), "</sync-pulse>"].join("\n");
+  }
 }
 
 export const temporalPulsePart: PartDefinition = {
   id: "temporal-pulse",
-  name: "尾部时间与同步脉冲",
-  summary: "贴在上下文尾部的时间锚点与跨代理同步脉冲（wb_sync），绝不改写系统提示词、不破坏前缀缓存。",
+  name: "跨代理同步脉冲",
+  summary: "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加增量（静默时 0 字节，时钟交由 DSH 原生 dsh-time-context）。",
   requires: [],
   provides: ["tool:wb_sync", "timeline:sync", "pulse:temporal"],
   standalone: true,
   mount(chassis) {
+    const tracker = new TemporalPulseTracker(chassis.timeline);
+    chassis.onToolResult?.((ctx) => tracker.buildSyncDelta(ctx.actor || ctx.sessionId));
     chassis.registerTool({
       name: "wb_sync",
       description:

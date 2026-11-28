@@ -338,6 +338,26 @@ describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
       const workerSteer = steered.find((s) => s.sessionId === "sess-worker.dev" && s.content.includes("按钮改成圆角胶囊"));
       expect(workerSteer).toBeDefined();
       expect(workerSteer?.mode).toBe("steer");
+
+      // 4. Wave 2: 1-step lightweight quick ticket + native wb_vault + post-execute sync delta
+      const quick = (await kernel.handleTool(
+        "wb_ticket",
+        { action: "quick", title: "修复圆角样式", goal: "把主按钮 border-radius 改为 999px", verifyHint: "截图确认圆角生效" },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { ticketId: string; quick: boolean };
+      expect(quick.quick).toBe(true);
+      expect(readFileSync(join(workspaceDir, "tickets", "backlog", quick.ticketId, "ticket.md"), "utf8")).toContain("999px");
+
+      await kernel.handleTool("wb_vault", { action: "write", topic: "style-rule", summary: "主按钮统一使用 999px 胶囊圆角" }, { actor: "coordinator", role: "coordinator" });
+      const vaultHits = (await kernel.handleTool("wb_vault", { action: "search", query: "999px" }, { actor: "worker", role: "worker" })) as { count: number };
+      expect(vaultHits.count).toBeGreaterThan(0);
+
+      expect(await kernel.collectToolResultContexts({ sessionId: "s-qa", actor: "@qa", toolName: "read" })).toEqual([]);
+      await kernel.handleTool("wb_sync", { to: "@qa", topic: "btn", message: "请验圆角" }, { actor: "@worker", role: "worker" });
+      const ctxs = await kernel.collectToolResultContexts({ sessionId: "s-qa", actor: "@qa", toolName: "read" });
+      expect(ctxs).toHaveLength(1);
+      expect(ctxs[0]).toContain("请验圆角");
+      expect(await kernel.collectToolResultContexts({ sessionId: "s-qa", actor: "@qa", toolName: "read" })).toEqual([]);
     } finally {
       await kernel.dispose();
     }

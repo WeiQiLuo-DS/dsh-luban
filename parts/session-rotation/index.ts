@@ -232,8 +232,8 @@ export interface SessionRotationPartDefinition extends PartDefinition {
 
 export const sessionRotationPart: SessionRotationPartDefinition = {
   id: "session-rotation",
-  name: "无痛会话换班",
-  summary: "在空闲边界监听上下文压力，自动生成有界交接包与分角色冷启包并原子切换会话，绝不丢记忆。",
+  name: "分角色冷启交接包",
+  summary: "按需生成分角色冷启交接包（日常上下文压缩交由 DSH 原生 dsh-compaction-basic，绝不擅自切走人类当前对话窗口）。",
   requires: [],
   provides: ["rotation:pressure", "rotation:bootstrap", "rotation:engine"],
   standalone: true,

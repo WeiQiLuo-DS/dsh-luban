@@ -1,5 +1,5 @@
 /** Public types shared by the session-orchestrator engine, spawner, and part. */
-import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter } from "../../core/contracts.ts";
+import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
 import type { RoleModel, SessionBinding } from "./state.ts";
 
 export interface SessionOrchestratorOptions {
@@ -9,6 +9,7 @@ export interface SessionOrchestratorOptions {
   getRoles: () => RoleProvider[];
   getRuntimes?: () => AgentRuntimeDriver[];
   registerRuntime?: (driver: AgentRuntimeDriver) => void;
+  getWorkerPrepHooks?: () => WorkerPrepHook[];
   emit?: (event: string, payload: unknown) => void;
   signal?: AbortSignal;
 }
@@ -58,6 +59,8 @@ export interface ReviewTicket {
   ticketId: string;
   ticketPath: string;
   usageGuidePath: string;
+  /** Optional isolated worktree directory where worker builds and QA verifies before merge. */
+  workDir?: string;
   /** File mtimes: a reworked or re-submitted ticket looks new again. */
   stamp: string;
 }

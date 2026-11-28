@@ -116,8 +116,18 @@ export async function checkSyntaxBeforeWrite(toolName: string, args: Record<stri
   }
 }
 
+export interface ExecutionGuardOptions {
+  /** When hosted inside DSH Desktop, defer generic repeat reminders to DSH native `dsh-repeat-tool-reminder`. */
+  deferRepeatToHost?: boolean;
+}
+
 export class ExecutionGuard {
   private readonly sessions = new Map<string, SessionCounters>();
+  private readonly deferRepeatToHost: boolean;
+
+  constructor(opts: ExecutionGuardOptions = {}) {
+    this.deferRepeatToHost = opts.deferRepeatToHost === true;
+  }
 
   private stateOf(sessionId: string): SessionCounters {
     let s = this.sessions.get(sessionId);
@@ -162,10 +172,10 @@ export class ExecutionGuard {
       };
     }
 
-    // 3. Repeat-signature breaker (window=10: warn at 3, deny write-like at 5)
+    // 3. Repeat-signature breaker (skipped when DSH native dsh-repeat-tool-reminder owns repeat nudges)
     const state = this.stateOf(sid);
     const cls = classify(name, args);
-    if (!EXPLORE_TOOLS.has(name) && !name.startsWith("wb_")) {
+    if (!this.deferRepeatToHost && !EXPLORE_TOOLS.has(name) && !name.startsWith("wb_")) {
       const normalized = SHELL_TOOLS.has(name) ? { ...args, command: shellText(args).replace(/\s+/g, " ").trim() } : args;
       const hash = createHash("sha256").update(`${name}|${JSON.stringify(canonical(normalized))}`).digest("hex").slice(0, 16);
       const count = state.signatures.filter((x) => x.hash === hash).length + 1;
@@ -238,12 +248,12 @@ export function getExecutionGuard(chassis: WorkbenchChassis): ExecutionGuard | u
 export const executionGuardPart: PartDefinition = {
   id: "execution-guard",
   name: "轻量机械防线",
-  summary: "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接。",
+  summary: "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、写前真语法检查与空转护栏（通用重复调用提醒交由 DSH 原生 dsh-repeat-tool-reminder）。",
   requires: [],
-  provides: ["guard:process-kill", "guard:repeat-breaker", "guard:syntax", "guard:restart-recover"],
+  provides: ["guard:process-kill", "guard:syntax", "guard:restart-recover"],
   standalone: true,
-  mount(chassis: WorkbenchChassis) {
-    const guard = new ExecutionGuard();
+  mount(chassis: WorkbenchChassis, env) {
+    const guard = new ExecutionGuard({ deferRepeatToHost: env?.config?.deferRepeatToHost === true });
     (chassis as unknown as Record<symbol, unknown>)[GUARD_KEY] = guard;
     chassis.signal.addEventListener("abort", () => {
       delete (chassis as unknown as Record<symbol, unknown>)[GUARD_KEY];

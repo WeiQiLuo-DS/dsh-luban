@@ -7,7 +7,8 @@ import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
 export interface CompilePacketInput { node: BlueprintNode; roleId: string; previewRef?: string | PreviewRef; extraNote?: string; }
 export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; }
-export interface TicketMeta { ticketId: string; nodeId: string; title: string; roleId: string; actor: string; createdAt: string; ticketPath: string; }
+export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; }
+export interface TicketMeta { ticketId: string; nodeId: string; title: string; roleId: string; actor: string; createdAt: string; ticketPath: string; quick?: boolean; workDir?: string; isolationDriver?: string; }
 export interface TicketCard { ticketId: string; nodeId: string; title: string; roleId: string; createdAt: string; ticketPath: string; }
 export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
 export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
@@ -161,6 +162,41 @@ export class TicketBoard {
     }
     this.emit("agent.cursor", { event: "agent.cursor", ticketId, nodeId, roleId, agent: roleId, anchor: "ticket.md", ticketPath, at: meta.createdAt });
     this.log("dispatch", ticketId, actor, `Dispatched "${node.title}" to ${roleId}`, roleId, { nodeId, roleId });
+    return { ...meta, dir };
+  }
+
+  /** Lightweight 1-step ticket for quick fixes/tasks without pre-committing a blueprint node. */
+  quick(input: QuickDispatchInput): TicketMeta & { dir: string } {
+    const title = typeof input?.title === "string" ? input.title.trim() : "";
+    const goal = typeof input?.goal === "string" ? input.goal.trim() : "";
+    const roleId = typeof input?.roleId === "string" && input.roleId.trim() ? input.roleId.trim() : "worker.dev";
+    if (!title) throw new Error("quick ticket requires a non-empty title");
+    if (!goal) throw new Error("quick ticket requires a non-empty goal");
+    const ticketId = this.nextId();
+    const dir = join(this.ticketsRoot, "backlog", ticketId);
+    mkdirSync(dir, { recursive: true });
+    const ticketPath = this.rel(join(dir, "ticket.md"));
+    const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "完成修改后运行真实校验并调 wb_submit 交卷。";
+    const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote.trim() : "";
+    const lines = [
+      `# Quick Ticket · ${title}`,
+      `- 角色：\`${roleId}\``,
+      `- 模式：\`quick\`（一步轻量直派）`,
+      `## 目标\n\n${goal}`,
+      `## 验收提示\n\n${verify}`,
+      ...(note ? [`## 补充说明\n\n${note}`] : []),
+      "",
+    ];
+    writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
+    const actor = input.actor?.trim() || "coordinator";
+    const meta: TicketMeta = { ticketId, nodeId: "", title, roleId, actor, createdAt: new Date().toISOString(), ticketPath, quick: true };
+    writeFileSync(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    const fields = { ticketId, title, roleId, goal, verifyHint: verify };
+    for (const [field, value] of Object.entries(fields)) {
+      this.emit("ticket.draft.field", { event: "ticket.draft.field", ticketId, roleId, field, value, fields, ticketPath, at: meta.createdAt });
+    }
+    this.emit("agent.cursor", { event: "agent.cursor", ticketId, roleId, agent: roleId, anchor: "ticket.md", ticketPath, at: meta.createdAt });
+    this.log("quick", ticketId, actor, `Quick-dispatched "${title}" to ${roleId}`, roleId, { quick: true, roleId });
     return { ...meta, dir };
   }
 

@@ -62,4 +62,14 @@ describe("execution-guard", () => {
     expect(guard!.isInterruptedSession([{ type: "turn/end", reason: "complete" }])).toBe(false);
     await k.dispose();
   });
+
+  it("defers generic repeat reminders when deferRepeatToHost=true while keeping process-kill and syntax gates", async () => {
+    const guard = new ExecutionGuard({ deferRepeatToHost: true });
+    const args = { command: "mkdir foo && echo hi > foo/a.txt" };
+    for (let i = 0; i < 6; i += 1) {
+      expect((await guard.checkToolCall("s3", "bash", args)).allow).toBe(true);
+    }
+    expect((await guard.checkToolCall("s3", "pwsh", { command: "taskkill /F /IM notepad.exe" })).allow).toBe(false);
+    expect((await guard.checkToolCall("s3", "write", { file_path: "x.json", content: "{" })).allow).toBe(false);
+  });
 });

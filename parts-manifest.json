@@ -5,12 +5,13 @@
     {
       "id": "worktree-isolation",
       "name": "执行隔离工作区",
-      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，以及 16 KiB 长输出防爆盘机制。",
+      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，并自动挂载先验后合与冲突安全中止护栏。",
       "requires": [],
       "provides": [
         "isolation:git-worktree",
         "isolation:shadow-dir",
-        "isolation:none"
+        "isolation:none",
+        "lifecycle:worktree-merge"
       ],
       "standalone": true,
       "path": "parts/worktree-isolation"
@@ -32,9 +33,10 @@
     {
       "id": "knowledge-vault",
       "name": "纯文本知识库",
-      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引。",
+      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引与原生 wb_vault 工具。",
       "requires": [],
       "provides": [
+        "tool:wb_vault",
         "knowledge:memory",
         "knowledge:corpus"
       ],
@@ -43,8 +45,8 @@
     },
     {
       "id": "temporal-pulse",
-      "name": "尾部时间与同步脉冲",
-      "summary": "贴在上下文尾部的时间锚点与跨代理同步脉冲（wb_sync），绝不改写系统提示词、不破坏前缀缓存。",
+      "name": "跨代理同步脉冲",
+      "summary": "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加增量（静默时 0 字节，时钟交由 DSH 原生 dsh-time-context）。",
       "requires": [],
       "provides": [
         "tool:wb_sync",
@@ -97,8 +99,8 @@
     },
     {
       "id": "session-rotation",
-      "name": "无痛会话换班",
-      "summary": "在空闲边界监听上下文压力，自动生成有界交接包与分角色冷启包并原子切换会话，绝不丢记忆。",
+      "name": "分角色冷启交接包",
+      "summary": "按需生成分角色冷启交接包（日常上下文压缩交由 DSH 原生 dsh-compaction-basic，绝不擅自切走人类当前对话窗口）。",
       "requires": [],
       "provides": [
         "rotation:pressure",
@@ -137,11 +139,10 @@
     {
       "id": "execution-guard",
       "name": "轻量机械防线",
-      "summary": "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、重复调用熔断、只读空转熔断、写前真语法检查与崩溃续接。",
+      "summary": "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、写前真语法检查与空转护栏（通用重复调用提醒交由 DSH 原生 dsh-repeat-tool-reminder）。",
       "requires": [],
       "provides": [
         "guard:process-kill",
-        "guard:repeat-breaker",
         "guard:syntax",
         "guard:restart-recover"
       ],
@@ -203,6 +204,47 @@
           "type": "string",
           "description": "Python source code to execute in the persistent interpreter.",
           "required": true
+        }
+      }
+    },
+    {
+      "name": "wb_vault",
+      "partId": "knowledge-vault",
+      "description": "检索或写入纯文本知识库（SQLite FTS5 全文搜索 USER.md / wiki / journal 与挂载语料库）。",
+      "roles": [
+        "coordinator",
+        "worker",
+        "qa"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "search | write | index",
+          "required": true
+        },
+        "query": {
+          "type": "string",
+          "description": "Search keywords (search)."
+        },
+        "topK": {
+          "type": "number",
+          "description": "Max hits to return (search, default 8)."
+        },
+        "sourceGroup": {
+          "type": "string",
+          "description": "Optional source id filter (search)."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Short journal topic (write)."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Plain-text lesson or decision summary (write)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional tag strings (write)."
         }
       }
     },
@@ -286,23 +328,35 @@
     {
       "name": "wb_ticket",
       "partId": "blueprint-board",
-      "description": "Dispatch zero-translation tickets from confirmed blueprint nodes and drive the four-directory board.",
+      "description": "Dispatch confirmed blueprint tickets or 1-step lightweight quick tickets and drive the four-directory board.",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "dispatch | start | rework | intervene | snapshot",
+          "description": "dispatch | quick | start | rework | intervene | snapshot",
           "required": true
         },
         "nodeId": {
           "type": "string",
           "description": "Confirmed blueprint node id (dispatch)."
         },
+        "title": {
+          "type": "string",
+          "description": "Short ticket title (quick)."
+        },
+        "goal": {
+          "type": "string",
+          "description": "Clear concrete goal (quick)."
+        },
+        "verifyHint": {
+          "type": "string",
+          "description": "Optional verification instruction (quick)."
+        },
         "roleId": {
           "type": "string",
-          "description": "Target worker role (dispatch)."
+          "description": "Target worker role (dispatch/quick, default worker.dev)."
         },
         "extraNote": {
           "type": "string",

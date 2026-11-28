@@ -157,6 +157,7 @@ describe("knowledgeVaultPart", () => {
     writeFileSync(join(root, "corpus", "note.txt"), "Rotovap solvent removal.\n");
 
     const sources: KnowledgeSource[] = [];
+    const tools: Array<{ name: string; execute: (args: Record<string, unknown>, ctx: any) => Promise<unknown> }> = [];
     const chassis = {
       signal: controller.signal,
       timeline: {} as WorkbenchChassis["timeline"],
@@ -164,14 +165,14 @@ describe("knowledgeVaultPart", () => {
       registerRole: () => {},
       registerIsolation: () => {},
       registerKnowledge: (source: KnowledgeSource) => sources.push(source),
-      registerTool: () => {},
+      registerTool: (tool: any) => tools.push(tool),
       emit: () => {},
       on: () => () => {},
       getPanels: () => [],
       getRoles: () => [],
       getIsolations: () => [],
       getKnowledgeSources: () => sources,
-      getTools: () => [],
+      getTools: () => tools as any,
     } as WorkbenchChassis;
 
     await knowledgeVaultPart.mount(chassis, {
@@ -189,6 +190,13 @@ describe("knowledgeVaultPart", () => {
     expect(memoryHits.some((hit) => hit.locator === "wiki/alpha.md")).toBe(true);
     const corpusHits = await sources[1].query("Rotovap");
     expect(corpusHits.some((hit) => hit.source === "chem")).toBe(true);
+
+    const vaultTool = tools.find((t) => t.name === "wb_vault");
+    expect(vaultTool).toBeDefined();
+    await vaultTool!.execute({ action: "write", topic: "acp-lesson", summary: "Always inject MCP per-session" }, { workspaceDir: root });
+    const searchRes = (await vaultTool!.execute({ action: "search", query: "per-session" }, { workspaceDir: root })) as { count: number; hits: Array<{ snippet: string }> };
+    expect(searchRes.count).toBeGreaterThan(0);
+    expect(searchRes.hits[0].snippet).toMatch(/per.*session/i);
 
     controller.abort();
   });

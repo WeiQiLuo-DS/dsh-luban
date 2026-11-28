@@ -1,10 +1,6 @@
-/**
- * Idempotent session orchestration: bind a host session to the coordinator role,
- * spawn the worker once, and lazily spawn / reuse one black-box QA session only
- * after the first ticket reaches in-review. Every decision derives from the
- * session state file plus the current role/runtime registries.
- */
+/** Idempotent session orchestration: bind host coordinator, spawn worker, lazily spawn black-box QA. */
 import { isAbsolute, join, resolve } from "node:path";
+import { prepareTicketWorkdirs } from "./isolation.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
 import { scanBacklogTickets, scanReviewTickets } from "./tickets.ts";
@@ -215,7 +211,8 @@ export class SessionOrchestrator {
       this.recordFailure(target.failure);
       return;
     }
-    const failure = await notifyTickets(target.driver, target.driverId, this.workerRoleId, worker.sessionId, pending, this.spawnTimeoutMs, "steer", "worker");
+    const prepared = await prepareTicketWorkdirs(pending, target.role, this.options.workspaceDir, this.options.getWorkerPrepHooks?.() ?? []);
+    const failure = await notifyTickets(target.driver, target.driverId, this.workerRoleId, worker.sessionId, prepared, this.spawnTimeoutMs, "steer", "worker");
     if (failure) {
       result.failed.push(failure);
       this.recordFailure(failure);

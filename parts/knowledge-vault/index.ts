@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { KnowledgeHit, KnowledgeSource, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
+import { registerVaultTool } from "./tool.ts";
 
 const MEMORY_SOURCE = "builtin.memory";
 const DEFAULT_USER_MAX = 4_000, DEFAULT_JOURNAL_MAX = 8_000, DEFAULT_WINDOW_HOURS = 48, DEFAULT_TOP_K = 8;
@@ -267,15 +268,16 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
 export const knowledgeVaultPart: PartDefinition = {
   id: "knowledge-vault",
   name: "纯文本知识库",
-  summary: "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引。",
+  summary: "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引与原生 wb_vault 工具。",
   requires: [],
-  provides: ["knowledge:memory", "knowledge:corpus"],
+  provides: ["tool:wb_vault", "knowledge:memory", "knowledge:corpus"],
   standalone: true,
   async mount(chassis: WorkbenchChassis, env: PartEnv) {
     const corpusDirs = normalizeCorpusDirs(env.config.corpusDirs);
     const memoryDir = typeof env.config.memoryDir === "string" && env.config.memoryDir.trim()
       ? env.config.memoryDir : join(env.homeDir, "memory");
     const vault = createKnowledgeVault({ memoryDir, corpusDirs });
+    registerVaultTool(chassis, vault);
     chassis.registerKnowledge({
       id: MEMORY_SOURCE, name: "Personal Memory", kind: "memory",
       getIndex: () => vault.getWikiIndex(),

@@ -1,10 +1,19 @@
 /** Read-only projection of tickets/in-review plus the prompts handed to spawned roles. */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RoleProvider } from "../../core/contracts.ts";
 import type { ReviewTicket } from "./types.ts";
 
 const SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function readTicketWorkDir(ticketDir: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(ticketDir, "meta.json"), "utf8")) as { workDir?: unknown };
+    return typeof raw.workDir === "string" && raw.workDir.trim() ? raw.workDir.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function scanReviewTickets(ticketsRoot: string, workspaceDir: string): ReviewTicket[] {
   const dir = join(ticketsRoot, "in-review");
@@ -25,10 +34,12 @@ export function scanReviewTickets(ticketsRoot: string, workspaceDir: string): Re
     }
     const ticketPath = join(ticketDir, "ticket.md");
     const guidePath = join(ticketDir, "usage-guide.md");
+    const workDir = readTicketWorkDir(ticketDir);
     tickets.push({
       ticketId: name,
       ticketPath: relative(workspaceDir, ticketPath).replaceAll("\\", "/"),
       usageGuidePath: relative(workspaceDir, guidePath).replaceAll("\\", "/"),
+      ...(workDir ? { workDir } : {}),
       stamp: `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`,
     });
   }
@@ -77,7 +88,7 @@ export function workerTicketMessage(tickets: readonly ReviewTicket[]): string {
     "你有新的派发工单待执行（你对代码现场拥有实现主权，请先通读工单与其中的原型直链，先调 wb_ticket(action='start') 接单，完成后跑通校验并调 wb_submit 交卷，切勿直接向人类弹窗提问）：",
   ];
   for (const ticket of tickets) {
-    lines.push(`- ${ticket.ticketId}: ${ticket.ticketPath}`);
+    lines.push(`- ${ticket.ticketId}: ${ticket.ticketPath}${ticket.workDir ? ` (隔离工作区: ${ticket.workDir})` : ""}`);
   }
   return lines.join("\n");
 }
@@ -90,6 +101,7 @@ export function ticketMessage(tickets: readonly ReviewTicket[]): string {
     lines.push(`- ${ticket.ticketId}`);
     lines.push(`  ticket: ${ticket.ticketPath}`);
     lines.push(`  usage guide: ${ticket.usageGuidePath}`);
+    if (ticket.workDir) lines.push(`  worktree (verify before merge): ${ticket.workDir}`);
   }
   return lines.join("\n");
 }

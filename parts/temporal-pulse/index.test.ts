@@ -281,4 +281,26 @@ describe("TemporalPulseTracker (stale drafts)", () => {
     );
     expect(pulse).toContain("<stale-drafts>");
   });
+
+  it("wires onToolResult with zero-byte idle delta and delivers only unread wb_sync messages", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    const hooks = kernel.getChassis().getToolResultHooks?.() ?? [];
+    expect(hooks).toHaveLength(1);
+
+    // Silent when no unread sync events exist (0 bytes — clock belongs to DSH native dsh-time-context)
+    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" })).toBe("");
+
+    await kernel.handleTool(
+      "wb_sync",
+      { to: "@qa", topic: "ready", message: "Worktree build green" },
+      { actor: "@worker-1", role: "worker" },
+    );
+    const delta = await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" });
+    expect(delta).toContain("<sync-pulse>");
+    expect(delta).toContain("Worktree build green");
+    expect(delta).not.toContain("now=");
+    // Already read -> 0 bytes again
+    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" })).toBe("");
+  });
 });
