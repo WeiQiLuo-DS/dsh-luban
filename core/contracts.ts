@@ -31,13 +31,47 @@ export interface RoleProvider {
   };
   knowledgeMounts?: string[];
   runtime: {
+    driver?: string;
     preset?: string;
+    model?: { provider?: string; model: string; reasoningEffort?: string };
     isolation: string;
     preCheck?: string[];
   };
   workflowSteps?: string[];
   rules: string[];
   qaHint: string;
+}
+
+export interface AgentSessionHandle {
+  sessionId: string;
+  driverId: string;
+  roleId: string;
+  meta?: Record<string, unknown>;
+}
+
+/** Generic outbound driver for any agent runtime (built-in DSH session, ACP, CLI, or remote). */
+export interface AgentRuntimeDriver {
+  id: string;
+  name: string;
+  isAvailable: () => Promise<boolean> | boolean;
+  spawn: (opts: {
+    roleId: string;
+    title: string;
+    cwd: string;
+    systemPrompt?: string;
+    model?: { provider?: string; model: string; reasoningEffort?: string };
+    tools?: { allow?: string[]; deny?: string[] };
+  }) => Promise<AgentSessionHandle>;
+  send: (
+    sessionId: string,
+    content: string,
+    mode?: "queue" | "steer",
+  ) => Promise<{ accepted: boolean; reply?: string }>;
+  subscribe?: (
+    sessionId: string,
+    onEvent: (ev: { type: string; payload: unknown }) => void,
+  ) => () => void;
+  stop: (sessionId: string) => Promise<void>;
 }
 
 export interface IsolationHandle {
@@ -152,6 +186,7 @@ export interface WorkbenchChassis {
   readonly timeline: TimelineReaderWriter;
   registerPanel: (panel: PanelProvider) => void;
   registerRole: (role: RoleProvider) => void;
+  registerRuntime?: (driver: AgentRuntimeDriver) => void;
   registerIsolation: (driver: IsolationDriver) => void;
   registerKnowledge: (source: KnowledgeSource) => void;
   registerTool: (tool: WorkbenchToolDef) => void;
@@ -159,6 +194,7 @@ export interface WorkbenchChassis {
   on: (event: string, listener: (payload: unknown) => void) => () => void;
   getPanels: () => PanelProvider[];
   getRoles: () => RoleProvider[];
+  getRuntimes?: () => AgentRuntimeDriver[];
   getIsolations: () => IsolationDriver[];
   getKnowledgeSources: () => KnowledgeSource[];
   getTools: () => WorkbenchToolDef[];

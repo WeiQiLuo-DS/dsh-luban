@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  AgentRuntimeDriver,
   IsolationDriver,
   KernelRuntime,
   KnowledgeSource,
@@ -33,6 +34,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
 
   const panels = new Map<string, PanelProvider>();
   const roles = new Map<string, RoleProvider>();
+  const runtimes = new Map<string, AgentRuntimeDriver>();
   const isolations = new Map<string, IsolationDriver>();
   const knowledge = new Map<string, KnowledgeSource>();
   const tools = new Map<string, WorkbenchToolDef>();
@@ -45,6 +47,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     timeline,
     registerPanel: (p) => panels.set(p.id, p),
     registerRole: (r) => roles.set(r.id, r),
+    registerRuntime: (d) => runtimes.set(d.id, d),
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
     registerTool: (t) => tools.set(t.name, t),
@@ -63,6 +66,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     },
     getPanels: () => [...panels.values()],
     getRoles: () => [...roles.values()],
+    getRuntimes: () => [...runtimes.values()],
     getIsolations: () => [...isolations.values()],
     getKnowledgeSources: () => [...knowledge.values()],
     getTools: () => [...tools.values()],
@@ -103,6 +107,12 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     async handleTool(name, args, callCtx) {
       const tool = tools.get(name);
       if (!tool) throw new Error(`Unknown workbench tool: ${name}`);
+      const role = callCtx?.role;
+      if (role === "coordinator" || role === "worker" || role === "qa") {
+        if (!tool.roles.includes(role)) {
+          throw new Error(`Tool "${name}" is not available to role "${role}"`);
+        }
+      }
       return tool.execute(args, {
         actor: callCtx?.actor,
         role: callCtx?.role,
