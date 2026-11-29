@@ -337,7 +337,7 @@ const loadOverlay = () => {
 
 describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
   it("ships zero ESM syntax, registers both native slots, and never renders the old four-grid modal", () => {
-    const { source, registration, urls, FakeEventSource, listeners } = loadOverlay();
+    const { source, registration, urls, FakeEventSource, storage, listeners } = loadOverlay();
     expect(source).not.toMatch(/^\s*(?:import|export)\b/m);
     expect(source).not.toContain("import(");
     expect(registration.id).toBe("dsh-workbench-v2");
@@ -582,5 +582,33 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(find(dataTree, (node) => node.props?.["data-cursor-anchor"] === "ticket:T-0001")).toBeDefined();
     expect(source).not.toContain('"/intervene"');
     expect(source).toContain('"/tool"');
+
+    // Draggable workbench capsule: dragging > 5px moves anchor, saves to localStorage, suppresses accidental toggle, and flips drawer when top-left.
+    internals.store.set({ drawerOpen: false });
+    const capBtn = find(injected[0].component(), (node) => node.props?.["data-dsh-workbench-capsule"] === "true");
+    expect(capBtn?.props?.onPointerDown).toBeTypeOf("function");
+    (capBtn!.props!.onPointerDown as (ev: unknown) => void)({
+      clientX: 1300,
+      clientY: 800,
+      button: 0,
+      currentTarget: { getBoundingClientRect: () => ({ left: 1320, top: 790 }) },
+    });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 120, clientY: 90 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+    const savedCapsuleRaw = storage.get("dsh-workbench-v2.capsule.pos.v1");
+    expect(savedCapsuleRaw).toBeTruthy();
+    const savedCapsule = JSON.parse(savedCapsuleRaw!);
+    expect(savedCapsule.x).toBeLessThan(300);
+    expect(savedCapsule.y).toBeLessThan(200);
+    // Click right after drag must NOT accidentally pop drawer open
+    (capBtn!.props!.onClick as () => void)();
+    expect(find(injected[0].component(), (node) => node.props?.["data-dsh-workbench-drawer"] === "true")).toBeUndefined();
+    // Opening drawer while top-left flips drawer below & left-aligned
+    internals.store.set({ drawerOpen: true });
+    const flippedTree = injected[0].component();
+    const anchorEl = find(flippedTree, (node) => node.props?.["data-dsh-capsule-anchor"] === "true");
+    expect(anchorEl?.props?.style).toMatchObject({ left: `${savedCapsule.x}px`, top: `${savedCapsule.y}px`, right: "auto", bottom: "auto" });
+    const flippedDrawer = find(flippedTree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true");
+    expect(flippedDrawer?.props?.style).toMatchObject({ top: "calc(100% + 8px)", left: 0 });
   });
 });

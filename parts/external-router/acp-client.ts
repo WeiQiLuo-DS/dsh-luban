@@ -9,6 +9,7 @@ import {
   type ApprovalHandler,
 } from "./acp-permissions.ts";
 import { resolveNodeBinary, type CliRouterProfile } from "./profiles.ts";
+import { buildChildProxyEnv, normalizeAcpUsage } from "./proxy-env.ts";
 import {
   formatAcpToolCall,
   formatAcpToolUpdate,
@@ -103,7 +104,7 @@ export class AcpSessionPool {
     const cwd = this.getWorkspaceDir();
     const apiBase = this.getApiBase();
     const args = profile.extraArgs?.length ? [...profile.extraArgs] : ["acp", "--stdio"];
-    const env: NodeJS.ProcessEnv = { ...process.env, ...(apiBase ? { DSH_WORKBENCH_API: apiBase } : {}) };
+    const env = buildChildProxyEnv(process.env, apiBase ? { DSH_WORKBENCH_API: apiBase } : {});
     const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary);
     const proc = isWinBatch
       ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
@@ -226,6 +227,7 @@ export class AcpSessionPool {
     let blockIdx = -1;
     let active: { index: number; type: "text" | "reasoning"; text: string } | null = null;
     let emittedText = "";
+    let lastUsageUsed = 0;
     const toolSeen = new Map<string, string>();
     const closeActive = () => {
       if (!active) return;
@@ -270,6 +272,9 @@ export class AcpSessionPool {
         } else if (kind === "agent_message_chunk") {
           const text = String((upd.content as { text?: string } | undefined)?.text ?? "");
           if (text) { ensureBlock("text"); active!.text += text; emittedText += text; push({ type: "text-delta", index: active!.index, text }); }
+        } else if (kind === "usage_update") {
+          const used = Number(upd.used ?? 0);
+          if (Number.isFinite(used) && used > 0) lastUsageUsed = used;
         }
       };
 
@@ -297,13 +302,8 @@ export class AcpSessionPool {
             push({ type: "text-delta", index: active!.index, text: msg });
           }
           closeActive();
-          const u = promptResult?.usage as Record<string, unknown> | undefined;
-          if (u && typeof u === "object") {
-            const inputTokens = Number(u.inputTokens ?? u.input_tokens ?? 0);
-            const outputTokens = Number(u.outputTokens ?? u.output_tokens ?? 0);
-            const cacheReadTokens = Number(u.cachedReadTokens ?? u.cacheReadTokens ?? 0);
-            push({ type: "usage", usage: { inputTokens, outputTokens, ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}), totalTokens: Number(u.totalTokens ?? inputTokens + outputTokens) } });
-          }
+          const usage = normalizeAcpUsage(promptResult?.usage as Record<string, unknown> | undefined, lastUsageUsed);
+          if (usage) push({ type: "usage", usage });
           push({ type: "finish", reason: { kind: signal?.aborted ? "aborted" : "stop" } });
           push(null);
         });

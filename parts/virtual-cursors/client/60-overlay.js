@@ -18,13 +18,17 @@ function Overlay() {
   useEffect(function () { connectEvents(); loadState(); }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
+  var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;
+  var anchorStyle = anchorPos
+    ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
+    : undefined;
   return h("div", {
     className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
     style: { position: "fixed", inset: 0, pointerEvents: "none", background: "transparent", overflow: "hidden", zIndex: 2147483000 },
   },
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
-  h("div", { className: "wb-drawer-anchor" }, drawer(state), capsule(state)),
+  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 

@@ -72,7 +72,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
     color: "#3b66f5",
     promptInjection: "You plan, shape blueprints, and dispatch tickets. You never edit project source code.",
     tools: {
-      allow: ["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "read", "glob", "grep", "read_image", "web_search", "web_fetch", "ask_user_question", "skill", "todo_write", "list_agents", "wait_agent", "job_list", "job_output", "get_goal", "working_directory"],
+      allow: ["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault", "read", "glob", "grep", "read_image", "web_search", "web_fetch", "ask_user_question", "skill", "todo_write", "list_agents", "wait_agent", "job_list", "job_output", "get_goal", "working_directory"],
       deny: ["write", "edit", "apply_patch", "multi_edit", "create_file", "delete_file", "move_file", "pwsh", "shell", "bash", "powershell", "terminal", "exec", "exec_command", "run_shell", "run_command", "python", "wb_python", "subagent", "subagent_fork", "workflow"],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],

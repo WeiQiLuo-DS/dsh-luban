@@ -20,7 +20,16 @@ function drawer(state) {
   var isAmbient = function (p) { return p && p.id === "virtual-cursors"; };
   var core = groups.core.filter(function (p) { return !isAmbient(p); }).map(function (p) { return panelSpec(p.id) || p; }).filter(Boolean);
   var ext = groups.ext.filter(function (p) { return !isAmbient(p); }).map(function (p) { return panelSpec(p.id) || p; }).filter(Boolean);
-  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单" },
+  var drawerStyle = {};
+  if (state.capsulePos) {
+    var vp = viewport();
+    var pos = clampCapsulePos(state.capsulePos);
+    if (pos.y < vp.h / 2) { drawerStyle.top = "calc(100% + 8px)"; drawerStyle.bottom = "auto"; }
+    else { drawerStyle.bottom = "calc(100% + 8px)"; drawerStyle.top = "auto"; }
+    if (pos.x < vp.w / 2) { drawerStyle.left = 0; drawerStyle.right = "auto"; }
+    else { drawerStyle.right = 0; drawerStyle.left = "auto"; }
+  }
+  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单", style: drawerStyle },
     h("div", { className: "wb-drawer-head" },
       h("span", null, "核心面板"),
       h("button", {
@@ -51,9 +60,12 @@ function capsule(state) {
   return h("button", {
     type: "button", className: "wb-capsule", "data-dsh-workbench-capsule": "true",
     "data-open": state.drawerOpen ? "true" : "false",
-    title: state.drawerOpen ? "收起工作台选单" : "打开工作台选单（不会遮挡聊天区）",
+    "data-drag": state.capsuleDragging ? "true" : "false",
+    title: state.drawerOpen ? "收起工作台选单 · 按住可随意拖动位置" : "打开工作台选单 · 按住可随意拖动位置",
     "aria-expanded": state.drawerOpen ? "true" : "false",
+    onPointerDown: beginCapsuleDrag,
     onClick: function () {
+      if (Date.now() - capsuleDragMovedAt < 250) return;
       var next = !store.get().drawerOpen;
       store.set({ drawerOpen: next });
       if (next) { connectEvents(); loadState(); loadParts(); }

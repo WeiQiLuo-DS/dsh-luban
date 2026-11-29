@@ -133,6 +133,45 @@ function setPanelRect(id, rect) {
   store.set({ panels: next });
 }
 
+var capsuleDragMovedAt = 0;
+
+function beginCapsuleDrag(ev) {
+  if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
+  if (ev.button !== undefined && ev.button !== 0) return;
+  var sx = ev.clientX;
+  var sy = ev.clientY;
+  var curPos = store.get().capsulePos;
+  var startX = curPos ? curPos.x : null;
+  var startY = curPos ? curPos.y : null;
+  if (startX === null || startY === null) {
+    var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function"
+      ? ev.currentTarget.getBoundingClientRect()
+      : null;
+    var vp = viewport();
+    startX = rect ? rect.left : (vp.w - 116);
+    startY = rect ? rect.top : (vp.h - 108);
+  }
+  var moved = false;
+  function move(n) {
+    var dx = n.clientX - sx;
+    var dy = n.clientY - sy;
+    if (!moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+    moved = true;
+    store.set({ capsulePos: clampCapsulePos({ x: startX + dx, y: startY + dy }), capsuleDragging: true });
+  }
+  function up() {
+    if (moved) {
+      capsuleDragMovedAt = Date.now();
+      saveCapsulePos(store.get().capsulePos);
+      store.set({ capsuleDragging: false });
+    }
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  }
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
 function beginDrag(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
   var panel = store.get().panels[id];

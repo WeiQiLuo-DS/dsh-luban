@@ -188,13 +188,14 @@ function buildDshAdapter(
     },
     async resolveModel(provider, model) {
       const entry = await resolveEntry(model);
+      const defaultCtx = /gemini/i.test(model) ? 1_048_576 : 200_000;
       return {
         provider,
         id: model,
         name: entry.name || model,
         ...(entry.description ? { description: entry.description } : {}),
         inputModalities: [...modalities],
-        context: { contextWindow: entry.contextWindow ?? 200_000 },
+        context: { contextWindow: entry.contextWindow ?? defaultCtx },
         defaultMaxTokens: entry.maxTokens ?? 16_384,
       };
     },

@@ -26,6 +26,7 @@ var URLS = {
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
+var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
 var Z_BASE = 2147483001;
 var MIN_W = 280;
 var MIN_H = 200;
@@ -102,6 +103,30 @@ function anchorPoint(id) {
   var r = n.getBoundingClientRect();
   return { x: r.left + Math.min(10, (r.width || 0) / 2), y: r.top + Math.min(10, (r.height || 0) / 2) };
 }
+function clampCapsulePos(pos) {
+  var vp = viewport();
+  return {
+    x: clamp(Math.round(pos.x), 8, Math.max(8, vp.w - 108)),
+    y: clamp(Math.round(pos.y), 8, Math.max(8, vp.h - 40)),
+  };
+}
+function loadCapsulePos() {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    var raw = localStorage.getItem(CAPSULE_POS_KEY);
+    if (!raw) return null;
+    var p = JSON.parse(raw);
+    if (p && typeof p.x === "number" && typeof p.y === "number") return clampCapsulePos(p);
+  } catch (e) {}
+  return null;
+}
+function saveCapsulePos(pos) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (pos) localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify({ x: pos.x, y: pos.y }));
+    else localStorage.removeItem(CAPSULE_POS_KEY);
+  } catch (e) {}
+}
 function tsLabel(v) {
   var d = new Date(timeOf(v, Date.now()));
   var p = function (n) { return (n < 10 ? "0" : "") + n; };
@@ -113,12 +138,13 @@ var CSS_TEXT = [
   ".dsh-wb-root{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2147483000;font-family:inherit;color:var(--dsw-alias-label-primary,#1f2329);-webkit-font-smoothing:antialiased}",
   ".dsh-wb-root *{box-sizing:border-box}",
   ".dsh-wb-root button{font-family:inherit}",
-  ".wb-drawer-anchor{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:auto;z-index:2147483009}",
-  ".wb-capsule{display:flex;align-items:center;gap:6px;padding:6px 13px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(255,255,255,.9);backdrop-filter:blur(10px) saturate(1.4);-webkit-backdrop-filter:blur(10px) saturate(1.4);box-shadow:0 6px 18px rgba(16,24,40,.1);color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background .14s,box-shadow .14s,color .14s}",
+  ".wb-drawer-anchor{position:fixed;right:18px;bottom:72px;display:inline-flex;align-items:center;pointer-events:auto;z-index:2147483009}",
+  ".wb-capsule{display:flex;align-items:center;gap:6px;padding:6px 13px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(255,255,255,.9);backdrop-filter:blur(10px) saturate(1.4);-webkit-backdrop-filter:blur(10px) saturate(1.4);box-shadow:0 6px 18px rgba(16,24,40,.1);color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:12px;font-weight:500;cursor:grab;user-select:none;touch-action:none;transition:background .14s,box-shadow .14s,color .14s}",
+  ".wb-capsule[data-drag=true]{cursor:grabbing;transition:none}",
   ".wb-capsule:hover{background:rgba(255,255,255,.99);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 10px 26px rgba(16,24,40,.16)}",
   ".wb-capsule[data-open=true]{background:rgba(255,255,255,.99);color:var(--dsw-alias-label-primary,#1f2329);border-color:rgba(51,112,255,.4)}",
   ".wb-count{min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-label-link,#3370ff);color:#fff;font-size:10.5px;font-weight:600;display:flex;align-items:center;justify-content:center}",
-  ".wb-drawer{width:300px;max-height:min(70vh,640px);overflow:auto;padding:11px;display:flex;flex-direction:column;gap:9px;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.98);backdrop-filter:blur(16px) saturate(1.6);-webkit-backdrop-filter:blur(16px) saturate(1.6);box-shadow:0 18px 46px rgba(16,24,40,.17),0 4px 12px rgba(16,24,40,.07);animation:wb-in .16s ease-out}",
+  ".wb-drawer{position:absolute;bottom:calc(100% + 8px);right:0;width:300px;max-height:min(70vh,640px);overflow:auto;padding:11px;display:flex;flex-direction:column;gap:9px;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.98);backdrop-filter:blur(16px) saturate(1.6);-webkit-backdrop-filter:blur(16px) saturate(1.6);box-shadow:0 18px 46px rgba(16,24,40,.17),0 4px 12px rgba(16,24,40,.07);animation:wb-in .16s ease-out}",
   "@keyframes wb-in{from{opacity:0;transform:translateY(6px) scale(.995)}to{opacity:1;transform:none}}",
   ".wb-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
@@ -242,6 +268,8 @@ var toastTimer = null;
 var store = (function () {
   var state = {
     drawerOpen: false,
+    capsulePos: loadCapsulePos(),
+    capsuleDragging: false,
     panels: {},
     zTop: Z_BASE,
     catalog: [],
@@ -531,8 +559,17 @@ function togglePart(partId, enabled) {
 }
 function bindCurrentProject() {
   store.set({ busyId: "__bind__", notice: "" });
-  postJson(URLS.bind, { workspaceDir: store.get().workspaceDir || undefined }).then(function (res) {
-    store.set({ busyId: null, notice: res && res.ok ? "已绑定当前工程主控会话：" + (res.sessionId || "") : "绑定返回异常" });
+  postJson(URLS.bind, {}).then(function (res) {
+    var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
+    var confTip = res && res.confined && res.confined.applied
+      ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）")
+      : "";
+    store.set({
+      busyId: null,
+      workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
+      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常",
+    });
+    if (res && res.ok) loadState();
   }).catch(function (err) { store.set({ busyId: null, notice: "绑定失败：" + String((err && err.message) || err) }); });
 }
 function seedExamples() {
@@ -809,6 +846,45 @@ function setPanelRect(id, rect) {
   store.set({ panels: next });
 }
 
+var capsuleDragMovedAt = 0;
+
+function beginCapsuleDrag(ev) {
+  if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
+  if (ev.button !== undefined && ev.button !== 0) return;
+  var sx = ev.clientX;
+  var sy = ev.clientY;
+  var curPos = store.get().capsulePos;
+  var startX = curPos ? curPos.x : null;
+  var startY = curPos ? curPos.y : null;
+  if (startX === null || startY === null) {
+    var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function"
+      ? ev.currentTarget.getBoundingClientRect()
+      : null;
+    var vp = viewport();
+    startX = rect ? rect.left : (vp.w - 116);
+    startY = rect ? rect.top : (vp.h - 108);
+  }
+  var moved = false;
+  function move(n) {
+    var dx = n.clientX - sx;
+    var dy = n.clientY - sy;
+    if (!moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+    moved = true;
+    store.set({ capsulePos: clampCapsulePos({ x: startX + dx, y: startY + dy }), capsuleDragging: true });
+  }
+  function up() {
+    if (moved) {
+      capsuleDragMovedAt = Date.now();
+      saveCapsulePos(store.get().capsulePos);
+      store.set({ capsuleDragging: false });
+    }
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  }
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
 function beginDrag(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
   var panel = store.get().panels[id];
@@ -915,7 +991,16 @@ function drawer(state) {
   var isAmbient = function (p) { return p && p.id === "virtual-cursors"; };
   var core = groups.core.filter(function (p) { return !isAmbient(p); }).map(function (p) { return panelSpec(p.id) || p; }).filter(Boolean);
   var ext = groups.ext.filter(function (p) { return !isAmbient(p); }).map(function (p) { return panelSpec(p.id) || p; }).filter(Boolean);
-  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单" },
+  var drawerStyle = {};
+  if (state.capsulePos) {
+    var vp = viewport();
+    var pos = clampCapsulePos(state.capsulePos);
+    if (pos.y < vp.h / 2) { drawerStyle.top = "calc(100% + 8px)"; drawerStyle.bottom = "auto"; }
+    else { drawerStyle.bottom = "calc(100% + 8px)"; drawerStyle.top = "auto"; }
+    if (pos.x < vp.w / 2) { drawerStyle.left = 0; drawerStyle.right = "auto"; }
+    else { drawerStyle.right = 0; drawerStyle.left = "auto"; }
+  }
+  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单", style: drawerStyle },
     h("div", { className: "wb-drawer-head" },
       h("span", null, "核心面板"),
       h("button", {
@@ -946,9 +1031,12 @@ function capsule(state) {
   return h("button", {
     type: "button", className: "wb-capsule", "data-dsh-workbench-capsule": "true",
     "data-open": state.drawerOpen ? "true" : "false",
-    title: state.drawerOpen ? "收起工作台选单" : "打开工作台选单（不会遮挡聊天区）",
+    "data-drag": state.capsuleDragging ? "true" : "false",
+    title: state.drawerOpen ? "收起工作台选单 · 按住可随意拖动位置" : "打开工作台选单 · 按住可随意拖动位置",
     "aria-expanded": state.drawerOpen ? "true" : "false",
+    onPointerDown: beginCapsuleDrag,
     onClick: function () {
+      if (Date.now() - capsuleDragMovedAt < 250) return;
       var next = !store.get().drawerOpen;
       store.set({ drawerOpen: next });
       if (next) { connectEvents(); loadState(); loadParts(); }
@@ -1221,13 +1309,17 @@ function Overlay() {
   useEffect(function () { connectEvents(); loadState(); }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
+  var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;
+  var anchorStyle = anchorPos
+    ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
+    : undefined;
   return h("div", {
     className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
     style: { position: "fixed", inset: 0, pointerEvents: "none", background: "transparent", overflow: "hidden", zIndex: 2147483000 },
   },
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
-  h("div", { className: "wb-drawer-anchor" }, drawer(state), capsule(state)),
+  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 
@@ -1287,6 +1379,7 @@ module.exports = {
     allocateRect: allocateRect, applySurface: applySurface, panelSpec: panelSpec,
     freeRectFor: freeRectFor,
     drawerPanels: drawerPanels, beginDrag: beginDrag, beginResize: beginResize,
+    beginCapsuleDrag: beginCapsuleDrag,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
   },
 };

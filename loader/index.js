@@ -310,6 +310,7 @@ export function apply(ctx, config = {}) {
   let pool = null;
   const pendingSpawns = [];
   const sessionRoleCache = new Map();
+  const confinedAgentRoles = new WeakMap();
   if (!globalThis[STABLE_LLM_KEY]) globalThis[STABLE_LLM_KEY] = new Map();
   const llmAdapterHandles = globalThis[STABLE_LLM_KEY];
 
@@ -321,6 +322,73 @@ export function apply(ctx, config = {}) {
     ctx?.root?.get?.("approval") ?? ctx?.get?.("approval") ?? null;
   const resolveAgentsService = () =>
     ctx?.root?.get?.("agents") ?? ctx?.get?.("agents") ?? null;
+
+  function findLiveAgent(sidHint) {
+    const agentsSvc = resolveAgentsService();
+    if (!agentsSvc || typeof agentsSvc.list !== "function") return null;
+    let list = [];
+    try { list = agentsSvc.list(); } catch { return null; }
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const hint = typeof sidHint === "string" ? sidHint.trim() : "";
+    if (hint) {
+      const exact = list.find((a) => a?.session?.id === hint);
+      if (exact) return exact;
+    }
+    if (lastHostSessionId) {
+      const byLast = list.find((a) => a?.session?.id === lastHostSessionId);
+      if (byLast) return byLast;
+    }
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const a = list[i];
+      const id = a?.session?.id;
+      const role = typeof id === "string" ? sessionRoleCache.get(id) : undefined;
+      if (role && role !== "coordinator") continue;
+      if (a?.session?.id) return a;
+    }
+    return list[list.length - 1] ?? null;
+  }
+
+  function applyConfinementOnce(kernel, agent, roleId) {
+    if (!kernel || typeof kernel.confineAgent !== "function" || !agent || !roleId) {
+      return { applied: false, alreadyConfined: false, denied: [], skipped: [] };
+    }
+    const prev = confinedAgentRoles.get(agent);
+    if (prev && prev.roleId === roleId) {
+      return { applied: true, alreadyConfined: true, denied: prev.denied, skipped: [] };
+    }
+    try {
+      const res = kernel.confineAgent(agent, roleId);
+      if (res?.applied) confinedAgentRoles.set(agent, { roleId, denied: res.denied ?? [] });
+      return { ...(res ?? { applied: false, denied: [], skipped: [] }), alreadyConfined: false };
+    } catch {
+      return { applied: false, alreadyConfined: false, denied: [], skipped: [] };
+    }
+  }
+
+  function confineAgentWhenReady(entry, agent, roleIdOrLookup) {
+    const run = () => {
+      const k = entry?.loader?.getKernel?.();
+      if (!k) return;
+      const roleId = typeof roleIdOrLookup === "function" ? roleIdOrLookup(k) : roleIdOrLookup;
+      if (roleId) applyConfinementOnce(k, agent, roleId);
+    };
+    if (entry?.loader?.getKernel?.()) run();
+    else if (entry?.startPromise) void entry.startPromise.then(run).catch(() => {});
+  }
+
+  function confineAlreadyLiveBoundAgents(kernel) {
+    if (!kernel || typeof kernel.resolveRoleForSession !== "function") return;
+    const agentsSvc = resolveAgentsService();
+    if (!agentsSvc || typeof agentsSvc.list !== "function") return;
+    let list = [];
+    try { list = agentsSvc.list(); } catch { return; }
+    for (const agent of list) {
+      const sid = agent?.session?.id;
+      if (typeof sid !== "string" || !sid.trim()) continue;
+      const role = kernel.resolveRoleForSession(sid.trim());
+      if (role) applyConfinementOnce(kernel, agent, role.id);
+    }
+  }
 
   async function requestHostApproval(req) {
     const approvalSvc = resolveApprovalService();
@@ -452,7 +520,7 @@ export function apply(ctx, config = {}) {
     return hostSessionRuntime;
   };
 
-  const buildBootOpts = (wsDir, cfg = readUserConfig(configPath)) => ({
+  const buildBootOpts = (wsDir, cfg = readUserConfig(configPath), isPrimary = false) => ({
     workspaceDir: wsDir,
     disabledParts: cfg.disabledParts,
     sessionRuntime: resolveSessionRuntime() ?? undefined,
@@ -464,7 +532,7 @@ export function apply(ctx, config = {}) {
       ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
-      getWorkspaceDir: () => wsDir,
+      getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
       getAttachments: resolveAttachmentsService,
       requestApproval: requestHostApproval,
     },
@@ -545,7 +613,7 @@ export function apply(ctx, config = {}) {
       if (enabled) set.delete(partId); else set.add(partId);
       const next = { ...cur, disabledParts: [...set] };
       writeUserConfig(configPath, next);
-      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next));
+      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir));
       const k = pool.resolveEntry().loader.getKernel();
       return { ok: true, partId, enabled, parts: k ? k.listParts() : [] };
     },
@@ -558,24 +626,44 @@ export function apply(ctx, config = {}) {
       };
       if (next.workspaceDir) pool.setActiveWorkspaceDir(next.workspaceDir);
       writeUserConfig(configPath, next);
-      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next));
+      await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir));
       if (body.seedDropin === true) pool.resolveEntry().loader.getKernel()?.seedDropinExamples?.();
       return { ok: true, config: next, workspaceDir: pool.getActiveWorkspaceDir() };
     },
     async bindProject(body) {
       const rt = resolveSessionRuntime();
-      const wsDir = typeof body.workspaceDir === "string" && body.workspaceDir.trim()
-        ? pool.setActiveWorkspaceDir(body.workspaceDir.trim())
-        : pool.getActiveWorkspaceDir();
+      const liveAgent = findLiveAgent(body?.sessionId);
+      const liveSid = typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() ? liveAgent.session.id.trim() : "";
+      const liveCwd = resolveMainWorkspace(liveAgent?.session?.cwd ?? liveAgent?.session?.header?.cwd);
+      const explicitWs = typeof body?.workspaceDir === "string" && body.workspaceDir.trim() ? body.workspaceDir.trim() : "";
+      const wsDir = explicitWs
+        ? pool.setActiveWorkspaceDir(explicitWs)
+        : (liveCwd ? pool.setActiveWorkspaceDir(liveCwd) : pool.getActiveWorkspaceDir());
       const entry = pool.ensureWorkspace(wsDir);
       if (entry.startPromise) await entry.startPromise;
-      if (rt) entry.loader.getKernel()?.getChassis?.()?.registerRuntime?.(rt);
-      const sid = (typeof body.sessionId === "string" && body.sessionId.trim()) || lastHostSessionId || `dsh-human-${Date.now()}`;
+      const kernel = entry.loader.getKernel();
+      if (rt) kernel?.getChassis?.()?.registerRuntime?.(rt);
+      const sid = (typeof body?.sessionId === "string" && body.sessionId.trim()) || liveSid || lastHostSessionId || `dsh-human-${Date.now()}`;
+      lastHostSessionId = sid;
       pool.bindSessionWorkspace(sid, wsDir);
-      const orch = entry.loader.getKernel()?.getOrchestrator?.();
+      const orch = kernel?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
       const res = await orch.ensure({ sessionId: sid });
-      return { ok: res.ok, sessionId: sid, workspaceDir: wsDir, sessionControllerReady: Boolean(rt), result: res };
+      const confinement = liveAgent
+        ? applyConfinementOnce(kernel, liveAgent, "coordinator")
+        : { applied: false, alreadyConfined: false, denied: [], skipped: [] };
+      return {
+        ok: res.ok,
+        sessionId: sid,
+        workspaceDir: wsDir,
+        sessionControllerReady: Boolean(rt),
+        confined: {
+          applied: Boolean(confinement.applied),
+          alreadyConfined: Boolean(confinement.alreadyConfined),
+          deniedCount: Array.isArray(confinement.denied) ? confinement.denied.length : 0,
+        },
+        result: res,
+      };
     },
   };
 
@@ -584,8 +672,11 @@ export function apply(ctx, config = {}) {
     createLoaderForWorkspace: (wsDir, { isPrimary, onKernelReady }) =>
       createBootloader({
         distDir,
-        bootOptions: buildBootOpts(wsDir, userCfg),
-        onKernelReady,
+        bootOptions: buildBootOpts(wsDir, userCfg, isPrimary),
+        onKernelReady: (kernel) => {
+          onKernelReady?.(kernel);
+          confineAlreadyLiveBoundAgents(kernel);
+        },
         webServerHandlers: isPrimary ? webServerHandlers : {},
       }),
     onPrimaryKernelReady: (kernel) => {
@@ -615,10 +706,8 @@ export function apply(ctx, config = {}) {
           pool.bindSessionWorkspace(sid.trim(), pending.workspaceDir);
           sessionRoleCache.set(sid.trim(), pending.roleId);
         }
-        const k = pool.ensureWorkspace(pending.workspaceDir).loader.getKernel();
-        if (k && typeof k.confineAgent === "function") {
-          try { k.confineAgent(agent, pending.roleId); } catch { /* ignore unknown */ }
-        }
+        const entry = pool.ensureWorkspace(pending.workspaceDir);
+        confineAgentWhenReady(entry, agent, pending.roleId);
         return;
       }
 
@@ -630,15 +719,20 @@ export function apply(ctx, config = {}) {
       }
 
       const entry = pool.resolveEntry({ sessionId: sid, workspaceDir: mainWs || undefined });
-      const k = entry.loader.getKernel();
-      if (!k || typeof k.confineAgent !== "function") return;
-      const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
-      if (bySid) { k.confineAgent(agent, bySid.id); return; }
-      const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
-      if (typeof preset === "string") {
-        const known = k.getChassis().getRoles().find((r) => r.id === preset || r.runtime?.preset === preset);
-        if (known) k.confineAgent(agent, known.id);
-      }
+      confineAgentWhenReady(entry, agent, (k) => {
+        const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
+        if (bySid) return bySid.id;
+        if (entry !== pool.primary && typeof sid === "string") {
+          const primaryRole = pool.primary.loader.getKernel()?.resolveRoleForSession?.(sid);
+          if (primaryRole) return primaryRole.id;
+        }
+        const preset = agent?.session?.header?.agentPreset ?? agent?.session?.header?.preset;
+        if (typeof preset === "string") {
+          const known = k.getChassis().getRoles().find((r) => r.id === preset);
+          if (known) return known.id;
+        }
+        return "";
+      });
     });
 
     ctx.on("tools/pre-execute", async (exec, next) => {

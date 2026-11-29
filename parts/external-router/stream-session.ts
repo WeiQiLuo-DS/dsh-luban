@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { CliRouterProfile } from "./profiles.ts";
+import { buildChildProxyEnv } from "./proxy-env.ts";
 import {
   buildCliSpawnArgs,
   formatCliPromptLine,
@@ -92,7 +93,7 @@ export class ExternalCliSessionPool {
     const args = buildCliSpawnArgs(profile, model, savedConvId);
     const apiBase = this.getApiBase();
     const cwd = this.getWorkspaceDir();
-    const env: NodeJS.ProcessEnv = { ...process.env, ...(apiBase ? { DSH_WORKBENCH_API: apiBase } : {}) };
+    const env = buildChildProxyEnv(process.env, apiBase ? { DSH_WORKBENCH_API: apiBase } : {});
     const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary);
     const proc = isWinBatch
       ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })

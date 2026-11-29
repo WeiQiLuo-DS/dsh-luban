@@ -17,12 +17,7 @@ export interface DshImageBlockLike {
   data?: string;
   mimeType?: string;
   mediaType?: string;
-  attachment?: {
-    attachmentId?: string;
-    mediaType?: string;
-    name?: string;
-    [k: string]: unknown;
-  };
+  attachment?: { attachmentId?: string; mediaType?: string; name?: string; [k: string]: unknown };
 }
 
 /** Extract both text and image blocks from the latest real human turn(s). */
@@ -72,15 +67,8 @@ export function formatAcpToolCall(upd: Record<string, unknown>): string {
   const title = typeof upd.title === "string" && upd.title ? upd.title : name;
   const args = (upd.args ?? upd.rawInput) as Record<string, unknown> | undefined;
   const hint =
-    (typeof args?.query === "string" && args.query) ||
-    (typeof args?.action === "string" && args.action) ||
-    (typeof args?.Path === "string" && args.Path) ||
-    (typeof args?.path === "string" && args.path) ||
-    (typeof args?.CommandLine === "string" && args.CommandLine) ||
-    (typeof args?.command === "string" && args.command) ||
-    "";
-  const shortHint = hint ? ` (${hint.slice(0, 90)})` : "";
-  return `\n▶ ${title}${shortHint}\n`;
+    [args?.query, args?.action, args?.Path, args?.path, args?.CommandLine, args?.command].find((v): v is string => typeof v === "string" && v.length > 0) ?? "";
+  return `\n▶ ${title}${hint ? ` (${hint.slice(0, 90)})` : ""}\n`;
 }
 
 /** Render ACP `tool_call_update` completion/failure cleanly without noisy duplicate lines. */
@@ -168,15 +156,27 @@ export function extractLatestUserText(messages: DshMessageLike[] = []): string {
   return "";
 }
 
-/** Compact local 0ms title generator for DSH auxiliary `purpose` calls (saves external quota). */
+/** Compact local 0ms title generator for DSH auxiliary `purpose` calls (unwraps DSH JSON framing). */
 export function makeDeterministicTitle(messages: DshMessageLike[] = []): string {
-  const raw = extractLatestUserText(messages)
-    .replace(/[\r\n]+/g, " ")
-    .replace(/^#+\s*/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!raw) return "外部路由会话";
-  return raw.length <= 24 ? raw : `${raw.slice(0, 23)}…`;
+  let raw = extractLatestUserText(messages);
+  const frameMatch = /^(?:Update|Generate) the session title from this JSON [^:]*:\s*([\s\S]+)$/i.exec(raw.trim());
+  if (frameMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(frameMatch[1]) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === "object" && Array.isArray((parsed as { messages?: unknown }).messages)
+          ? (parsed as { messages: unknown[] }).messages : []);
+      const texts = list
+        .map((item) => (typeof item === "string" ? item : item && typeof item === "object" ? String((item as { text?: unknown; content?: unknown }).text ?? (item as { content?: unknown }).content ?? "") : ""))
+        .map((s) => s.replace(/[\r\n]+/g, " ").trim())
+        .filter((s) => s.length > 0 && !/^(?:Update|Generate) the session title/i.test(s));
+      if (texts.length > 0) raw = texts[0];
+    } catch { /* fallback to raw */ }
+  }
+  const clean = raw.replace(/[\r\n]+/g, " ").replace(/^#+\s*/, "").replace(/\s+/g, " ").trim();
+  if (!clean || /^(?:Update|Generate) the session title/i.test(clean)) return "外部路由会话";
+  return clean.length <= 20 ? clean : `${clean.slice(0, 19)}…`;
 }
 
 export function buildFirstTurnPrompt(workspaceDir: string, messages: DshMessageLike[], latestUser: string): string {
@@ -211,12 +211,7 @@ export interface DshStreamChunk {
   blockType?: "text" | "reasoning";
   text?: string;
   block?: { type: "text" | "reasoning"; text: string };
-  usage?: {
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens?: number;
-    totalTokens?: number;
-  };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number; totalTokens?: number };
   reason?: { kind: "stop" | "error" | "aborted" };
 }
 

@@ -126,8 +126,17 @@ function togglePart(partId, enabled) {
 }
 function bindCurrentProject() {
   store.set({ busyId: "__bind__", notice: "" });
-  postJson(URLS.bind, { workspaceDir: store.get().workspaceDir || undefined }).then(function (res) {
-    store.set({ busyId: null, notice: res && res.ok ? "已绑定当前工程主控会话：" + (res.sessionId || "") : "绑定返回异常" });
+  postJson(URLS.bind, {}).then(function (res) {
+    var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
+    var confTip = res && res.confined && res.confined.applied
+      ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）")
+      : "";
+    store.set({
+      busyId: null,
+      workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
+      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常",
+    });
+    if (res && res.ok) loadState();
   }).catch(function (err) { store.set({ busyId: null, notice: "绑定失败：" + String((err && err.message) || err) }); });
 }
 function seedExamples() {

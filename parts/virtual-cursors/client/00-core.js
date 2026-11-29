@@ -14,6 +14,7 @@ var URLS = {
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
+var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
 var Z_BASE = 2147483001;
 var MIN_W = 280;
 var MIN_H = 200;
@@ -89,6 +90,30 @@ function anchorPoint(id) {
   if (!n || typeof n.getBoundingClientRect !== "function") return { x: 24, y: 24 };
   var r = n.getBoundingClientRect();
   return { x: r.left + Math.min(10, (r.width || 0) / 2), y: r.top + Math.min(10, (r.height || 0) / 2) };
+}
+function clampCapsulePos(pos) {
+  var vp = viewport();
+  return {
+    x: clamp(Math.round(pos.x), 8, Math.max(8, vp.w - 108)),
+    y: clamp(Math.round(pos.y), 8, Math.max(8, vp.h - 40)),
+  };
+}
+function loadCapsulePos() {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    var raw = localStorage.getItem(CAPSULE_POS_KEY);
+    if (!raw) return null;
+    var p = JSON.parse(raw);
+    if (p && typeof p.x === "number" && typeof p.y === "number") return clampCapsulePos(p);
+  } catch (e) {}
+  return null;
+}
+function saveCapsulePos(pos) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (pos) localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify({ x: pos.x, y: pos.y }));
+    else localStorage.removeItem(CAPSULE_POS_KEY);
+  } catch (e) {}
 }
 function tsLabel(v) {
   var d = new Date(timeOf(v, Date.now()));

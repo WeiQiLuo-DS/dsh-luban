@@ -236,17 +236,20 @@ describe("custom role persistence", () => {
 });
 
 describe("applyRoleConfinement", () => {
-  it("keeps all four workbench primitives and strips source writes for the coordinator", () => {
-    const { agent, calls, scopes } = strictAgent(["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "read", "write", "edit", "pwsh", "ask_user_question"]);
+  it("keeps all five coordinator workbench primitives and strips source writes plus unrelated host tools", () => {
+    const { agent, calls, scopes } = strictAgent([
+      "wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault", "read",
+      "write", "edit", "pwsh", "aecot_export", "bili_watch", "ask_user_question",
+    ]);
     const coordinator = BUILTIN_ROLES.find((role) => role.id === "coordinator")!;
     const result = applyRoleConfinement(agent, coordinator);
 
     expect(scopes).toEqual([agent.ctx]);
     expect(result.applied).toBe(true);
-    expect(result.denied).toEqual(["write", "edit", "pwsh"]);
+    expect(result.denied).toEqual(["write", "edit", "pwsh", "aecot_export", "bili_watch"]);
     expect(result.skipped).toEqual(expect.arrayContaining(["apply_patch", "shell", "python"]));
     expect(result.disposable).toBeDefined();
-    expect(calls).toEqual([{ deny: ["write", "edit", "pwsh"] }]);
+    expect(calls).toEqual([{ deny: ["write", "edit", "pwsh", "aecot_export", "bili_watch"] }]);
   });
 
   it("strips only ask_user_question for worker.dev against a strict DSH stub", () => {

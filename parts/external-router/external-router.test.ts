@@ -21,6 +21,7 @@ import {
   isRealHumanUserMessage,
   makeDeterministicTitle,
 } from "./index.ts";
+import { buildChildProxyEnv, normalizeAcpUsage } from "./proxy-env.ts";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -285,6 +286,49 @@ rl.on("line", (line) => {
 
     expect(extractConversationKey([{ id: "abc-1", role: "user", content: "hi" }])).toBe("abc-1");
     expect(makeDeterministicTitle([{ role: "user", content: "  ## 测试一个很长很长很长很长很长很长很长很长的标题  " }]).length).toBeLessThanOrEqual(24);
+    expect(
+      makeDeterministicTitle([
+        {
+          role: "user",
+          content: 'Update the session title from this JSON object:\n{"currentTitle":"旧会话","messages":["帮我把工作台胶囊改成可拖动"]}',
+        },
+      ]),
+    ).toBe("帮我把工作台胶囊改成可拖动");
+    expect(
+      makeDeterministicTitle([
+        {
+          role: "user",
+          content: 'Generate the session title from this JSON array of human messages:\n[{"text":"给主控收口工具面"}]',
+        },
+      ]),
+    ).toBe("给主控收口工具面");
+  });
+
+  it("normalizes ACP inclusive usage for DSH token meter and enforces localhost NO_PROXY", () => {
+    const usage = normalizeAcpUsage({
+      inputTokens: 12000,
+      cachedReadTokens: 9000,
+      outputTokens: 300,
+      thoughtTokens: 150,
+      totalTokens: 12300,
+    });
+    expect(usage).toEqual({
+      inputTokens: 3000,
+      cacheReadTokens: 9000,
+      outputTokens: 300,
+      reasoningTokens: 150,
+      totalTokens: 12300,
+    });
+    // DSH token-meter pressureFrom = inputTokens + cacheReadTokens + cacheWriteTokens === 12000
+    expect((usage!.inputTokens ?? 0) + (usage!.cacheReadTokens ?? 0)).toBe(12000);
+    expect(normalizeAcpUsage(undefined, 8500)).toEqual({ inputTokens: 8500, outputTokens: 0, totalTokens: 8500 });
+
+    const env = buildChildProxyEnv({ HTTP_PROXY: "http://127.0.0.1:8888", NO_PROXY: "internal.corp" });
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:8888");
+    expect(env.NO_PROXY).toContain("internal.corp");
+    expect(env.NO_PROXY).toContain("127.0.0.1");
+    expect(env.NO_PROXY).toContain("localhost");
+    expect(env.no_proxy).toContain("::1");
   });
 
   it("drives generic ACP stdio server: negotiates image capability, injects per-session MCP, streams thought/tool/text, switches models, and enforces process-kill red line", async () => {
@@ -425,6 +469,8 @@ rl.on("line", async (line) => {
     expect(text).toContain("P1=allow");
     expect(text).toContain("P2=deny");
     expect(approvalLog).toContain("acp:run_command:true");
+    const usageChunk = chunks.find((c) => c.type === "usage");
+    expect(usageChunk?.usage).toMatchObject({ inputTokens: 40, cacheReadTokens: 40, outputTokens: 15, totalTokens: 95 });
     expect(chunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
 
     await kernel.dispose();

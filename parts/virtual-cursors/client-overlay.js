@@ -45,6 +45,7 @@ module.exports = {
     allocateRect: allocateRect, applySurface: applySurface, panelSpec: panelSpec,
     freeRectFor: freeRectFor,
     drawerPanels: drawerPanels, beginDrag: beginDrag, beginResize: beginResize,
+    beginCapsuleDrag: beginCapsuleDrag,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
   },
 };

@@ -35,6 +35,8 @@ var toastTimer = null;
 var store = (function () {
   var state = {
     drawerOpen: false,
+    capsulePos: loadCapsulePos(),
+    capsuleDragging: false,
     panels: {},
     zTop: Z_BASE,
     catalog: [],

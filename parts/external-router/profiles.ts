@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { buildChildProxyEnv } from "./proxy-env.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -212,6 +213,7 @@ export async function discoverProfileModels(profile: CliRouterProfile): Promise<
             timeout: 25_000,
             windowsHide: true,
             shell: /\.cmd$/i.test(profile.binary),
+            env: buildChildProxyEnv(),
             encoding: "utf8",
           });
           const parsed = parseAgyModelsOutput(stdout);
