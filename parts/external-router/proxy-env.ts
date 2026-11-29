@@ -93,30 +93,50 @@ export function buildChildProxyEnv(
 }
 
 /**
- * Convert ACP usage (where inputTokens is total prompt tokens including cached reads)
- * into DSH token-meter's uncached convention (`pressureFrom = inputTokens + cacheRead + cacheWrite`).
+ * Normalize ACP usage into DSH token-meter's uncached convention (`pressureFrom = inputTokens + cacheRead + cacheWrite`).
+ * Auto-detects inclusive vs already-uncached `inputTokens` via `totalTokens`, and anchors multi-step
+ * cumulative sums to ACP's live `usage_update.used` window occupancy so context % stays accurate.
  */
 export function normalizeAcpUsage(
   rawUsage: Record<string, unknown> | undefined,
-  fallbackUsedTokens?: number,
+  liveWindowUsedTokens?: number,
 ): DshStreamChunk["usage"] | null {
   const u = rawUsage && typeof rawUsage === "object" ? rawUsage : {};
-  const rawInput = Math.max(0, Math.round(Number(u.inputTokens ?? u.input_tokens ?? fallbackUsedTokens ?? 0) || 0));
+  const rawInput = Math.max(0, Math.round(Number(u.inputTokens ?? u.input_tokens ?? 0) || 0));
   const outputTokens = Math.max(0, Math.round(Number(u.outputTokens ?? u.output_tokens ?? 0) || 0));
   const cacheReadTokens = Math.max(0, Math.round(Number(u.cachedReadTokens ?? u.cacheReadTokens ?? 0) || 0));
   const cacheWriteTokens = Math.max(0, Math.round(Number(u.cachedWriteTokens ?? u.cacheWriteTokens ?? 0) || 0));
   const reasoningTokens = Math.max(0, Math.round(Number(u.thoughtTokens ?? u.reasoningTokens ?? 0) || 0));
-  if (rawInput === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return null;
-  const inputTokens = cacheReadTokens > 0 && rawInput >= cacheReadTokens ? rawInput - cacheReadTokens : rawInput;
-  const totalTokens = Math.max(
-    inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
-    Math.round(Number(u.totalTokens ?? 0) || 0),
-  );
+  const rawTotal = Math.max(0, Math.round(Number(u.totalTokens ?? 0) || 0));
+  const liveUsed = Math.max(0, Math.round(Number(liveWindowUsedTokens ?? 0) || 0));
+  if (rawInput === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0 && liveUsed === 0) {
+    return null;
+  }
+  const uncachedSum = rawInput + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const inclusiveSum = rawInput + outputTokens;
+  const isInclusive =
+    cacheReadTokens > 0 &&
+    rawInput >= cacheReadTokens &&
+    (rawTotal === 0 || Math.abs(inclusiveSum - rawTotal) < Math.abs(uncachedSum - rawTotal));
+  let inputTokens = isInclusive ? rawInput - cacheReadTokens : rawInput;
+  let finalCacheRead = cacheReadTokens;
+  let finalCacheWrite = cacheWriteTokens;
+
+  const promptSum = inputTokens + finalCacheRead + finalCacheWrite;
+  if (liveUsed > 0) {
+    const targetPrompt = Math.max(0, liveUsed - outputTokens);
+    if (promptSum === 0 || promptSum > liveUsed * 1.2) {
+      finalCacheRead = Math.min(finalCacheRead, targetPrompt);
+      finalCacheWrite = Math.min(finalCacheWrite, Math.max(0, targetPrompt - finalCacheRead));
+      inputTokens = Math.max(0, targetPrompt - finalCacheRead - finalCacheWrite);
+    }
+  }
+  const totalTokens = inputTokens + finalCacheRead + finalCacheWrite + outputTokens;
   return {
     inputTokens,
     outputTokens,
-    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    ...(finalCacheRead > 0 ? { cacheReadTokens: finalCacheRead } : {}),
+    ...(finalCacheWrite > 0 ? { cacheWriteTokens: finalCacheWrite } : {}),
     ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
     totalTokens,
   };

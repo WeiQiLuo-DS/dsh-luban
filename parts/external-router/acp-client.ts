@@ -297,7 +297,10 @@ export class AcpSessionPool {
             push({ type: "text-delta", index: active!.index, text: msg });
           } else if (!emittedText && !signal?.aborted) {
             ensureBlock("text");
-            const msg = `[外部 ACP 路由 ${profile.name} 已完成本轮响应]`;
+            const stop = typeof promptResult?.stopReason === "string" ? promptResult.stopReason : "";
+            const msg = stop && stop !== "end_turn"
+              ? `[外部 ACP 路由 ${profile.name} 本轮被中止（${stop}），未产出正文回复]`
+              : `[外部 ACP 路由 ${profile.name} 已完成本轮响应]`;
             active!.text += msg;
             push({ type: "text-delta", index: active!.index, text: msg });
           }

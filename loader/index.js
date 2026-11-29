@@ -401,6 +401,13 @@ export function apply(ctx, config = {}) {
       list.find((a) => approvalSvc.approvalStateOf?.(a.session)?.turnOpen) ??
       null;
     if (!activeAgent) return "unavailable";
+    const policy = typeof approvalSvc.effectivePolicy === "function"
+      ? approvalSvc.effectivePolicy(activeAgent.session)
+      : approvalSvc.approvalStateOf?.(activeAgent.session)?.policy;
+    // In DSH "danger-full-access" (policy === "never"), approvalSvc.request() immediately returns "rejected"
+    // without showing any prompt. Returning "unavailable" keeps process-kill red line fail-closed (denied)
+    // while allowing non-destructive commands to run cleanly instead of aborting the ACP turn.
+    if (policy === "never") return "unavailable";
     try {
       return await approvalSvc.request({
         agent: activeAgent,

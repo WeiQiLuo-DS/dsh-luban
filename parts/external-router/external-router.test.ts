@@ -321,6 +321,24 @@ rl.on("line", (line) => {
     });
     // DSH token-meter pressureFrom = inputTokens + cacheReadTokens + cacheWriteTokens === 12000
     expect((usage!.inputTokens ?? 0) + (usage!.cacheReadTokens ?? 0)).toBe(12000);
+    // agy ACP convention: inputTokens is already uncached (inputTokens + cachedReadTokens + outputTokens === totalTokens)
+    const agyUsage = normalizeAcpUsage(
+      { inputTokens: 4417, cachedReadTokens: 7627, outputTokens: 37, thoughtTokens: 35, totalTokens: 12081 },
+      12081,
+    );
+    expect(agyUsage).toEqual({
+      inputTokens: 4417,
+      cacheReadTokens: 7627,
+      outputTokens: 37,
+      reasoningTokens: 35,
+      totalTokens: 12081,
+    });
+    // Multi-step cumulative sum anchors back to live window occupancy (usage_update.used)
+    const multiStep = normalizeAcpUsage(
+      { inputTokens: 80000, cachedReadTokens: 320000, outputTokens: 500, totalTokens: 400500 },
+      42000,
+    );
+    expect((multiStep!.inputTokens ?? 0) + (multiStep!.cacheReadTokens ?? 0)).toBe(41500);
     expect(normalizeAcpUsage(undefined, 8500)).toEqual({ inputTokens: 8500, outputTokens: 0, totalTokens: 8500 });
 
     const env = buildChildProxyEnv({ HTTP_PROXY: "http://127.0.0.1:8888", NO_PROXY: "internal.corp" });
