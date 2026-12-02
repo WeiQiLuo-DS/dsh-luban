@@ -31,7 +31,8 @@ export async function steerTicketIntervention(
   if ("failure" in target) return { delivered: false, sessionId: worker.sessionId, reason: target.failure.message };
 
   const at = typeof rec.at === "string" && rec.at ? rec.at : new Date().toISOString();
-  const msg = `[用户实时干预 | ${ticketId} | ${at}]\n${text}\n（已原文追加到 ${String(rec.ticketPath ?? "ticket.md")}，请立即按此最新要求调整当前施工。）`;
+  const prefix = typeof rec.prefix === "string" && rec.prefix.trim() ? rec.prefix.trim() : "用户实时干预";
+  const msg = `[${prefix} | ${ticketId} | ${at}]\n${text}\n（已原文追加到 ${String(rec.ticketPath ?? "ticket.md")}，请立即按此最新要求调整当前施工。）`;
   try {
     const res = await target.driver.send(worker.sessionId, msg, "steer");
     if (res?.accepted === false) {

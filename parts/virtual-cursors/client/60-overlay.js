@@ -19,8 +19,15 @@ function Overlay() {
       var onVisibility = function () {
         if (document.visibilityState === "visible") { connectEvents(); loadState(); }
       };
+      var onKeyDown = function (e) {
+        if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
+      };
       document.addEventListener("visibilitychange", onVisibility);
-      return function () { document.removeEventListener("visibilitychange", onVisibility); };
+      document.addEventListener("keydown", onKeyDown);
+      return function () {
+        document.removeEventListener("visibilitychange", onVisibility);
+        document.removeEventListener("keydown", onKeyDown);
+      };
     }
   }, []);
   var ids = Object.keys(state.panels);
@@ -35,6 +42,7 @@ function Overlay() {
   },
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
+  ticketMiniWindow(state),
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }

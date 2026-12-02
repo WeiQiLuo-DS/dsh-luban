@@ -10,6 +10,8 @@ export interface SessionOrchestratorOptions {
   getRuntimes?: () => AgentRuntimeDriver[];
   registerRuntime?: (driver: AgentRuntimeDriver) => void;
   getWorkerPrepHooks?: () => WorkerPrepHook[];
+  getBootMemory?: () => Promise<string>;
+  readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   emit?: (event: string, payload: unknown) => void;
   signal?: AbortSignal;
 }
@@ -61,6 +63,8 @@ export interface SyncResult {
   spawned: SessionRecord[];
   notified: string[];
   queued?: string[];
+  held?: string[];
+  waiting?: string[];
   failed: SessionFailure[];
 }
 
@@ -71,6 +75,8 @@ export interface ReviewTicket {
   roleId?: string;
   title?: string;
   reuseFrom?: string;
+  held?: boolean;
+  dependsOn?: string[];
   slotId?: string;
   branch?: string;
   isolationDriver?: string;

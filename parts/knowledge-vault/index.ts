@@ -278,6 +278,14 @@ export const knowledgeVaultPart: PartDefinition = {
       ? env.config.memoryDir : join(env.homeDir, "memory");
     const vault = createKnowledgeVault({ memoryDir, corpusDirs });
     registerVaultTool(chassis, vault);
+    chassis.contributeBootMemory?.(async () => {
+      const snap = await vault.getBootSnapshot({ userMaxChars: 2_000, journalMaxChars: 3_000, windowHours: 168 });
+      const parts: string[] = [];
+      if (snap.userMd.trim()) parts.push(`个人偏好与规范（USER.md）：\n${snap.userMd.trim()}`);
+      if (snap.recentJournal.trim()) parts.push(`近期经验日志（journal）：\n${snap.recentJournal.trim()}`);
+      if (parts.length === 0) return "";
+      return clip(`[长期记忆与近期经验（启动冻结快照）]\n${parts.join("\n\n")}`, 4_800);
+    });
     chassis.registerKnowledge({
       id: MEMORY_SOURCE, name: "Personal Memory", kind: "memory",
       getIndex: () => vault.getWikiIndex(),

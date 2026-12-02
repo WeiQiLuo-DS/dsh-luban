@@ -13,6 +13,17 @@ function isImagePath(p) {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
 }
 
+function previewSrcFor(v) {
+  return /^https?:\/\//i.test(String(v.filePath || ""))
+    ? v.filePath
+    : withContextQuery(URLS.preview + "/" + encodeURIComponent(v.versionId) + "/");
+}
+function previewBox(v, frameCls) {
+  var src = previewSrcFor(v);
+  return isImagePath(v.filePath)
+    ? h("img", { src: src, alt: v.label || v.versionId, className: "wb-preview-img" })
+    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms" });
+}
 function previewBody(state) {
   var pv = state.previews || { versions: [], currentVersionId: null, approvedVersionId: null };
   var versions = Array.isArray(pv.versions) ? pv.versions : [];
@@ -20,13 +31,13 @@ function previewBody(state) {
     var activeId = state.selectedPreviewId || pv.approvedVersionId || pv.currentVersionId || versions[versions.length - 1].versionId;
     var active = versions.find(function (v) { return v.versionId === activeId; }) || versions[versions.length - 1];
     var isApproved = active.versionId === pv.approvedVersionId;
-    var isExternal = /^https?:\/\//i.test(String(active.filePath || ""));
-    var src = isExternal
-      ? active.filePath
-      : withContextQuery(URLS.preview + "/" + encodeURIComponent(active.versionId) + "/");
+    var src = previewSrcFor(active);
+    var compareMode = state.previewMode === "compare" && versions.length >= 2;
+    var leftV = versions.find(function (v) { return v.versionId === state.compareLeftId; }) || versions[0];
+    var rightV = versions.find(function (v) { return v.versionId === state.compareRightId; }) || active;
     return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
-      h("div", { className: "wb-row" },
-        versions.map(function (v) {
+      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("div", { className: "wb-row" }, versions.map(function (v) {
           var sel = v.versionId === active.versionId;
           var mark = v.versionId === pv.approvedVersionId ? " ✓" : "";
           return h("button", {
@@ -34,17 +45,32 @@ function previewBody(state) {
             onClick: function () { store.set({ selectedPreviewId: v.versionId }); },
           }, (v.label || v.versionId) + mark);
         })),
-      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("span", { className: "wb-muted" },
-          active.filePath + " ",
-          isApproved ? h("span", { className: "wb-chip" }, "已定稿") : null),
-        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")),
-      isImagePath(active.filePath)
-        ? h("img", { src: src, alt: active.label || active.versionId, className: "wb-preview-img" })
-        : h("iframe", {
-          src: src, title: active.label || active.versionId, className: "wb-preview-frame",
-          sandbox: "allow-scripts allow-forms",
-        }));
+        h("div", { className: "wb-row" },
+          !isApproved ? h("button", {
+            type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
+            onClick: function () { approvePreview(active.versionId); },
+          }, "✓ 拍板定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
+          versions.length >= 2 ? tabBtn("对比", compareMode, function () {
+            store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
+          }) : null)),
+      !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("span", { className: "wb-muted" }, active.filePath),
+        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
+      compareMode
+        ? h("div", { className: "wb-compare-grid", "data-preview-compare": "true" },
+          [
+            { key: "left", ver: leftV, field: "compareLeftId" },
+            { key: "right", ver: rightV, field: "compareRightId" },
+          ].map(function (slot) {
+            return h("div", { key: slot.key, style: { display: "grid", gap: 4 } },
+              h("select", {
+                className: "wb-input", value: slot.ver.versionId,
+                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
+              }, versions.map(function (v) { return h("option", { key: v.versionId, value: v.versionId }, v.label || v.versionId); })),
+              previewBox(slot.ver, "wb-preview-frame"));
+          }))
+        : previewBox(active, "wb-preview-frame"));
   }
   var p = state.preview;
   if (p && (p.url || p.path)) {
@@ -107,6 +133,66 @@ function columnOf(t) {
   return v === "done" || v === "已完成" ? "done" : "backlog";
 }
 
+function liveCursorForTicket(state, ticketId) {
+  var cursors = state.cursors || {};
+  var target = "ticket:" + ticketId;
+  var keys = Object.keys(cursors);
+  for (var i = 0; i < keys.length; i += 1) {
+    var c = cursors[keys[i]];
+    if (c && (c.anchorId === target || c.ticketId === ticketId)) return c;
+  }
+  return null;
+}
+function renderTicketCard(state, t) {
+  var cur = liveCursorForTicket(state, t.ticketId);
+  return h("button", {
+    key: t.ticketId, type: "button", className: "wb-ticket",
+    "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
+    "data-cursor-anchor": "ticket:" + t.ticketId,
+    title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
+    onClick: function () { openMiniTicket(t.ticketId); },
+  },
+  h("span", { className: "wb-ticket-id" },
+    h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } }, cur ? h("span", { className: "wb-status-dot" }) : null, t.ticketId),
+    t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
+    Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
+    t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null),
+  t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub" }, t.title) : null,
+  cur ? h("span", { className: "wb-ticket-sub", style: { color: C.ok } }, cur.action) : null);
+}
+function questionsBar(state) {
+  var questions = Array.isArray(state.questions) ? state.questions : [];
+  if (!questions.length || !state.boardQuestionsOpen) return null;
+  var drafts = state.questionDrafts || {};
+  var setDraft = function (qid, val) {
+    var next = Object.assign({}, store.get().questionDrafts || {});
+    next[qid] = val;
+    store.set({ questionDrafts: next });
+  };
+  return h("div", { className: "wb-question-bar", "data-questions-bar": "true" },
+    questions.map(function (q) {
+      var draft = drafts[q.questionId] || "";
+      return h("div", { key: q.questionId, style: { display: "grid", gap: 4 } },
+        h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+          h("strong", { style: { fontSize: 11 } }, "🔔 " + (q.topic || "待裁决") + (q.ticketId ? " · " + q.ticketId : "")),
+          h("span", { className: "wb-muted" }, q.questionId)),
+        h("p", { className: "wb-muted", style: { color: C.text } }, q.question),
+        Array.isArray(q.options) && q.options.length ? h("div", { className: "wb-row" },
+          q.options.map(function (opt) {
+            return h("button", { key: opt, type: "button", className: "wb-pill", onClick: function () { setDraft(q.questionId, opt); } }, opt);
+          })) : null,
+        h("div", { className: "wb-row" },
+          h("input", {
+            className: "wb-input", style: { flex: 1 }, value: draft, placeholder: "输入你的裁决，通知主控继续推进…",
+            onChange: function (e) { setDraft(q.questionId, e.target.value); },
+            onKeyDown: function (e) { if (e && e.key === "Enter" && String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+          }),
+          h("button", {
+            type: "button", className: "wb-btn", "data-tone": "link",
+            onClick: function () { if (String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+          }, "批复")));
+    }));
+}
 function boardBody(state) {
   var cols = [
     { key: "backlog", label: "待派" },
@@ -115,24 +201,43 @@ function boardBody(state) {
     { key: "done", label: "已完成" },
   ];
   var tickets = collectTickets(state);
+  var heldCount = tickets.filter(function (t) { return t.held; }).length;
+  var questions = Array.isArray(state.questions) ? state.questions : [];
   var selected = tickets.find(function (t) { return t.ticketId === state.selectedTicketId; }) || null;
+  var groupByBp = state.boardGroupBy === "blueprint";
+  var bpGroups = {};
+  tickets.forEach(function (t) {
+    var k = t.nodeId || "quick";
+    if (!bpGroups[k]) bpGroups[k] = [];
+    bpGroups[k].push(t);
+  });
   return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "board" },
-    h("div", { className: "wb-board" }, cols.map(function (col) {
-      var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-      return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
-        h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.map(function (t) {
-          return h("button", {
-            key: t.ticketId, type: "button", className: "wb-ticket",
-            "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
-            "data-cursor-anchor": "ticket:" + t.ticketId,
-            title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
-            onClick: function () { store.set({ selectedTicketId: t.ticketId }); },
-          },
-          h("span", { className: "wb-ticket-id" }, t.ticketId),
-          t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub" }, t.title) : null);
-        }));
-    })),
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("div", { className: "wb-tabs" },
+        tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
+        tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
+      h("div", { className: "wb-row" },
+        questions.length > 0 ? h("button", {
+          type: "button", className: "wb-btn",
+          onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); },
+        }, "🔔 待人类裁决 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true",
+          onClick: function () { releaseTickets(); },
+        }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+    questionsBar(state),
+    groupByBp
+      ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
+        return h("div", { key: nid, className: "wb-card" },
+          h("div", { className: "wb-col-title" }, nid === "quick" ? "轻量直派 (quick)" : ("蓝图节点：" + nid)),
+          bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+      }))
+      : h("div", { className: "wb-board" }, cols.map(function (col) {
+        var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
+        return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
+          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
+          list.map(function (t) { return renderTicketCard(state, t); }));
+      })),
     selected ? h("div", { className: "wb-muted", "data-cursor-anchor": "ticket.md" },
       "已选工单：", h("b", null, selected.ticketId), " · ", selected.title || "", selected.roleId ? " (" + selected.roleId + ")" : "") : null,
     h("div", { className: "wb-row", "data-cursor-anchor": "ticket.md" },

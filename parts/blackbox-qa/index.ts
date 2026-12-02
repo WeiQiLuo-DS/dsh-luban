@@ -261,6 +261,8 @@ export async function submitBlackboxReview(
     ticketId,
     verdict: review.verdict,
     missingBlocks: review.missingBlocks,
+    report: review.report,
+    ...(blueprintCheck ? { blueprintCheck } : {}),
     moved: shouldMove,
     merged,
     reviewPath,

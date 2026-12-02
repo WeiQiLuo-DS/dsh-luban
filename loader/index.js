@@ -12,6 +12,7 @@ import {
   loadDefineTool,
   persistRuntimeEndpoint,
   readManifestTools,
+  readRecentHumanMessages,
   readUserConfig,
   resolveWorkbenchHome,
 } from "./host-config.js";
@@ -101,11 +102,34 @@ export function apply(ctx, config = {}) {
     return hostSessionRuntime;
   };
 
+  const liveActivityCache = new Map();
+  const lastCursorEmit = new Map();
+  const warmedBootMemory = new Map();
+  const sessionFrozenMemory = new Map();
+
+  function recordLiveActivity(sid, entry) {
+    if (!sid || typeof sid !== "string") return;
+    let buf = liveActivityCache.get(sid);
+    if (!buf) { buf = []; liveActivityCache.set(sid, buf); }
+    buf.push(entry);
+    if (buf.length > 30) buf.splice(0, buf.length - 30);
+  }
+
+  function warmBootMemory(kernel, wsDir) {
+    const key = normalizeWorkspaceKey(wsDir || "");
+    if (!key || !kernel || typeof kernel.getBootMemory !== "function") return;
+    Promise.resolve(kernel.getBootMemory()).then((text) => {
+      if (typeof text === "string") warmedBootMemory.set(key, text);
+    }).catch(() => {});
+  }
+
   const buildBootOpts = (wsDir, cfg = readUserConfig(configPath), isPrimary = false) => ({
     workspaceDir: wsDir,
     homeDir: workbenchHome,
     disabledParts: cfg.disabledParts,
     sessionRuntime: resolveSessionRuntime() ?? undefined,
+    getSessionFeed: (sid) => (typeof sid === "string" ? [...(liveActivityCache.get(sid) ?? [])] : []),
+    readHumanMessages: (sid, sinceIso, maxChars) => readRecentHumanMessages(ctx, sid, sinceIso, maxChars),
     config: {
       ...config,
       roleModels: cfg.roleModels,
@@ -157,6 +181,8 @@ export function apply(ctx, config = {}) {
         onKernelReady: (kernel) => {
           onKernelReady?.(kernel);
           hostBridge.confineAlreadyLiveBoundAgents(kernel);
+          warmBootMemory(kernel, wsDir);
+          kernel.getChassis?.()?.on?.("qa.reviewed", () => warmBootMemory(kernel, wsDir));
         },
         webServerHandlers: isPrimary ? webServerHandlers : {},
       }),
@@ -164,6 +190,8 @@ export function apply(ctx, config = {}) {
       hostBridge.syncHostTools(kernel);
       hostBridge.syncHostLlmAdapters(kernel);
       kernel.getChassis?.()?.on?.("dropin.changed", () => hostBridge.syncHostTools(kernel));
+      warmBootMemory(kernel, initialWorkspaceDir);
+      kernel.getChassis?.()?.on?.("qa.reviewed", () => warmBootMemory(kernel, initialWorkspaceDir));
     },
   });
 
@@ -216,17 +244,47 @@ export function apply(ctx, config = {}) {
       const sid = targetAgent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "default";
       const entry = pool.resolveEntry({ sessionId: typeof sid === "string" ? sid : undefined });
       const k = entry.loader.getKernel();
+      const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
+      const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
+      const role = typeof sid === "string" ? k?.resolveRoleForSession?.(sid) : undefined;
       if (k && typeof k.checkToolCall === "function") {
-        const toolName = exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "";
-        const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
-        const role = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
-        const decision = await k.checkToolCall(String(sid), String(toolName), args, {
+        const decision = await k.checkToolCall(String(sid), toolName, args, {
           roleCategory: role?.category,
           workspaceDir: entry.workspaceDir,
           requestApproval: (req) => hostBridge.requestHostApproval(req, targetAgent),
           signal: exec?.signal,
         });
         if (decision && decision.allow === false) throw new Error(decision.reason || `Execution guard blocked tool "${toolName}"`);
+      }
+      if (role && k) {
+        const orchSnap = k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)];
+        const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim()
+          ? args.ticketId.trim()
+          : orchSnap?.activeTicketId;
+        const at = new Date().toISOString();
+        const detail = typeof args?.filePath === "string" ? args.filePath : typeof args?.path === "string" ? args.path : typeof args?.action === "string" ? args.action : "";
+        recordLiveActivity(String(sid), {
+          at,
+          tool: toolName,
+          phase: "start",
+          summary: `${role.name} 正在执行 ${toolName}${detail ? ` (${detail})` : ""}`,
+          ...(ticketId ? { ticketId } : {}),
+        });
+        const nowMs = Date.now();
+        if (nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
+          lastCursorEmit.set(String(sid), nowMs);
+          k.getChassis?.()?.emit?.("agent.cursor", {
+            agent: String(sid),
+            actor: role.id,
+            role: role.id,
+            roleName: role.name,
+            action: `${toolName}${detail ? ` · ${detail}` : ""}`,
+            anchorId: ticketId ? `ticket:${ticketId}` : "panel:task-board",
+            target: ticketId ? `ticket:${ticketId}` : "panel:task-board",
+            ...(ticketId ? { ticketId } : {}),
+            at,
+          });
+        }
       }
       return typeof next === "function" ? next() : undefined;
     });
@@ -235,14 +293,27 @@ export function apply(ctx, config = {}) {
       const downstream = typeof next === "function" ? await next() : undefined;
       const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "";
       const k = pool.resolveEntry({ sessionId: typeof sid === "string" && sid ? sid : undefined }).loader.getKernel();
+      const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
+      const args = exec?.args ?? exec?.input ?? {};
+      const role = typeof sid === "string" && sid ? k?.resolveRoleForSession?.(sid) : undefined;
+      if (role && k && sid) {
+        const orchSnap = k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)];
+        const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : orchSnap?.activeTicketId;
+        recordLiveActivity(String(sid), {
+          at: new Date().toISOString(),
+          tool: toolName,
+          phase: "end",
+          summary: `完成 ${toolName}`,
+          ...(ticketId ? { ticketId } : {}),
+        });
+      }
       if (!k || typeof k.collectToolResultContexts !== "function") return downstream;
-      const role = typeof sid === "string" && sid ? k.resolveRoleForSession?.(sid) : undefined;
       const extras = await k.collectToolResultContexts({
         sessionId: String(sid || "default"),
         actor: String(sid || role?.id || "coordinator"),
         role: role?.category,
-        toolName: String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? ""),
-        args: exec?.args ?? exec?.input ?? {},
+        toolName,
+        args,
       });
       if (!extras.length) return downstream;
       const existing = Array.isArray(downstream?.additionalContexts) ? downstream.additionalContexts : [];
@@ -275,9 +346,15 @@ export function apply(ctx, config = {}) {
         text: (promptCtx) => {
           const sid = promptCtx?.agent?.session?.id;
           if (typeof sid !== "string") return "";
-          const role = pool.resolveEntry({ sessionId: sid }).loader.getKernel()?.resolveRoleForSession?.(sid);
+          const entry = pool.resolveEntry({ sessionId: sid });
+          const role = entry.loader.getKernel()?.resolveRoleForSession?.(sid);
           if (!role) return "";
-          return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}`;
+          if (!sessionFrozenMemory.has(sid)) {
+            const wsKey = normalizeWorkspaceKey(entry.workspaceDir || "");
+            sessionFrozenMemory.set(sid, (warmedBootMemory.get(wsKey) ?? "").trim());
+          }
+          const frozen = sessionFrozenMemory.get(sid);
+          return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${frozen ? `\n\n${frozen}` : ""}`;
         },
       });
     });

@@ -105,6 +105,10 @@ function scanColumn(
     const branch = strField(meta, "branch");
     const slotId = strField(meta, "slotId");
     const isolationDriver = strField(meta, "isolationDriver");
+    const held = meta.held === true;
+    const dependsOn = Array.isArray(meta.dependsOn)
+      ? meta.dependsOn.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim())
+      : undefined;
     tickets.push({
       ticketId: name,
       ticketPath: relative(workspaceDir, ticketPath).replaceAll("\\", "/"),
@@ -112,12 +116,14 @@ function scanColumn(
       ...(roleId ? { roleId } : {}),
       ...(title ? { title } : {}),
       ...(reuseFrom ? { reuseFrom } : {}),
+      ...(held ? { held: true } : {}),
+      ...(dependsOn?.length ? { dependsOn } : {}),
       ...(branch ? { branch } : {}),
       ...(slotId ? { slotId } : {}),
       ...(isolationDriver ? { isolationDriver } : {}),
       ...(workDir ? { workDir } : {}),
       stamp: column === "backlog"
-        ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}`
+        ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${dependsOn?.join(",") ?? ""}`
         : `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`,
     });
   }
@@ -148,7 +154,7 @@ export function reworkTicketMessage(ticketId: string, reason: string, workDir?: 
   ].join("\n");
 }
 
-export function ticketMessage(tickets: readonly ReviewTicket[]): string {
+export function ticketMessage(tickets: readonly ReviewTicket[], dreamContext?: string): string {
   const lines = ["以下工单已提交，请执行黑盒验收并调用 wb_review 提交验收结论："];
   for (const ticket of tickets) {
     lines.push(`- ${ticket.ticketId}`);
@@ -157,14 +163,25 @@ export function ticketMessage(tickets: readonly ReviewTicket[]): string {
     lines.push("  定稿蓝图：blueprint.json");
     if (ticket.workDir) lines.push(`  待验隔离工作区（合入前验收）：${ticket.workDir}`);
   }
+  if (dreamContext && dreamContext.trim()) {
+    lines.push("");
+    lines.push(dreamContext.trim());
+  }
+  lines.push("");
+  lines.push("验收二步法：① 先在隔离工作区真机黑盒实测产物可用性；② 再阅读上述纠偏与 blueprint.json，把可复用经验写入 wb_review(lesson)，并在 blueprintCheck 说明是否滑坡或缺少拼图。");
   return lines.join("\n");
 }
 
-export function rolePrompt(role: RoleProvider, tickets: readonly ReviewTicket[], extraSummary?: string): string {
+export function rolePrompt(
+  role: RoleProvider,
+  tickets: readonly ReviewTicket[],
+  extraSummary?: string,
+  dreamContext?: string,
+): string {
   const blocks = [role.promptInjection];
   if (role.rules.length > 0) blocks.push(`规则：\n${role.rules.map((rule) => `- ${rule}`).join("\n")}`);
   if (extraSummary) blocks.push(extraSummary);
-  if (tickets.length > 0) blocks.push(ticketMessage(tickets));
+  if (tickets.length > 0) blocks.push(ticketMessage(tickets, dreamContext));
   return blocks.join("\n\n");
 }
 

@@ -103,6 +103,12 @@ export class SessionStateStore {
   get error(): string | undefined { return this.loadError; }
   isHostAttached(): boolean { const s = this.load(); return Boolean(s.hostAttached || s.hostSessionId); }
   getHostSessionId(): string | undefined { return this.load().hostSessionId; }
+  getLastDreamAt(): string | undefined { return this.load().lastDreamAt; }
+
+  setLastDreamAt(iso: string): void {
+    const state = this.load();
+    state.lastDreamAt = iso;
+  }
 
   setHostSession(sessionId: string): void {
     const state = this.load();

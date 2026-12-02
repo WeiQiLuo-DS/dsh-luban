@@ -321,7 +321,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：dispatch | quick | start | rework | intervene | snapshot",
+          "description": "操作类型：dispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
           "required": true
         },
         "nodeId": {
@@ -352,17 +352,49 @@
           "type": "string",
           "description": "可选：传前序工单号（如 T-0001）或 \"last\"，复用热备执行代理原槽位与上下文续跑新分支。"
         },
+        "hold": {
+          "type": "boolean",
+          "description": "可选：设为 true 时暂存进待派池，不立即启动执行代理（待人类开闸 release 后统一启动）。"
+        },
+        "dependsOn": {
+          "type": "array",
+          "description": "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。"
+        },
         "ticketId": {
           "type": "string",
-          "description": "既有工单主键（start / rework / intervene 时必填）。"
+          "description": "既有工单主键（release 可选；start / rework / intervene 必填；defer 可选关联）。"
         },
         "reason": {
           "type": "string",
           "description": "退回返工原因（rework 时必填）。"
         },
+        "prefix": {
+          "type": "string",
+          "description": "可选：追加干预前缀标记（intervene 时使用，默认 \"用户追加\"）。"
+        },
         "text": {
           "type": "string",
           "description": "用户实时追加的原始干预指令（intervene 时必填）。"
+        },
+        "topic": {
+          "type": "string",
+          "description": "待裁决主题标识（defer 时使用）。"
+        },
+        "question": {
+          "type": "string",
+          "description": "需要人类拍板裁决的问题描述（defer 时必填）。"
+        },
+        "options": {
+          "type": "array",
+          "description": "可选：供人类参考的候选选项列表（defer 时使用）。"
+        },
+        "questionId": {
+          "type": "string",
+          "description": "待裁决问题主键（resolve_question 时必填）。"
+        },
+        "answer": {
+          "type": "string",
+          "description": "人类的裁决答案文本（resolve_question 时必填）。"
         }
       }
     },

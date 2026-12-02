@@ -1,6 +1,8 @@
 import type { PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
 import { BlueprintStore, type BlueprintNode, type PreviewOp } from "./blueprint.ts";
 import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
+import { deferQuestion, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
+import { createTicketDetailHandler } from "./ticket-route.ts";
 import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
 export { BlueprintStore, TicketBoard, compileWorkerPacket };
@@ -68,7 +70,17 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     scratchpad: collectOpenDrafts(chassis.timeline),
   }));
   chassis.contributeState?.("previews", () => blueprint.loadPreview());
+  chassis.contributeState?.("questions", () => projectPendingQuestions(chassis.timeline));
   chassis.registerRoute?.("/preview", createPreviewRouteHandler(env.workspaceDir, blueprint), { kind: "prefix" });
+  chassis.registerRoute?.(
+    "/ticket",
+    createTicketDetailHandler({
+      ticketsRoot: board.ticketsRoot,
+      timeline: chassis.timeline,
+      getSessionFeed: (sid) => chassis.getSessionFeed?.(sid) ?? [],
+    }),
+    { kind: "exact" },
+  );
 
   chassis.registerTool({
     name: "wb_plan",
@@ -124,7 +136,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     parameters: {
       action: {
         type: "string",
-        description: "操作类型：dispatch | quick | start | rework | intervene | snapshot",
+        description: "操作类型：dispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
         required: true,
       },
       nodeId: { type: "string", description: "已定稿的蓝图节点 ID（dispatch 时必填）。" },
@@ -134,19 +146,30 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       roleId: { type: "string", description: "目标执行代理角色 ID（dispatch/quick 时使用，默认 worker.dev）。" },
       extraNote: { type: "string", description: "可选：附在工单末尾的一两句补充前提。" },
       reuseFrom: { type: "string", description: "可选：传前序工单号（如 T-0001）或 \"last\"，复用热备执行代理原槽位与上下文续跑新分支。" },
-      ticketId: { type: "string", description: "既有工单主键（start / rework / intervene 时必填）。" },
+      hold: { type: "boolean", description: "可选：设为 true 时暂存进待派池，不立即启动执行代理（待人类开闸 release 后统一启动）。" },
+      dependsOn: { type: "array", description: "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。" },
+      ticketId: { type: "string", description: "既有工单主键（release 可选；start / rework / intervene 必填；defer 可选关联）。" },
       reason: { type: "string", description: "退回返工原因（rework 时必填）。" },
+      prefix: { type: "string", description: "可选：追加干预前缀标记（intervene 时使用，默认 \"用户追加\"）。" },
       text: { type: "string", description: "用户实时追加的原始干预指令（intervene 时必填）。" },
+      topic: { type: "string", description: "待裁决主题标识（defer 时使用）。" },
+      question: { type: "string", description: "需要人类拍板裁决的问题描述（defer 时必填）。" },
+      options: { type: "array", description: "可选：供人类参考的候选选项列表（defer 时使用）。" },
+      questionId: { type: "string", description: "待裁决问题主键（resolve_question 时必填）。" },
+      answer: { type: "string", description: "人类的裁决答案文本（resolve_question 时必填）。" },
     },
     async execute(args, callCtx) {
       const action = text(args, "action");
       const actor = callCtx.actor?.trim() || text(args, "actor") || "coordinator";
+      const deps = Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : undefined;
       if (action === "dispatch") {
         return board.dispatch({
           nodeId: text(args, "nodeId"),
           roleId: text(args, "roleId"),
           extraNote: raw(args, "extraNote") || undefined,
           reuseFrom: optional(args, "reuseFrom"),
+          hold: args.hold === true,
+          dependsOn: deps,
           actor,
         });
       }
@@ -158,12 +181,26 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           verifyHint: raw(args, "verifyHint") || undefined,
           extraNote: raw(args, "extraNote") || undefined,
           reuseFrom: optional(args, "reuseFrom"),
+          hold: args.hold === true,
+          dependsOn: deps,
           actor,
         });
       }
+      if (action === "release") return board.release(optional(args, "ticketId"), actor);
       if (action === "start") return board.start(text(args, "ticketId"), actor);
       if (action === "rework") return board.rework(text(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
-      if (action === "intervene") return board.intervene(text(args, "ticketId"), raw(args, "text") || raw(args, "note"));
+      if (action === "intervene") return board.intervene(text(args, "ticketId"), raw(args, "text") || raw(args, "note"), optional(args, "prefix"));
+      if (action === "defer") {
+        return deferQuestion(chassis.timeline, chassis.emit, {
+          topic: args.topic, question: raw(args, "question") || raw(args, "text"),
+          options: args.options, ticketId: args.ticketId, actor,
+        });
+      }
+      if (action === "resolve_question") {
+        return resolveQuestion(chassis.timeline, chassis.emit, {
+          questionId: args.questionId, answer: raw(args, "answer") || raw(args, "text"), actor,
+        });
+      }
       if (action === "snapshot") return board.getSnapshot();
       throw new Error(`未知的 wb_ticket 操作：${action}`);
     },

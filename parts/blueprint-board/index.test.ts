@@ -439,3 +439,115 @@ describe("compileWorkerPacket", () => {
     expect(packet).toContain("未定稿");
   });
 });
+
+describe("Stage B autonomy: hold/release, dependsOn, prefixed intervene, defer/resolve, GET /ticket", () => {
+  it("holds & releases backlog tickets, validates dependsOn, and writes custom-prefix intervene", async () => {
+    const dir = makeTemp();
+    const store = new BlueprintStore(dir);
+    store.addNode(NODE);
+    const kernel = await makeKernel(dir);
+    const releasedEvents: unknown[] = [];
+    kernel.getChassis().on("ticket.released", (p) => releasedEvents.push(p));
+
+    const t1 = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "dispatch", nodeId: NODE.id, roleId: "worker.dev", hold: true },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    const t2 = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "Dep Task", goal: "Wait on T1", hold: true, dependsOn: [t1.ticketId] },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+
+    expect(t1.held).toBe(true);
+    expect(t2.held).toBe(true);
+    expect(t2.dependsOn).toEqual([t1.ticketId]);
+    await expect(
+      kernel.handleTool("wb_ticket", { action: "quick", title: "Bad", goal: "Self", dependsOn: ["T-0003"] }),
+    ).rejects.toThrow(/不能依赖自身/);
+
+    const snapBefore = (await kernel.handleTool("wb_ticket", { action: "snapshot" })) as {
+      columns: { backlog: Array<{ ticketId: string; held?: boolean; unmetDeps?: string[] }> };
+    };
+    expect(snapBefore.columns.backlog.find((c) => c.ticketId === t2.ticketId)?.unmetDeps).toEqual([t1.ticketId]);
+
+    const rel = (await kernel.handleTool("wb_ticket", { action: "release" })) as { released: string[] };
+    expect(rel.released).toEqual([t1.ticketId, t2.ticketId]);
+    expect(releasedEvents).toHaveLength(1);
+
+    await kernel.handleTool("wb_ticket", {
+      action: "intervene",
+      ticketId: t1.ticketId,
+      prefix: "紧急纠偏",
+      text: "补充空指针检查",
+    });
+    const md = readFileSync(join(dir, t1.ticketPath), "utf8");
+    expect(md).toMatch(/\[紧急纠偏 \| [^\]]+\] 补充空指针检查/);
+  });
+
+  it("projects deferred questions into state and closes them via supersedes on resolve_question", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    const opened: unknown[] = [];
+    const resolved: unknown[] = [];
+    kernel.getChassis().on("question.opened", (p) => opened.push(p));
+    kernel.getChassis().on("question.resolved", (p) => resolved.push(p));
+
+    const q = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "defer", topic: "auth-mode", question: "用 Cookie 还是 Bearer Token？", options: ["Cookie", "Bearer"] },
+      { actor: "coordinator" },
+    )) as { questionId: string };
+    expect(opened).toHaveLength(1);
+
+    const contribs = kernel.getChassis().getStateContributions?.() ?? {};
+    expect((contribs.questions?.() as Array<{ questionId: string }>).map((x) => x.questionId)).toEqual([q.questionId]);
+
+    await kernel.handleTool(
+      "wb_ticket",
+      { action: "resolve_question", questionId: q.questionId, answer: "统一采用 HttpOnly Cookie" },
+      { actor: "human" },
+    );
+    expect(resolved).toHaveLength(1);
+    expect(contribs.questions?.()).toEqual([]);
+  });
+
+  it("serves read-only ticket detail via GET /ticket and blocks traversal", async () => {
+    const dir = makeTemp();
+    const store = new BlueprintStore(dir);
+    store.addNode(NODE);
+    const kernel = await makeKernel(dir);
+    const ticket = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "dispatch", nodeId: NODE.id, roleId: "worker.dev" },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    await kernel.handleTool("wb_ticket", { action: "intervene", ticketId: ticket.ticketId, prefix: "范围调整", text: "加单元测试" });
+    const route = kernel.getChassis().getRoutes?.().find((r: { suffix: string }) => r.suffix === "/ticket");
+    expect(route).toBeDefined();
+
+    const okChunks: string[] = [];
+    const okRes = { statusCode: 0, setHeader: () => {}, end: (b?: Buffer | string) => { if (b) okChunks.push(String(b)); } };
+    await route!.handler({
+      req: { method: "GET", url: `/ticket?ticketId=${ticket.ticketId}` },
+      res: okRes,
+      url: new URL(`http://127.0.0.1/api/workbench-v2/ticket?ticketId=${ticket.ticketId}`),
+    });
+    expect(okRes.statusCode).toBe(200);
+    const body = JSON.parse(okChunks.join("")) as { ticketId: string; column: string; ticketMd: string; timeline: unknown[]; liveFeed: unknown[] };
+    expect(body.ticketId).toBe(ticket.ticketId);
+    expect(body.column).toBe("backlog");
+    expect(body.ticketMd).toContain("范围调整");
+    expect(Array.isArray(body.timeline)).toBe(true);
+    expect(Array.isArray(body.liveFeed)).toBe(true);
+
+    const badRes = { statusCode: 0, setHeader: () => {}, end: () => {} };
+    await route!.handler({
+      req: { method: "GET", url: "/ticket?ticketId=../secret" },
+      res: badRes,
+      url: new URL("http://127.0.0.1/api/workbench-v2/ticket?ticketId=../secret"),
+    });
+    expect(badRes.statusCode).toBe(400);
+  });
+});

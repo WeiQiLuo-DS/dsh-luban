@@ -1,5 +1,6 @@
 /** Worker rework remount, slot release + pendingQueue drain, and lazy QA review sync. */
 import { existsSync } from "node:fs";
+import { assembleDreamContext } from "./dream-context.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession } from "./spawn.ts";
 import {
@@ -9,6 +10,7 @@ import {
   reworkTicketMessage,
   scanBacklogTickets,
   scanReviewTickets,
+  ticketMessage,
   updateTicketMeta,
 } from "./tickets.ts";
 import { messageOf } from "./util.ts";
@@ -118,6 +120,31 @@ export async function releaseWorkerSlotForTicket(
   }
 }
 
+export async function completeReviewedTicket(
+  rec: Record<string, unknown>,
+  ctx: DispatchContext,
+  result: SyncResult,
+  drainBacklog: () => Promise<SyncResult>,
+): Promise<void> {
+  ctx.store.setLastDreamAt(new Date().toISOString());
+  ctx.save();
+  const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
+  const verdict = typeof rec.verdict === "string" ? rec.verdict.trim() : "";
+  if (verdict !== "pass" || rec.conflict === true || !ticketId) return;
+  const located = locateTicketDir(ctx.ticketsRoot, ticketId);
+  const meta = located ? readTicketMetaRecord(located.dir) : {};
+  const driver = typeof meta.isolationDriver === "string" ? meta.isolationDriver.trim() : "";
+  const workDir = typeof meta.workDir === "string" ? meta.workDir.trim() : "";
+  const hasWorktree = Boolean(workDir && workDir !== ctx.workspaceDir && driver !== "none");
+  if (hasWorktree && located?.column !== "done") return;
+  await releaseWorkerSlotForTicket(ticketId, ctx, result);
+  const drained = await drainBacklog();
+  result.spawned.push(...drained.spawned);
+  result.notified.push(...drained.notified);
+  result.failed.push(...drained.failed);
+  if (drained.qaSessionId) result.qaSessionId = drained.qaSessionId;
+}
+
 export interface QaSyncState {
   qaRoleId: string;
   notified: Map<string, string>;
@@ -134,8 +161,12 @@ export async function syncQaReviewTickets(
 
   const active = ctx.store.findForRole(qaState.qaRoleId);
   if (!active) {
-    const extraSummary = buildDiskRecoveryContext(ctx.workspaceDir, ctx.ticketsRoot, ctx.timeline);
-    const outcome = await spawnRoleSession(qaState.qaRoleId, tickets, ctx.spawnContext(), { extraSummary });
+    const recovery = buildDiskRecoveryContext(ctx.workspaceDir, ctx.ticketsRoot, ctx.timeline);
+    const dreamContext = await assembleDreamContext(tickets, ctx);
+    const outcome = await spawnRoleSession(qaState.qaRoleId, tickets, ctx.spawnContext(), {
+      extraSummary: recovery,
+      notifyMessage: ticketMessage(tickets, dreamContext),
+    });
     if (outcome.record) {
       result.spawned.push(outcome.record);
       result.qaSessionId = outcome.record.sessionId;
@@ -169,6 +200,7 @@ export async function syncQaReviewTickets(
     recordErr(ctx, result, target.failure);
     return;
   }
+  const dreamContext = await assembleDreamContext(pending, ctx);
   const failure = await notifyTickets(
     target.driver,
     target.driverId,
@@ -176,6 +208,9 @@ export async function syncQaReviewTickets(
     active.sessionId,
     pending,
     ctx.spawnTimeoutMs,
+    "steer",
+    "qa",
+    ticketMessage(pending, dreamContext),
   );
   if (failure) {
     recordErr(ctx, result, failure);

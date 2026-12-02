@@ -6,8 +6,8 @@ import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts
 /** A prototype preview reference embedded verbatim into a worker packet. */
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
 export interface CompilePacketInput { node: BlueprintNode; roleId: string; previewRef?: string | PreviewRef; extraNote?: string; }
-export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; }
-export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; }
+export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
+export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
 export interface TicketMeta {
   ticketId: string;
   nodeId: string;
@@ -18,13 +18,31 @@ export interface TicketMeta {
   ticketPath: string;
   quick?: boolean;
   reuseFrom?: string;
+  hold?: boolean;
+  held?: boolean;
+  dependsOn?: string[];
+  reworkCount?: number;
   workDir?: string;
   branch?: string;
   slotId?: string;
   isolationDriver?: string;
   workerSessionId?: string;
 }
-export interface TicketCard { ticketId: string; nodeId: string; title: string; roleId: string; createdAt: string; ticketPath: string; }
+export interface TicketCard {
+  ticketId: string;
+  nodeId: string;
+  title: string;
+  roleId: string;
+  createdAt: string;
+  ticketPath: string;
+  held?: boolean;
+  dependsOn?: string[];
+  unmetDeps?: string[];
+  workerSessionId?: string;
+  slotId?: string;
+  reworkCount?: number;
+  hasReview?: boolean;
+}
 export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
 export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
 export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; }
@@ -38,6 +56,25 @@ export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export function assertTicketId(ticketId: string): string {
   if (typeof ticketId !== "string" || !SAFE_ID.test(ticketId)) throw new Error(`非法的工单主键 ticketId：${String(ticketId)}`);
   return ticketId;
+}
+
+export function validateDependsOn(selfId: string | undefined, deps: unknown): string[] | undefined {
+  if (deps === undefined || deps === null) return undefined;
+  if (!Array.isArray(deps)) throw new Error("dependsOn 必须是工单 ID 字符串数组");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of deps) {
+    const id = typeof item === "string" ? item.trim() : "";
+    if (!id || !SAFE_ID.test(id)) throw new Error(`dependsOn 包含非法工单 ID：${String(item)}`);
+    if (selfId && id === selfId) throw new Error(`工单 ${selfId} 不能依赖自身`);
+    if (!seen.has(id)) { seen.add(id); out.push(id); }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sanitizePrefix(prefix?: string): string {
+  const clean = typeof prefix === "string" ? prefix.replace(/[\[\]\r\n]/g, "").trim() : "";
+  return clean ? clean.slice(0, 24) : "用户追加";
 }
 
 export function writeMetaAtomic(metaPath: string, meta: TicketMeta): void {

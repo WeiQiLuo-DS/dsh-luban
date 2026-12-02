@@ -59,6 +59,14 @@ var store = (function () {
     selectedPreviewId: null,
     selectedTicketId: null,
     intervention: "",
+    questions: [],
+    boardGroupBy: "column",
+    boardQuestionsOpen: true,
+    questionDrafts: {},
+    previewMode: "single",
+    compareLeftId: null,
+    compareRightId: null,
+    miniTicket: null,
     tab: "blueprint",
     preview: null,
     toast: null,
@@ -110,7 +118,7 @@ var store = (function () {
       } else {
         cursors[aid] = {
           agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
-          anchorId: String(raw.anchorId || raw.anchor || ""), action: String(raw.action || "move"),
+          anchorId: String(raw.anchorId || raw.anchor || raw.target || ""), action: String(raw.action || "move"),
           ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
         };
       }
@@ -139,6 +147,7 @@ var store = (function () {
     if (raw.preview && typeof raw.preview === "object") next.preview = raw.preview;
     if (raw.previews && typeof raw.previews === "object") next.previews = raw.previews;
     if (raw.blueprint && typeof raw.blueprint === "object") next.blueprint = raw.blueprint;
+    if (Array.isArray(raw.questions)) next.questions = raw.questions;
     if (
       type !== "agent.cursor" &&
       type !== "ticket.draft.field" &&

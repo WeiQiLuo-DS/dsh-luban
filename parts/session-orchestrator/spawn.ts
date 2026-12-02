@@ -12,6 +12,7 @@ export interface SpawnContext {
   hostModel: () => RoleModel | undefined;
   cwd: string;
   timeoutMs: number;
+  getBootMemory?: () => Promise<string>;
   bind: (
     sessionId: string,
     roleId: string,
@@ -106,6 +107,7 @@ export interface SpawnOverrides {
   extraSummary?: string;
   slotFields?: Partial<Omit<SessionBinding, "roleId" | "model" | "boundAt">>;
   notifyKind?: "qa" | "worker";
+  notifyMessage?: string;
   skipNotify?: boolean;
 }
 
@@ -138,6 +140,14 @@ export async function spawnRoleSession(
   const tools: { allow?: string[]; deny?: string[] } = {};
   if (role.tools.allow?.length) tools.allow = [...role.tools.allow];
   if (role.tools.deny?.length) tools.deny = [...role.tools.deny];
+  let bootMemory = "";
+  if (ctx.getBootMemory) {
+    try {
+      const raw = (await ctx.getBootMemory()).trim();
+      bootMemory = raw.length <= 2_000 ? raw : `${raw.slice(0, 1_999)}…`;
+    } catch { /* best-effort */ }
+  }
+  const combinedExtra = [overrides.extraSummary?.trim(), bootMemory].filter(Boolean).join("\n\n") || undefined;
   let handle: AgentSessionHandle;
   try {
     handle = await withTimeout(
@@ -145,7 +155,7 @@ export async function spawnRoleSession(
         roleId,
         title: overrides.title ?? role.name,
         cwd: overrides.cwd ?? ctx.cwd,
-        systemPrompt: rolePrompt(role, overrides.notifyKind === "worker" ? [] : tickets, overrides.extraSummary),
+        systemPrompt: rolePrompt(role, overrides.notifyKind === "worker" ? [] : tickets, combinedExtra),
         ...(model ? { model: { ...model } } : {}),
         ...(Object.keys(tools).length > 0 ? { tools } : {}),
       }),
@@ -194,6 +204,7 @@ export async function spawnRoleSession(
       ctx.timeoutMs,
       "steer",
       overrides.notifyKind ?? "qa",
+      overrides.notifyMessage,
     );
     if (deliveryFailure) failures.push(deliveryFailure);
   }

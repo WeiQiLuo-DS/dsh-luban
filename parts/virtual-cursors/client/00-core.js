@@ -10,6 +10,7 @@ var URLS = {
   bind: API + "/bind",
   surface: API + "/surface",
   tool: API + "/tool",
+  ticket: API + "/ticket",
   preview: API + "/preview",
 };
 var CURSOR_TTL_MS = 15000;

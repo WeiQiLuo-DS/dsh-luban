@@ -47,15 +47,16 @@ Use DSH exactly as before. Panels only appear when you open the bottom-right Dra
   2. **Scenario**: How a real user uses it end to end, what feedback they see, and how the flow concludes.
   3. **Capability**: Exact actions and real data/state transitions it must perform.
 
-### 3. Dispatch, Live Visibility & Mid-Task Steering
-- **Mechanical zero-translation tickets**: To dispatch, the Coordinator simply chooses a confirmed blueprint node and a worker role. The engine assembles the verbatim three-axis spec and prototype link directly from disk — eliminating telephone-game drift.
-- **Live board & virtual cursors**: The Task Board projects four directory-backed columns (`Backlog` / `In Progress` / `In Review` / `Done`) plus live ticket-drafting fields and semantic-anchor SVG agent cursors.
-- **Direct intervention**: Spot a worker drifting? Click it on the board to intervene — the backend atomically appends `[用户追加 | timestamp] <your exact words>` to `ticket.md` before steering the worker, and QA verifies every appended requirement.
+### 3. Dispatch, Live Visibility & Floating Ticket Mini-Window
+- **Mechanical zero-translation tickets + Hold & Dependency gating**: Dispatch from a confirmed blueprint node or a 1-step `quick` ticket. Optionally stage batches with `hold: true`, unlock everything with one click (**▶ Release All** / `release`), and sequence chains with `dependsOn` (automatically unblocked once upstream reaches `done/`).
+- **Live board lights & instant Ticket Mini-Window**: The Task Board supports `Columns / Blueprint` views with real `pre-execute` tool-activity lights. Click any card to pop a draggable floating **Ticket Mini-Window** directly over your active chat (`Live Feed` / `Ticket` / `Usage Guide` / `Review`, dismiss with `Esc` — no session switching).
+- **Prefixed append & live steer**: Pick quick tags (`用户追加`, `紧急纠偏`, `范围调整`, `验收补充`) or type any custom prefix inside the Mini-Window; hitting Enter appends `[prefix | timestamp] <text>` to `ticket.md` and `steer`s the live worker immediately.
 
-### 4. Black-Box Verification & Clean Desktop
-- Workers submit a black-box `usage-guide.md` (`wb_submit`) to move tickets into `In Review`.
-- The project-resident QA Reviewer exercises the deliverable and submits `wb_review` (2-line machine header + full user-perspective prose). `pass` archives the ticket to `Done`; `fail` or `blocked` routes back to the Coordinator.
-- When a topic ends, temporary panels auto-dismiss while any panel you clicked **📌 Pin** on stays put.
+### 4. Black-Box QA, Dreaming Loop & Autonomous Progression
+- **QA Dream Context & vault capture**: On `wb_submit`, the orchestrator packs ticket appends, timeline decisions, and recent human coordinator corrections into a compact `dreamContext` for Black-Box QA, and `qa.reviewed` lessons write straight into `wb_vault` SQLite FTS5.
+- **Unattended coordinator wake & human arbitration**: After QA reviews (pass, fail, or merge conflict), the orchestrator wakes the coordinator via `mode: "queue"` with a compact 3-part summary (verdict, experience/gaps, blueprint alignment + board counts) while unlocking dependent tickets automatically. Ambiguities are queued cleanly via `wb_ticket(defer)` into the board's **Pending Arbitration** bar instead of blocking parallel work.
+- **KV-cache-safe frozen boot memory**: Distilled `wb_vault` snapshots freeze once per coordinator session (and inject into newly spawned Worker/QA sessions), preserving long-session prompt prefix KV cache hits.
+- **Side-by-side prototype compare & 1-click approve**: Compare any two preview versions side by side and click **✓ Approve** to finalize and notify the coordinator directly from the sandpit.
 
 ---
 
@@ -153,7 +154,7 @@ Normally, editing a live DSH plugin triggers hot reload, tearing down its regist
 |---|---|---|
 | `wb_surface` | Coordinator | Present, focus, pin, dismiss, or catalog overlay panels |
 | `wb_plan` | Coordinator | `draft` (scratchpad), `commit` (confirmed 3-axis blueprint), `preview` (prototype versions served via safe `/preview`) |
-| `wb_ticket` | Coordinator | `dispatch` (zero-translation), `quick` (1-step lightweight ticket), `start`, `rework`, `intervene` (disk + worker `steer`), `snapshot` |
+| `wb_ticket` | Coordinator | `dispatch`, `quick`, `hold`/`dependsOn`, `release`, `start`, `rework`, `intervene` (prefixed append + live `steer`), `defer` / `resolve_question`, `snapshot` |
 | `wb_sync` | Coordinator / Worker / QA | Append directed or `broadcast` sync pulses delivered via DSH `tools/post-execute` (0 bytes when idle) |
 | `wb_vault` | Coordinator / Worker / QA | `search` (SQLite FTS5), `write` (append journal + rebuild FTS5), `index` (wiki index & recent snapshot) |
 | `wb_submit` | Worker | Sole completion exit: write `usage-guide.md` and move ticket to `in-review/` |
@@ -172,7 +173,7 @@ Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) dire
 npm install
 npm run verify
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (16 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (16 suites / 139 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
 
 ### Option 3: Mount Inside DeepSeek Harness (DSH)
 - **Headless CLI smoke test (zero changes to existing profiles)**:

@@ -563,5 +563,50 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(textOf(disabledCursorTree)).toContain("待验 (0)");
     expect(textOf(disabledCursorTree)).toContain("已完成 (0)");
     expect(textOf(disabledCursorTree)).toContain("T-0010");
+
+    // Stage B UI: floating TicketMiniWindow (4 tabs + prefixed append), preview approve/compare, held release, pending questions, and zero openSession
+    expect(source).not.toContain("openSession");
+    expect(source).not.toContain("dsh-client-ui-workspace");
+    internals.store.set({
+      previews: {
+        currentVersionId: "v1",
+        approvedVersionId: null,
+        versions: [
+          { versionId: "v1", filePath: "preview/v1/index.html", label: "初版" },
+          { versionId: "v2", filePath: "preview/v2/index.html", label: "次版" },
+        ],
+      },
+      previewMode: "compare",
+      questions: [{ questionId: "Q-1", topic: "auth", question: "Cookie or JWT?", options: ["Cookie", "JWT"] }],
+      tickets: [
+        { ticketId: "T-0001", title: "Held Task", column: "backlog", held: true },
+        { ticketId: "T-0002", title: "Dep Task", column: "backlog", unmetDeps: ["T-0001"] },
+      ],
+      miniTicket: {
+        ticketId: "T-0001",
+        tab: "feed",
+        loading: false,
+        data: { ticketId: "T-0001", column: "backlog", meta: { slotId: "slot-1" }, timeline: [], liveFeed: [] },
+        error: null,
+        prefix: "紧急纠偏",
+        customPrefix: "",
+        note: "加上超时重试",
+        sending: false,
+        pos: { x: 200, y: 120 },
+      },
+    });
+    const stageBTree = injected[0].component();
+    expect(find(stageBTree, (n) => n.props?.["data-dsh-ticket-mini"] === "true")).toBeDefined();
+    expect(find(stageBTree, (n) => n.props?.["data-approve-preview"] === "true")).toBeDefined();
+    expect(find(stageBTree, (n) => n.props?.["data-preview-compare"] === "true")).toBeDefined();
+    expect(find(stageBTree, (n) => n.props?.["data-release-all"] === "true")).toBeDefined();
+    expect(find(stageBTree, (n) => n.props?.["data-questions-bar"] === "true")).toBeDefined();
+    const stageBText = textOf(stageBTree);
+    expect(stageBText).toContain("实时动态");
+    expect(stageBText).toContain("工单正文");
+    expect(stageBText).toContain("紧急纠偏");
+    expect(stageBText).toContain("▶ 全部开闸 (1)");
+    expect(stageBText).toContain("⏳ 等 T-0001");
+    expect(stageBText).toContain("Cookie or JWT?");
   });
 });

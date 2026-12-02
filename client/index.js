@@ -23,6 +23,7 @@ var URLS = {
   bind: API + "/bind",
   surface: API + "/surface",
   tool: API + "/tool",
+  ticket: API + "/ticket",
   preview: API + "/preview",
 };
 var CURSOR_TTL_MS = 15000;
@@ -214,6 +215,19 @@ var CSS_TEXT = [
   ".wb-cursors{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2147483008}",
   ".wb-cursor{position:fixed;left:0;top:0;display:flex;align-items:flex-start;gap:3px;transition:transform .42s cubic-bezier(.22,1,.36,1),opacity .25s ease;will-change:transform}",
   ".wb-cursor-name{padding:2px 7px;border-radius:999px;color:#fff;font-size:10.5px;font-weight:600;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.18)}",
+  ".wb-status-dot{display:inline-block;width:6px;height:6px;border-radius:999px;background:#16a34a;flex-shrink:0}",
+  ".wb-badge-warn{font-size:9.5px;padding:0 5px;border-radius:999px;background:rgba(217,119,6,.14);color:#d97706;font-weight:600}",
+  ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
+  ".wb-question-bar{display:grid;gap:6px;padding:8px;border:1px solid rgba(217,119,6,.35);border-radius:8px;background:rgba(245,158,11,.08)}",
+  ".wb-mini{position:fixed;width:min(520px,92vw);max-height:min(76vh,620px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out}",
+  ".wb-mini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
+  ".wb-mini-tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}",
+  ".wb-mini-body{flex:1;min-height:140px;max-height:330px;overflow:auto;padding:10px 12px;font-size:11.5px}",
+  ".wb-mini-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.55}",
+  ".wb-mini-foot{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.02)}",
+  ".wb-prefix-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}",
+  ".wb-pill{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:transparent;color:var(--dsw-alias-label-secondary,#646a73);border-radius:999px;padding:1px 8px;font:inherit;font-size:10.5px;cursor:pointer}",
+  ".wb-pill[data-active=true]{border-color:var(--dsw-alias-label-link,#3370ff);color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.1)}",
   "html[data-theme=dark] .wb-drawer,body[data-theme=dark] .wb-drawer,body.dark .wb-drawer{background:rgba(28,30,36,.97);border-color:rgba(255,255,255,.12)}",
   "html[data-theme=dark] .wb-panel,body[data-theme=dark] .wb-panel,body.dark .wb-panel{background:rgba(28,30,36,.86);border-color:rgba(255,255,255,.12)}",
   "html[data-theme=dark] .wb-panel-header,body[data-theme=dark] .wb-panel-header,body.dark .wb-panel-header{background:rgba(255,255,255,.04)}",
@@ -221,6 +235,9 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-tile,body[data-theme=dark] .wb-tile,body.dark .wb-tile{background:rgba(255,255,255,.05)}",
   "html[data-theme=dark] .wb-btn,body[data-theme=dark] .wb-btn,body.dark .wb-btn{background:rgba(255,255,255,.06);color:#e6ebf5}",
   "html[data-theme=dark] .wb-card,body[data-theme=dark] .wb-card,body.dark .wb-card{background:rgba(255,255,255,.04)}",
+  "html[data-theme=dark] .wb-mini,body[data-theme=dark] .wb-mini,body.dark .wb-mini{background:rgba(24,26,32,.97);border-color:rgba(255,255,255,.14)}",
+  "html[data-theme=dark] .wb-mini-head,body[data-theme=dark] .wb-mini-head,body.dark .wb-mini-head,html[data-theme=dark] .wb-mini-foot,body[data-theme=dark] .wb-mini-foot,body.dark .wb-mini-foot{background:rgba(255,255,255,.04)}",
+  "html[data-theme=dark] .wb-question-bar,body[data-theme=dark] .wb-question-bar,body.dark .wb-question-bar{background:rgba(245,158,11,.12)}",
 ].join("\n");
 
 /** Inject once per document; no-op in non-DOM environments (SSR/unit sandbox). */
@@ -294,6 +311,14 @@ var store = (function () {
     selectedPreviewId: null,
     selectedTicketId: null,
     intervention: "",
+    questions: [],
+    boardGroupBy: "column",
+    boardQuestionsOpen: true,
+    questionDrafts: {},
+    previewMode: "single",
+    compareLeftId: null,
+    compareRightId: null,
+    miniTicket: null,
     tab: "blueprint",
     preview: null,
     toast: null,
@@ -345,7 +370,7 @@ var store = (function () {
       } else {
         cursors[aid] = {
           agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
-          anchorId: String(raw.anchorId || raw.anchor || ""), action: String(raw.action || "move"),
+          anchorId: String(raw.anchorId || raw.anchor || raw.target || ""), action: String(raw.action || "move"),
           ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
         };
       }
@@ -374,6 +399,7 @@ var store = (function () {
     if (raw.preview && typeof raw.preview === "object") next.preview = raw.preview;
     if (raw.previews && typeof raw.previews === "object") next.previews = raw.previews;
     if (raw.blueprint && typeof raw.blueprint === "object") next.blueprint = raw.blueprint;
+    if (Array.isArray(raw.questions)) next.questions = raw.questions;
     if (
       type !== "agent.cursor" &&
       type !== "ticket.draft.field" &&
@@ -444,9 +470,12 @@ var SSE_EVENT_NAMES = [
   "surface.draft",
   "agent.sync",
   "ticket.dispatched",
+  "ticket.released",
   "ticket.submitted",
   "ticket.reworked",
   "ticket.intervene",
+  "question.opened",
+  "question.resolved",
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
@@ -457,9 +486,12 @@ var SSE_EVENT_NAMES = [
 var STATE_REFRESH_EVENTS = {
   "ticket.draft.field": true,
   "ticket.dispatched": true,
+  "ticket.released": true,
   "ticket.submitted": true,
   "ticket.reworked": true,
   "ticket.intervene": true,
+  "question.opened": true,
+  "question.resolved": true,
   "worktree.merged": true,
   "worktree.conflict": true,
   "qa.reviewed": true,
@@ -603,6 +635,7 @@ function loadState() {
       }
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
+    if (Array.isArray(b.questions)) patch.questions = b.questions;
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });
@@ -761,6 +794,118 @@ function connectEvents() {
     }
   } catch (e) { eventSource = null; eventSourceUrl = ""; }
   return eventSource;
+}
+
+/* Stage B interactive actions: ticket mini-window, release, arbitration reply, preview approve, prefixed intervene. */
+function callTool(name, args) {
+  var ctx = activeContext();
+  var body = { name: name, args: args || {}, actor: "user", role: "coordinator" };
+  if (ctx.sessionId) body.sessionId = ctx.sessionId;
+  if (ctx.workspaceDir) body.workspaceDir = ctx.workspaceDir;
+  return postJson(withContextQuery(URLS.tool), body);
+}
+
+function fetchTicketDetail(ticketId) {
+  if (!ticketId || typeof fetch !== "function") return;
+  var cur = store.get();
+  if (!cur.miniTicket || cur.miniTicket.ticketId !== ticketId) return;
+  store.set({ miniTicket: Object.assign({}, cur.miniTicket, { loading: true, error: null }) });
+  fetchJson(withContextQuery(URLS.ticket + "?ticketId=" + encodeURIComponent(ticketId))).then(function (data) {
+    var latest = store.get().miniTicket;
+    if (!latest || latest.ticketId !== ticketId) return;
+    store.set({ miniTicket: Object.assign({}, latest, { loading: false, data: data, error: null }) });
+  }).catch(function (err) {
+    var latest = store.get().miniTicket;
+    if (!latest || latest.ticketId !== ticketId) return;
+    store.set({ miniTicket: Object.assign({}, latest, { loading: false, error: String((err && err.message) || err) }) });
+  });
+}
+
+function openMiniTicket(ticketId) {
+  var prev = store.get().miniTicket;
+  var pos = (prev && prev.pos) || { x: Math.max(24, Math.floor((viewport().w - 520) / 2)), y: 96 };
+  store.set({
+    selectedTicketId: ticketId,
+    miniTicket: {
+      ticketId: ticketId,
+      tab: (prev && prev.tab) || "feed",
+      loading: true,
+      data: null,
+      error: null,
+      prefix: (prev && prev.prefix) || "用户追加",
+      customPrefix: (prev && prev.customPrefix) || "",
+      note: "",
+      sending: false,
+      pos: pos,
+    },
+  });
+  fetchTicketDetail(ticketId);
+}
+
+function closeMiniTicket() {
+  store.set({ miniTicket: null });
+}
+
+function interveneTicket(ticketId, text, prefix, onDone) {
+  var cleanText = String(text || "").trim();
+  if (!ticketId || !cleanText || typeof fetch !== "function") return;
+  var cleanPrefix = String(prefix || "用户追加").trim() || "用户追加";
+  callTool("wb_ticket", { action: "intervene", ticketId: ticketId, text: cleanText, prefix: cleanPrefix }).then(function (res) {
+    var data = res && res.data && typeof res.data === "object" ? res.data : {};
+    var msg = data.delivered === false
+      ? ("已带前缀 [" + cleanPrefix + "] 写入 " + ticketId + "（当前无运行中代理可推送）")
+      : (data.delivered === true
+        ? ("已带前缀 [" + cleanPrefix + "] 写入并实时推送给 " + ticketId)
+        : ("已写入工单追加记录：" + ticketId));
+    store.set({ notice: msg });
+    flash(msg);
+    loadState();
+    fetchTicketDetail(ticketId);
+    if (typeof onDone === "function") onDone(true);
+  }).catch(function (err) {
+    var msg = "追加发送失败：" + String((err && err.message) || err);
+    store.set({ notice: msg });
+    flash(msg);
+    if (typeof onDone === "function") onDone(false);
+  });
+}
+
+function releaseTickets(ticketId) {
+  if (typeof fetch !== "function") return;
+  callTool("wb_ticket", ticketId ? { action: "release", ticketId: ticketId } : { action: "release" }).then(function (res) {
+    var ids = (res && res.data && Array.isArray(res.data.released) ? res.data.released : []);
+    flash(ids.length ? ("已开闸放行 " + ids.length + " 张工单：" + ids.join(", ")) : "当前待派池无可开闸工单");
+    loadState();
+  }).catch(function (err) {
+    flash("开闸失败：" + String((err && err.message) || err));
+  });
+}
+
+function resolveQuestion(questionId, answer) {
+  var text = String(answer || "").trim();
+  if (!questionId || !text || typeof fetch !== "function") return;
+  callTool("wb_ticket", { action: "resolve_question", questionId: questionId, answer: text }).then(function () {
+    flash("已提交裁决，正在通知主控继续推进");
+    loadState();
+  }).catch(function (err) {
+    flash("提交裁决失败：" + String((err && err.message) || err));
+  });
+}
+
+function approvePreview(versionId) {
+  if (!versionId || typeof fetch !== "function") return;
+  callTool("wb_plan", { action: "preview", op: "approve", versionId: versionId }).then(function () {
+    return callTool("wb_sync", {
+      to: "@coordinator",
+      topic: "preview-approved",
+      message: "人类已在原型沙盘一键拍板定稿版本 " + versionId + "，请按定稿原型落盘或推进蓝图。",
+    }).catch(function () {});
+  }).then(function () {
+    flash("已拍板定稿版本 " + versionId + " 并通知主控");
+    loadState();
+  }).catch(function (err) {
+    flash("定稿失败：" + String((err && err.message) || err));
+  });
 }
 
 /* Human control panel body: part toggles, project binding, concurrency, model overrides. */
@@ -1188,6 +1333,17 @@ function isImagePath(p) {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
 }
 
+function previewSrcFor(v) {
+  return /^https?:\/\//i.test(String(v.filePath || ""))
+    ? v.filePath
+    : withContextQuery(URLS.preview + "/" + encodeURIComponent(v.versionId) + "/");
+}
+function previewBox(v, frameCls) {
+  var src = previewSrcFor(v);
+  return isImagePath(v.filePath)
+    ? h("img", { src: src, alt: v.label || v.versionId, className: "wb-preview-img" })
+    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms" });
+}
 function previewBody(state) {
   var pv = state.previews || { versions: [], currentVersionId: null, approvedVersionId: null };
   var versions = Array.isArray(pv.versions) ? pv.versions : [];
@@ -1195,13 +1351,13 @@ function previewBody(state) {
     var activeId = state.selectedPreviewId || pv.approvedVersionId || pv.currentVersionId || versions[versions.length - 1].versionId;
     var active = versions.find(function (v) { return v.versionId === activeId; }) || versions[versions.length - 1];
     var isApproved = active.versionId === pv.approvedVersionId;
-    var isExternal = /^https?:\/\//i.test(String(active.filePath || ""));
-    var src = isExternal
-      ? active.filePath
-      : withContextQuery(URLS.preview + "/" + encodeURIComponent(active.versionId) + "/");
+    var src = previewSrcFor(active);
+    var compareMode = state.previewMode === "compare" && versions.length >= 2;
+    var leftV = versions.find(function (v) { return v.versionId === state.compareLeftId; }) || versions[0];
+    var rightV = versions.find(function (v) { return v.versionId === state.compareRightId; }) || active;
     return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
-      h("div", { className: "wb-row" },
-        versions.map(function (v) {
+      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("div", { className: "wb-row" }, versions.map(function (v) {
           var sel = v.versionId === active.versionId;
           var mark = v.versionId === pv.approvedVersionId ? " ✓" : "";
           return h("button", {
@@ -1209,17 +1365,32 @@ function previewBody(state) {
             onClick: function () { store.set({ selectedPreviewId: v.versionId }); },
           }, (v.label || v.versionId) + mark);
         })),
-      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("span", { className: "wb-muted" },
-          active.filePath + " ",
-          isApproved ? h("span", { className: "wb-chip" }, "已定稿") : null),
-        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")),
-      isImagePath(active.filePath)
-        ? h("img", { src: src, alt: active.label || active.versionId, className: "wb-preview-img" })
-        : h("iframe", {
-          src: src, title: active.label || active.versionId, className: "wb-preview-frame",
-          sandbox: "allow-scripts allow-forms",
-        }));
+        h("div", { className: "wb-row" },
+          !isApproved ? h("button", {
+            type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
+            onClick: function () { approvePreview(active.versionId); },
+          }, "✓ 拍板定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
+          versions.length >= 2 ? tabBtn("对比", compareMode, function () {
+            store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
+          }) : null)),
+      !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("span", { className: "wb-muted" }, active.filePath),
+        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
+      compareMode
+        ? h("div", { className: "wb-compare-grid", "data-preview-compare": "true" },
+          [
+            { key: "left", ver: leftV, field: "compareLeftId" },
+            { key: "right", ver: rightV, field: "compareRightId" },
+          ].map(function (slot) {
+            return h("div", { key: slot.key, style: { display: "grid", gap: 4 } },
+              h("select", {
+                className: "wb-input", value: slot.ver.versionId,
+                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
+              }, versions.map(function (v) { return h("option", { key: v.versionId, value: v.versionId }, v.label || v.versionId); })),
+              previewBox(slot.ver, "wb-preview-frame"));
+          }))
+        : previewBox(active, "wb-preview-frame"));
   }
   var p = state.preview;
   if (p && (p.url || p.path)) {
@@ -1282,6 +1453,66 @@ function columnOf(t) {
   return v === "done" || v === "已完成" ? "done" : "backlog";
 }
 
+function liveCursorForTicket(state, ticketId) {
+  var cursors = state.cursors || {};
+  var target = "ticket:" + ticketId;
+  var keys = Object.keys(cursors);
+  for (var i = 0; i < keys.length; i += 1) {
+    var c = cursors[keys[i]];
+    if (c && (c.anchorId === target || c.ticketId === ticketId)) return c;
+  }
+  return null;
+}
+function renderTicketCard(state, t) {
+  var cur = liveCursorForTicket(state, t.ticketId);
+  return h("button", {
+    key: t.ticketId, type: "button", className: "wb-ticket",
+    "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
+    "data-cursor-anchor": "ticket:" + t.ticketId,
+    title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
+    onClick: function () { openMiniTicket(t.ticketId); },
+  },
+  h("span", { className: "wb-ticket-id" },
+    h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } }, cur ? h("span", { className: "wb-status-dot" }) : null, t.ticketId),
+    t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
+    Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
+    t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null),
+  t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub" }, t.title) : null,
+  cur ? h("span", { className: "wb-ticket-sub", style: { color: C.ok } }, cur.action) : null);
+}
+function questionsBar(state) {
+  var questions = Array.isArray(state.questions) ? state.questions : [];
+  if (!questions.length || !state.boardQuestionsOpen) return null;
+  var drafts = state.questionDrafts || {};
+  var setDraft = function (qid, val) {
+    var next = Object.assign({}, store.get().questionDrafts || {});
+    next[qid] = val;
+    store.set({ questionDrafts: next });
+  };
+  return h("div", { className: "wb-question-bar", "data-questions-bar": "true" },
+    questions.map(function (q) {
+      var draft = drafts[q.questionId] || "";
+      return h("div", { key: q.questionId, style: { display: "grid", gap: 4 } },
+        h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+          h("strong", { style: { fontSize: 11 } }, "🔔 " + (q.topic || "待裁决") + (q.ticketId ? " · " + q.ticketId : "")),
+          h("span", { className: "wb-muted" }, q.questionId)),
+        h("p", { className: "wb-muted", style: { color: C.text } }, q.question),
+        Array.isArray(q.options) && q.options.length ? h("div", { className: "wb-row" },
+          q.options.map(function (opt) {
+            return h("button", { key: opt, type: "button", className: "wb-pill", onClick: function () { setDraft(q.questionId, opt); } }, opt);
+          })) : null,
+        h("div", { className: "wb-row" },
+          h("input", {
+            className: "wb-input", style: { flex: 1 }, value: draft, placeholder: "输入你的裁决，通知主控继续推进…",
+            onChange: function (e) { setDraft(q.questionId, e.target.value); },
+            onKeyDown: function (e) { if (e && e.key === "Enter" && String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+          }),
+          h("button", {
+            type: "button", className: "wb-btn", "data-tone": "link",
+            onClick: function () { if (String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+          }, "批复")));
+    }));
+}
 function boardBody(state) {
   var cols = [
     { key: "backlog", label: "待派" },
@@ -1290,24 +1521,43 @@ function boardBody(state) {
     { key: "done", label: "已完成" },
   ];
   var tickets = collectTickets(state);
+  var heldCount = tickets.filter(function (t) { return t.held; }).length;
+  var questions = Array.isArray(state.questions) ? state.questions : [];
   var selected = tickets.find(function (t) { return t.ticketId === state.selectedTicketId; }) || null;
+  var groupByBp = state.boardGroupBy === "blueprint";
+  var bpGroups = {};
+  tickets.forEach(function (t) {
+    var k = t.nodeId || "quick";
+    if (!bpGroups[k]) bpGroups[k] = [];
+    bpGroups[k].push(t);
+  });
   return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "board" },
-    h("div", { className: "wb-board" }, cols.map(function (col) {
-      var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-      return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
-        h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.map(function (t) {
-          return h("button", {
-            key: t.ticketId, type: "button", className: "wb-ticket",
-            "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
-            "data-cursor-anchor": "ticket:" + t.ticketId,
-            title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
-            onClick: function () { store.set({ selectedTicketId: t.ticketId }); },
-          },
-          h("span", { className: "wb-ticket-id" }, t.ticketId),
-          t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub" }, t.title) : null);
-        }));
-    })),
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("div", { className: "wb-tabs" },
+        tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
+        tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
+      h("div", { className: "wb-row" },
+        questions.length > 0 ? h("button", {
+          type: "button", className: "wb-btn",
+          onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); },
+        }, "🔔 待人类裁决 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true",
+          onClick: function () { releaseTickets(); },
+        }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+    questionsBar(state),
+    groupByBp
+      ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
+        return h("div", { key: nid, className: "wb-card" },
+          h("div", { className: "wb-col-title" }, nid === "quick" ? "轻量直派 (quick)" : ("蓝图节点：" + nid)),
+          bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+      }))
+      : h("div", { className: "wb-board" }, cols.map(function (col) {
+        var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
+        return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
+          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
+          list.map(function (t) { return renderTicketCard(state, t); }));
+      })),
     selected ? h("div", { className: "wb-muted", "data-cursor-anchor": "ticket.md" },
       "已选工单：", h("b", null, selected.ticketId), " · ", selected.title || "", selected.roleId ? " (" + selected.roleId + ")" : "") : null,
     h("div", { className: "wb-row", "data-cursor-anchor": "ticket.md" },
@@ -1345,6 +1595,128 @@ function panelBody(id, state) {
   if (id === "activity-stream") return eventsBody(state);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+}
+
+/* Draggable floating Ticket Mini-Window with 4 live tabs and prefixed append-and-steer. */
+var MINI_PRESETS = ["用户追加", "紧急纠偏", "范围调整", "验收补充"];
+var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "施工中", "in-review": "待验", inReview: "待验", done: "已完成" };
+
+function startDragMini(pos, ev) {
+  if (ev && ev.button !== 0) return;
+  var sx = ev.clientX;
+  var sy = ev.clientY;
+  var ox = pos.x;
+  var oy = pos.y;
+  var move = function (e) {
+    var cur = store.get().miniTicket;
+    if (!cur) return;
+    var vp = viewport();
+    var nx = Math.max(8, Math.min(vp.w - 300, ox + (e.clientX - sx)));
+    var ny = Math.max(8, Math.min(vp.h - 200, oy + (e.clientY - sy)));
+    store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
+  };
+  var up = function () {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+}
+
+function miniTabContent(mt) {
+  if (mt.loading && !mt.data) return h("p", { className: "wb-muted" }, "正在读取工单原文与实时动态…");
+  if (mt.error && !mt.data) return h("p", { className: "wb-muted", style: { color: C.danger } }, mt.error);
+  var d = mt.data || {};
+  if (mt.tab === "ticket") return h("pre", { className: "wb-mini-pre" }, d.ticketMd || "（暂无工单正文）");
+  if (mt.tab === "guide") return h("pre", { className: "wb-mini-pre" }, d.usageGuideMd || "（执行代理尚未提交 usage-guide.md）");
+  if (mt.tab === "review") return h("pre", { className: "wb-mini-pre" }, d.reviewMd || "（黑盒 QA 尚未提交 review.md）");
+
+  var liveFeed = Array.isArray(d.liveFeed) ? d.liveFeed.slice().reverse() : [];
+  var timeline = Array.isArray(d.timeline) ? d.timeline.slice().reverse() : [];
+  if (!liveFeed.length && !timeline.length) return h("p", { className: "wb-muted" }, "暂无实时工具调用或历史流转事件。");
+  return h("div", { style: { display: "grid", gap: 6 } },
+    liveFeed.map(function (item, idx) {
+      return h("div", { key: "lf-" + idx, className: "wb-event" },
+        h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(item.at)),
+        h("span", null, h("b", null, item.tool || "工具"), " · " + (item.summary || item.phase)));
+    }),
+    timeline.map(function (ev, idx) {
+      return h("div", { key: ev.id || ("tl-" + idx), className: "wb-event" },
+        h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.recordedAt || ev.at)),
+        h("span", null, h("b", null, ev.actor || "系统"), " · " + (ev.summary || ev.topic)));
+    }));
+}
+
+function ticketMiniWindow(state) {
+  var mt = state.miniTicket;
+  if (!mt) return null;
+  var setMt = function (patch) {
+    var cur = store.get().miniTicket;
+    if (cur) store.set({ miniTicket: Object.assign({}, cur, patch) });
+  };
+  var d = mt.data || {};
+  var meta = d.meta || {};
+  var colLabel = COL_LABELS[d.column] || "工单";
+  var effPrefix = String(mt.customPrefix || "").trim() || mt.prefix || "用户追加";
+  var submitAppend = function () {
+    if (!String(mt.note || "").trim() || mt.sending) return;
+    setMt({ sending: true });
+    interveneTicket(mt.ticketId, mt.note, effPrefix, function (ok) {
+      setMt(ok ? { sending: false, note: "" } : { sending: false });
+    });
+  };
+  var pos = mt.pos || { x: 180, y: 96 };
+
+  return h("div", {
+    className: "wb-mini", "data-dsh-ticket-mini": "true", "data-ticket-id": mt.ticketId,
+    style: { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+  },
+  h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragMini(pos, e); } },
+    h("div", { className: "wb-row", style: { minWidth: 0 } },
+      h("strong", { style: { fontSize: 12.5 } }, mt.ticketId),
+      h("span", { className: "wb-chip" }, colLabel),
+      meta.slotId ? h("span", { className: "wb-muted" }, meta.slotId) : null,
+      meta.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + meta.reworkCount) : null),
+    h("div", { className: "wb-panel-actions" },
+      h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
+      h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
+  h("div", { className: "wb-mini-tabs" },
+    tabBtn("实时动态", mt.tab === "feed", function () { setMt({ tab: "feed" }); }),
+    tabBtn("工单正文", mt.tab === "ticket", function () { setMt({ tab: "ticket" }); }),
+    tabBtn("使用说明", mt.tab === "guide", function () { setMt({ tab: "guide" }); }),
+    tabBtn("验收报告", mt.tab === "review", function () { setMt({ tab: "review" }); })),
+  h("div", { className: "wb-mini-body" }, miniTabContent(mt)),
+  h("div", { className: "wb-mini-foot" },
+    h("div", { className: "wb-prefix-pills" },
+      MINI_PRESETS.map(function (p) {
+        var active = !mt.customPrefix && mt.prefix === p;
+        return h("button", {
+          key: p, type: "button", className: "wb-pill", "data-active": active ? "true" : "false",
+          onClick: function () { setMt({ prefix: p, customPrefix: "" }); },
+        }, p);
+      }),
+      h("input", {
+        className: "wb-input", style: { width: 92, padding: "2px 6px", fontSize: 11 },
+        value: mt.customPrefix || "", placeholder: "自定义前缀",
+        onChange: function (e) { setMt({ customPrefix: e.target.value }); },
+      })),
+    h("div", { className: "wb-row" },
+      h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.link } }, "[" + effPrefix + "]"),
+      h("input", {
+        className: "wb-input", style: { flex: 1 }, value: mt.note || "",
+        placeholder: "追加需求或纠偏，回车写盘并实时推给在跑 Worker…",
+        onChange: function (e) { setMt({ note: e.target.value }); },
+        onKeyDown: function (e) { if (e && e.key === "Enter") submitAppend(); },
+      }),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link",
+        disabled: mt.sending ? true : undefined,
+        onClick: submitAppend,
+      }, mt.sending ? "推送中…" : "追加并推送"))));
 }
 
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
@@ -1445,8 +1817,15 @@ function Overlay() {
       var onVisibility = function () {
         if (document.visibilityState === "visible") { connectEvents(); loadState(); }
       };
+      var onKeyDown = function (e) {
+        if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
+      };
       document.addEventListener("visibilitychange", onVisibility);
-      return function () { document.removeEventListener("visibilitychange", onVisibility); };
+      document.addEventListener("keydown", onKeyDown);
+      return function () {
+        document.removeEventListener("visibilitychange", onVisibility);
+        document.removeEventListener("keydown", onKeyDown);
+      };
     }
   }, []);
   var ids = Object.keys(state.panels);
@@ -1461,6 +1840,7 @@ function Overlay() {
   },
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
+  ticketMiniWindow(state),
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }

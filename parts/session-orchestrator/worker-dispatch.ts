@@ -1,4 +1,5 @@
 /** Slot-pinned parallel worker dispatch and warm reuseFrom continuation. */
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
@@ -20,6 +21,7 @@ export interface DispatchContext {
   getRoles: () => RoleProvider[];
   getRuntimes: () => AgentRuntimeDriver[];
   getWorkerPrepHooks: () => WorkerPrepHook[];
+  readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   spawnContext: () => SpawnContext;
   save: () => string | undefined;
   announceSpawn: (record: SessionRecord, source: string) => void;
@@ -128,6 +130,15 @@ export async function dispatchBacklogTicket(
   ctx: DispatchContext,
   result: SyncResult,
 ): Promise<void> {
+  if (ticket.held) {
+    (result.held ??= []).push(ticket.ticketId);
+    return;
+  }
+  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync(join(ctx.ticketsRoot, "done", dep)));
+  if (unmet.length > 0) {
+    (result.waiting ??= []).push(ticket.ticketId);
+    return;
+  }
   const roleId = ticket.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
   if ("failure" in target) {

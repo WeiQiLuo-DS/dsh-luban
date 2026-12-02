@@ -439,4 +439,110 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
       await kernel.dispose();
     }
   });
+
+  it("drives full Stage B unattended loop: hold -> release -> prefixed intervene -> dreamContext -> QA lesson -> dependent unlock -> queue wake & defer/resolve", async () => {
+    const workspaceDir = makeTemp();
+    initGitRepo(workspaceDir);
+    const homeDir = makeTemp();
+    const sent: Array<{ sessionId: string; content: string; mode: string }> = [];
+    const fakeRuntime: AgentRuntimeDriver = {
+      id: "dsh.session",
+      name: "Stage B Runtime",
+      isAvailable: () => true,
+      async spawn(opts) {
+        return { sessionId: `sess-${opts.roleId}`, driverId: "dsh.session", roleId: opts.roleId };
+      },
+      async send(sessionId, content, mode = "steer") {
+        sent.push({ sessionId, content, mode });
+        return { accepted: true };
+      },
+      async stop() {},
+    };
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      sessionId: "host-coord",
+      runtimes: [fakeRuntime],
+      readHumanMessages: async () => [{ at: "2026-12-02T11:00:00Z", text: "千万别忘了报错提示要写中文" }],
+      config: { autoConfigureMcp: false },
+    });
+
+    try {
+      const t1 = (await kernel.handleTool(
+        "wb_ticket",
+        { action: "quick", title: "Step 1", goal: "Build core module", hold: true },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { ticketId: string };
+      const t2 = (await kernel.handleTool(
+        "wb_ticket",
+        { action: "quick", title: "Step 2", goal: "Build dependent module", hold: true, dependsOn: [t1.ticketId] },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { ticketId: string };
+
+      const orch = getSessionOrchestrator(kernel.getChassis())!;
+      expect((await orch.sync()).held).toEqual([t1.ticketId, t2.ticketId]);
+      expect(sent.filter((m) => m.sessionId.includes("worker"))).toHaveLength(0);
+
+      // Release -> T-0001 starts, T-0002 waits on T-0001
+      await kernel.handleTool("wb_ticket", { action: "release" }, { actor: "human", role: "coordinator" });
+      await orch.sync();
+      expect(existsSync(join(workspaceDir, "tickets", "in-progress", t1.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, "tickets", "backlog", t2.ticketId))).toBe(true);
+
+      // Prefixed intervene -> written to ticket.md + steered to worker
+      await kernel.handleTool(
+        "wb_ticket",
+        { action: "intervene", ticketId: t1.ticketId, prefix: "紧急纠偏", text: "输入校验加上空字符串检查" },
+        { actor: "human", role: "coordinator" },
+      );
+      const steerMsg = sent.find((m) => m.mode === "steer" && m.content.includes("紧急纠偏"));
+      expect(steerMsg?.content).toContain("输入校验加上空字符串检查");
+
+      // Worker submits -> QA gets dreamContext -> QA reviews pass with lesson -> vault & bootMemory populated -> T-0002 unlocks & coordinator queued!
+      await kernel.handleTool("wb_submit", { ticketId: t1.ticketId, usageGuide: "Run test()" }, { actor: "worker.dev", role: "worker" });
+      await orch.sync();
+      const qaPrompt = sent.find((m) => m.sessionId === "sess-qa.blackbox")?.content ?? "";
+      expect(qaPrompt).toContain("输入校验加上空字符串检查");
+      expect(qaPrompt).toContain("千万别忘了报错提示要写中文");
+
+      await kernel.handleTool(
+        "wb_review",
+        {
+          ticketId: t1.ticketId,
+          verdict: "pass",
+          missingBlocks: [],
+          report: "Core module passed verification.",
+          blueprintCheck: "Matches design cleanly.",
+          lesson: "EMPTY_INPUT_RULE: validate empty strings upfront",
+        },
+        { actor: "qa.blackbox", role: "qa" },
+      );
+      await orch.sync();
+      await new Promise((r) => setTimeout(r, 250));
+
+      expect(existsSync(join(workspaceDir, "tickets", "done", t1.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, "tickets", "in-progress", t2.ticketId))).toBe(true);
+      expect(await kernel.getBootMemory()).toContain("EMPTY_INPUT_RULE");
+      const coordWake = sent.find((m) => m.sessionId === "host-coord" && m.mode === "queue");
+      expect(coordWake?.content).toContain("1. 验收结论");
+      expect(coordWake?.content).toContain("Matches design cleanly.");
+
+      // Defer & resolve question -> coordinator steered
+      const q = (await kernel.handleTool(
+        "wb_ticket",
+        { action: "defer", topic: "cache", question: "Use Redis or in-memory?", ticketId: t2.ticketId },
+        { actor: "coordinator", role: "coordinator" },
+      )) as { questionId: string };
+      expect((kernel.getState().questions as unknown[]).length).toBe(1);
+      await kernel.handleTool(
+        "wb_ticket",
+        { action: "resolve_question", questionId: q.questionId, answer: "In-memory Map is sufficient" },
+        { actor: "human", role: "coordinator" },
+      );
+      expect((kernel.getState().questions as unknown[]).length).toBe(0);
+      expect(sent.at(-1)?.content).toContain("In-memory Map is sufficient");
+    } finally {
+      await kernel.dispose();
+    }
+  }, 15_000);
 });

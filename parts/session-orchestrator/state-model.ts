@@ -22,6 +22,7 @@ export interface SessionState {
   schemaVersion: 1;
   hostSessionId?: string;
   hostAttached?: boolean;
+  lastDreamAt?: string;
   sessions: Record<string, SessionBinding>;
 }
 
@@ -97,10 +98,12 @@ export function parseSessionState(raw: unknown): SessionState {
   }
   const hostSessionId = typeof obj?.hostSessionId === "string" && obj.hostSessionId.trim() ? obj.hostSessionId.trim() : undefined;
   const hostAttached = obj?.hostAttached === true || Boolean(hostSessionId && sessions[hostSessionId]);
+  const lastDreamAt = typeof obj?.lastDreamAt === "string" && obj.lastDreamAt.trim() ? obj.lastDreamAt.trim() : undefined;
   return {
     schemaVersion: 1,
     ...(hostSessionId ? { hostSessionId } : {}),
     ...(hostAttached ? { hostAttached: true } : {}),
+    ...(lastDreamAt ? { lastDreamAt } : {}),
     sessions,
   };
 }

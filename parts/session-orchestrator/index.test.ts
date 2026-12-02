@@ -119,6 +119,7 @@ function harness(
   roles: RoleProvider[],
   config: Record<string, unknown> = {},
   workerPrepHooks: WorkerPrepHook[] = [],
+  extraOptions: Partial<SessionOrchestratorOptions> = {},
 ) {
   const runtimes: AgentRuntimeDriver[] = [];
   const emitted: Array<{ event: string; payload: unknown }> = [];
@@ -137,6 +138,7 @@ function harness(
     registerRuntime: register,
     getWorkerPrepHooks: () => workerPrepHooks,
     emit: (event, payload) => emitted.push({ event, payload }),
+    ...extraOptions,
   };
   const engine = createSessionOrchestrator(options);
   return { engine, runtimes, emitted, timeline, events, register };
@@ -576,5 +578,106 @@ describe("lazy QA, rework, and ticket-targeted intervention", () => {
     await ctx.engine.sync();
     expect(failingDriver.sent[0].content).not.toContain("wb_ticket(action='start')");
     expect(failingDriver.sent[0].content).toContain("wb_submit");
+  });
+});
+
+describe("Stage B autonomous progression, QA dreaming context & coordinator auto-wake", () => {
+  it("skips held tickets and waits on dependsOn until dependency moves into done/", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles(), { maxConcurrentWorkers: 2 });
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001", { held: true });
+    createBacklogTicket(workspaceDir, "T-0002", { held: true, dependsOn: ["T-0001"] });
+
+    const r1 = await ctx.engine.sync();
+    expect(r1.held).toEqual(["T-0001", "T-0002"]);
+    expect(fake.spawnCalls).toHaveLength(0);
+
+    // Simulate UI/coordinator release: delete held flag on both
+    createBacklogTicket(workspaceDir, "T-0001");
+    createBacklogTicket(workspaceDir, "T-0002", { dependsOn: ["T-0001"] });
+    const r2 = await ctx.engine.sync();
+    expect(r2.notified).toEqual(["T-0001"]);
+    expect(r2.waiting).toEqual(["T-0002"]);
+    expect(fake.spawnCalls).toHaveLength(1);
+
+    // Complete T-0001 into done/ and trigger handleQaReviewed(pass) -> T-0002 unlocks!
+    mkdirSync(join(workspaceDir, "tickets", "done", "T-0001"), { recursive: true });
+    rmSync(join(workspaceDir, "tickets", "in-progress", "T-0001"), { recursive: true, force: true });
+    const r3 = await ctx.engine.handleQaReviewed({
+      id: "ev-qa-1",
+      ticketId: "T-0001",
+      verdict: "pass",
+      moved: true,
+      report: "Feature T-0001 verified end-to-end.",
+      blueprintCheck: "All blueprint faces aligned.",
+    });
+    expect(r3.notified).toContain("T-0002");
+    expect(fake.spawnCalls).toHaveLength(2);
+  });
+
+  it("auto-wakes coordinator via mode='queue' with compact 3-part report on qa.reviewed & conflict, deduplicated, and steers on question.resolved", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    await ctx.engine.handleQaReviewed({
+      id: "ev-1",
+      ticketId: "T-0009",
+      verdict: "fail",
+      moved: false,
+      report: "Login form returns 500 when password has quotes.",
+      blueprintCheck: "Missing error boundary.",
+    });
+    const hostMsgs = fake.sent.filter((m) => m.sessionId === "host-1");
+    expect(hostMsgs).toHaveLength(1);
+    expect(hostMsgs[0].mode).toBe("queue");
+    expect(hostMsgs[0].content).toContain("1. 验收结论");
+    expect(hostMsgs[0].content).toContain("2. 体验与问题摘要");
+    expect(hostMsgs[0].content).toContain("3. 蓝图核查与看板进展");
+    expect(hostMsgs[0].content.length).toBeLessThanOrEqual(900);
+
+    // Dedupe same event
+    await ctx.engine.handleQaReviewed({ id: "ev-1", ticketId: "T-0009", verdict: "fail", moved: false, report: "dup" });
+    expect(fake.sent.filter((m) => m.sessionId === "host-1")).toHaveLength(1);
+
+    await ctx.engine.handleWorktreeConflict({ ticketId: "T-0009", detail: "CONFLICT in src/auth.ts" });
+    expect(fake.sent.filter((m) => m.sessionId === "host-1")).toHaveLength(2);
+    expect(fake.sent.at(-1)?.content).toContain("合并冲突阻断");
+
+    await ctx.engine.handleQuestionResolved({ questionId: "Q-1", question: "Which port?", answer: "Use 8080", ticketId: "T-0009" });
+    expect(fake.sent.at(-1)?.mode).toBe("steer");
+    expect(fake.sent.at(-1)?.content).toContain("Use 8080");
+  });
+
+  it("assembles QA dreamContext (ticket appends + timeline + host human msgs) and injects frozen bootMemory on new spawn", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles(), {}, [], {
+      getBootMemory: async () => "LESSON: Always test edge quotes in inputs.",
+      readHumanMessages: async () => [{ at: "2026-12-02T10:00:00Z", text: "不要降级成静态页面" }],
+    });
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createReviewTicket(workspaceDir, "T-0001");
+    writeFileSync(
+      join(workspaceDir, "tickets", "in-review", "T-0001", "ticket.md"),
+      "# T-0001\n[紧急纠偏 | 2026-12-02T10:05:00.000Z] 必须支持中文输入\n",
+      "utf8",
+    );
+    await ctx.engine.sync();
+
+    const qaSpawn = fake.spawnCalls.find((s) => s.roleId === "qa.blackbox");
+    expect(qaSpawn?.systemPrompt).toContain("Always test edge quotes in inputs.");
+    const qaMsg = fake.sent.find((m) => m.content.includes("T-0001"))?.content ?? "";
+    expect(qaMsg).toContain("QA 做梦素材包");
+    expect(qaMsg).toContain("必须支持中文输入");
+    expect(qaMsg).toContain("不要降级成静态页面");
   });
 });

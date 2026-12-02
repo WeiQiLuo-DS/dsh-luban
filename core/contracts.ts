@@ -139,7 +139,16 @@ export type TimelineKind =
   | "handoff"
   | "ticket"
   | "lesson"
+  | "question"
   | "system";
+
+export interface LiveActivityEntry {
+  at: string;
+  tool: string;
+  phase: "start" | "end";
+  summary: string;
+  ticketId?: string;
+}
 
 export interface TimelineEventInput {
   kind: TimelineKind;
@@ -292,6 +301,10 @@ export interface WorkbenchChassis {
   getWorkerPrepHooks?: () => WorkerPrepHook[];
   onFinalizeTicket?: (hook: TicketFinalizeHook) => () => void;
   getFinalizeTicketHooks?: () => TicketFinalizeHook[];
+  contributeBootMemory?: (provider: () => Promise<string>) => void;
+  getBootMemory?: () => Promise<string>;
+  getSessionFeed?: (sessionId: string) => LiveActivityEntry[];
+  readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   emit: (event: string, payload: unknown) => void;
   on: (event: string, listener: (payload: unknown) => void) => () => void;
   getPanels: () => PanelProvider[];
@@ -314,5 +327,6 @@ export interface KernelRuntime {
   ) => Promise<unknown>;
   listParts: () => MountedPartReport[];
   getChassis: () => WorkbenchChassis;
+  getBootMemory?: () => Promise<string>;
   dispose: () => Promise<void>;
 }

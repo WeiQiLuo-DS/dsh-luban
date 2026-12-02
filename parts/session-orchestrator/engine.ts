@@ -3,14 +3,19 @@ import { isAbsolute, join, resolve } from "node:path";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { type SpawnContext } from "./spawn.ts";
 import {
+  wakeCoordinatorOnConflict,
+  wakeCoordinatorOnQuestionResolved,
+  wakeCoordinatorOnReview,
+  type WakeContext,
+} from "./coordinator-wake.ts";
+import {
   buildDiskRecoveryContext,
-  locateTicketDir,
-  readTicketMetaRecord,
   scanBacklogTickets,
 } from "./tickets.ts";
 import { messageOf, readNumber, readString } from "./util.ts";
 import { dispatchBacklogTicket, type DispatchContext } from "./worker-dispatch.ts";
 import {
+  completeReviewedTicket,
   handleTicketRework,
   releaseWorkerSlotForTicket,
   syncQaReviewTickets,
@@ -39,6 +44,7 @@ export class SessionOrchestrator {
   private hostModel: RoleModel | undefined;
   private hostAttached = false;
   private disposed = false;
+  private readonly wokenKeys = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(options: SessionOrchestratorOptions) {
@@ -202,16 +208,24 @@ export class SessionOrchestrator {
       return Promise.resolve({ spawned: [], notified: [], failed: [] });
     }
     const rec = payload as Record<string, unknown>;
-    if (rec.verdict !== "pass" || rec.conflict === true) return Promise.resolve({ spawned: [], notified: [], failed: [] });
-    const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
-    if (!ticketId) return Promise.resolve({ spawned: [], notified: [], failed: [] });
-    const located = locateTicketDir(this.ticketsRoot, ticketId);
-    const meta = located ? readTicketMetaRecord(located.dir) : {};
-    const driver = typeof meta.isolationDriver === "string" ? meta.isolationDriver.trim() : "";
-    const workDir = typeof meta.workDir === "string" ? meta.workDir.trim() : "";
-    const hasWorktree = Boolean(workDir && workDir !== this.options.workspaceDir && driver !== "none");
-    if (hasWorktree && located?.column !== "done") return Promise.resolve({ spawned: [], notified: [], failed: [] });
-    return this.handleWorktreeMerged({ ticketId });
+    return this.serialized(async () => {
+      const mergeResult: SyncResult = { spawned: [], notified: [], failed: [] };
+      await this.store.withLock(() =>
+        completeReviewedTicket(rec, this.dispatchContext(), mergeResult, () => this.syncLocked()),
+      );
+      await wakeCoordinatorOnReview(payload, this.wakeContext());
+      return mergeResult;
+    });
+  }
+
+  handleWorktreeConflict(payload: unknown): Promise<boolean> {
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(() => wakeCoordinatorOnConflict(payload, this.wakeContext()));
+  }
+
+  handleQuestionResolved(payload: unknown): Promise<boolean> {
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(() => wakeCoordinatorOnQuestionResolved(payload, this.wakeContext()));
   }
 
   startWatching(): void { /* Event-driven; no polling interval. */ }
@@ -248,10 +262,22 @@ export class SessionOrchestrator {
       getRoles: this.options.getRoles,
       getRuntimes: () => this.options.getRuntimes?.() ?? [],
       getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
+      readHumanMessages: this.options.readHumanMessages,
       spawnContext: () => this.spawnContext(),
       save: () => this.save(),
       announceSpawn: (record, source) => this.announceSpawn(record, source),
       recordFailure: (failure) => this.recordFailure(failure),
+    };
+  }
+
+  private wakeContext(): WakeContext {
+    return {
+      ticketsRoot: this.ticketsRoot,
+      coordinatorRoleId: this.coordinatorRoleId,
+      store: this.store,
+      getRoles: this.options.getRoles,
+      getRuntimes: () => this.options.getRuntimes?.() ?? [],
+      wokenKeys: this.wokenKeys,
     };
   }
 
@@ -262,6 +288,7 @@ export class SessionOrchestrator {
       hostModel: () => this.hostModel,
       cwd: this.cwd,
       timeoutMs: this.spawnTimeoutMs,
+      getBootMemory: this.options.getBootMemory,
       bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra),
       save: () => this.save(),
     };

@@ -4,6 +4,7 @@ import type {
   IsolationDriver,
   KernelRuntime,
   KnowledgeSource,
+  LiveActivityEntry,
   MountedPartReport,
   PanelProvider,
   PartDefinition,
@@ -28,6 +29,8 @@ export interface CreateKernelOptions {
   parts: PartDefinition[];
   disabledParts?: string[];
   signal?: AbortSignal;
+  getSessionFeed?: (sessionId: string) => LiveActivityEntry[];
+  readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
 }
 
 export async function createKernel(opts: CreateKernelOptions): Promise<KernelRuntime> {
@@ -48,6 +51,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   const toolResultHooks = new Set<ToolResultHook>();
   const workerPrepHooks = new Set<WorkerPrepHook>();
   const finalizeHooks = new Set<TicketFinalizeHook>();
+  const bootMemoryProviders: Array<() => Promise<string>> = [];
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
 
   signal.addEventListener("abort", () => {
@@ -55,6 +59,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     toolResultHooks.clear();
     workerPrepHooks.clear();
     finalizeHooks.clear();
+    bootMemoryProviders.length = 0;
   }, { once: true });
 
   const chassis: WorkbenchChassis = {
@@ -97,6 +102,23 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       return () => finalizeHooks.delete(hook);
     },
     getFinalizeTicketHooks: () => [...finalizeHooks],
+    contributeBootMemory: (provider) => {
+      if (!signal.aborted && typeof provider === "function") bootMemoryProviders.push(provider);
+    },
+    getBootMemory: async () => {
+      const blocks: string[] = [];
+      for (const provider of bootMemoryProviders) {
+        try {
+          const text = (await provider()).trim();
+          if (text) blocks.push(text);
+        } catch {
+          // Isolate boot memory provider failures.
+        }
+      }
+      return blocks.join("\n\n");
+    },
+    ...(opts.getSessionFeed ? { getSessionFeed: opts.getSessionFeed } : {}),
+    ...(opts.readHumanMessages ? { readHumanMessages: opts.readHumanMessages } : {}),
     emit: (event, payload) => {
       for (const fn of listeners.get(event) ?? []) fn(payload);
     },

@@ -62,6 +62,8 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     getRoles: () => chassis.getRoles(),
     getRuntimes: () => chassis.getRuntimes?.() ?? [],
     getWorkerPrepHooks: () => chassis.getWorkerPrepHooks?.() ?? [],
+    getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
+    readHumanMessages: chassis.readHumanMessages,
     registerRuntime:
       typeof chassis.registerRuntime === "function"
         ? (driver: AgentRuntimeDriver) => chassis.registerRuntime?.(driver)
@@ -82,10 +84,13 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 
   const offs = [
     chassis.on("ticket.dispatched", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.released", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.submitted", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.reworked", (payload) => { void engine.handleRework(payload).catch(() => {}); }),
     chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).catch(() => {}); }),
+    chassis.on("worktree.conflict", (payload) => { void engine.handleWorktreeConflict(payload).catch(() => {}); }),
     chassis.on("qa.reviewed", (payload) => { void engine.handleQaReviewed(payload).catch(() => {}); }),
+    chassis.on("question.resolved", (payload) => { void engine.handleQuestionResolved(payload).catch(() => {}); }),
     chassis.on("ticket.intervene", (payload) => {
       const receipt = steerTicketIntervention(payload, {
         workerRoleId,

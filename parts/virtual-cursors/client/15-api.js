@@ -7,9 +7,12 @@ var SSE_EVENT_NAMES = [
   "surface.draft",
   "agent.sync",
   "ticket.dispatched",
+  "ticket.released",
   "ticket.submitted",
   "ticket.reworked",
   "ticket.intervene",
+  "question.opened",
+  "question.resolved",
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
@@ -20,9 +23,12 @@ var SSE_EVENT_NAMES = [
 var STATE_REFRESH_EVENTS = {
   "ticket.draft.field": true,
   "ticket.dispatched": true,
+  "ticket.released": true,
   "ticket.submitted": true,
   "ticket.reworked": true,
   "ticket.intervene": true,
+  "question.opened": true,
+  "question.resolved": true,
   "worktree.merged": true,
   "worktree.conflict": true,
   "qa.reviewed": true,
@@ -166,6 +172,7 @@ function loadState() {
       }
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
+    if (Array.isArray(b.questions)) patch.questions = b.questions;
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });

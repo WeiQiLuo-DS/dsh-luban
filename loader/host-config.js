@@ -146,3 +146,49 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
     },
   };
 }
+
+/** Read genuine human user messages from host session history since `sinceIso` (for QA Dream Context). */
+export async function readRecentHumanMessages(ctx, sessionId, sinceIso, maxChars = 2500) {
+  if (!sessionId || typeof sessionId !== "string") return [];
+  const sessionsSvc = ctx?.root?.get?.("sessions") ?? ctx?.get?.("sessions") ?? null;
+  if (!sessionsSvc || typeof sessionsSvc.get !== "function") return [];
+  let sessionObj;
+  try {
+    sessionObj = await Promise.resolve(sessionsSvc.get(sessionId));
+  } catch {
+    return [];
+  }
+  const rawList = Array.isArray(sessionObj)
+    ? sessionObj
+    : Array.isArray(sessionObj?.events)
+      ? sessionObj.events
+      : Array.isArray(sessionObj?.messages)
+        ? sessionObj.messages
+        : [];
+  const sinceMs = typeof sinceIso === "string" && sinceIso ? Date.parse(sinceIso) : 0;
+  const blockedKinds = new Set(["time-context", "system-reminder", "user-approval"]);
+  const out = [];
+  let total = 0;
+
+  for (const ev of rawList) {
+    if (!ev || typeof ev !== "object") continue;
+    const role = ev.role ?? ev.author ?? ev.message?.role;
+    const type = ev.type ?? "";
+    if (role !== "user" && type !== "user_message" && type !== "user") continue;
+    const srcKind = ev.source?.kind ?? ev.metadata?.source?.kind ?? "";
+    if (typeof srcKind === "string" && blockedKinds.has(srcKind)) continue;
+    const atStr = typeof ev.at === "string" ? ev.at : typeof ev.timestamp === "string" ? ev.timestamp : typeof ev.createdAt === "string" ? ev.createdAt : "";
+    const evMs = atStr ? Date.parse(atStr) : NaN;
+    if (sinceMs && Number.isFinite(evMs) && evMs <= sinceMs) continue;
+    const content = ev.content ?? ev.message?.content ?? ev.text ?? "";
+    const text = Array.isArray(content)
+      ? content.map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : "")).filter(Boolean).join(" ").trim()
+      : String(content || "").trim();
+    if (!text || text.startsWith("[DSH 工作台") || text.startsWith("【验收结论】")) continue;
+    const clipped = text.length <= 400 ? text : `${text.slice(0, 399)}…`;
+    if (total + clipped.length > maxChars) break;
+    total += clipped.length;
+    out.push({ at: atStr || new Date().toISOString(), text: clipped });
+  }
+  return out;
+}

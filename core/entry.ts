@@ -53,9 +53,12 @@ const BRIDGE_EVENTS = [
   "agent.cursor",
   "agent.sync",
   "ticket.dispatched",
+  "ticket.released",
   "ticket.submitted",
   "ticket.reworked",
   "ticket.intervene",
+  "question.opened",
+  "question.resolved",
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
@@ -99,6 +102,7 @@ export interface WorkbenchKernel extends KernelRuntime {
   ) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
   collectToolResultContexts: (ctx: ToolResultContext) => Promise<string[]>;
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
+  getBootMemory: () => Promise<string>;
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
   refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
@@ -270,6 +274,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       return out;
     },
     getOrchestrator: () => orchestrator,
+    getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
     async refreshExternalModels(profileId) {
       const hub = getExternalRouterHub(chassis) as { refreshModels?: (id?: string) => Promise<Record<string, number>> } | undefined;

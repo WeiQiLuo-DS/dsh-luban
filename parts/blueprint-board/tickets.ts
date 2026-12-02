@@ -3,39 +3,18 @@ import { dirname, join, relative, resolve } from "node:path";
 import type { TimelineReaderWriter } from "../../core/contracts.ts";
 import { BlueprintStore } from "./blueprint.ts";
 import {
-  assertTicketId,
-  compileWorkerPacket,
-  readTicketMeta,
-  SAFE_ID,
-  TICKET_COLUMNS,
-  writeMetaAtomic,
-  type DispatchInput,
-  type InterveneDelivery,
-  type InterveneResult,
-  type NodeProgress,
-  type PreviewRef,
-  type QuickDispatchInput,
-  type TicketBoardOptions,
-  type TicketCard,
-  type TicketColumn,
-  type TicketMeta,
-  type TicketSnapshot,
+  assertTicketId, compileWorkerPacket, readTicketMeta, SAFE_ID, sanitizePrefix,
+  TICKET_COLUMNS, validateDependsOn, writeMetaAtomic,
+  type DispatchInput, type InterveneDelivery, type InterveneResult, type NodeProgress,
+  type PreviewRef, type QuickDispatchInput, type TicketBoardOptions,
+  type TicketCard, type TicketColumn, type TicketMeta, type TicketSnapshot,
 } from "./ticket-packet.ts";
 
 export { compileWorkerPacket, TICKET_COLUMNS };
 export type {
-  CompilePacketInput,
-  DispatchInput,
-  InterveneDelivery,
-  InterveneResult,
-  NodeProgress,
-  PreviewRef,
-  QuickDispatchInput,
-  TicketBoardOptions,
-  TicketCard,
-  TicketColumn,
-  TicketMeta,
-  TicketSnapshot,
+  CompilePacketInput, DispatchInput, InterveneDelivery, InterveneResult,
+  NodeProgress, PreviewRef, QuickDispatchInput, TicketBoardOptions,
+  TicketCard, TicketColumn, TicketMeta, TicketSnapshot,
 } from "./ticket-packet.ts";
 
 /** Four-directory task board. A ticket's location is its status; no field duplicates it. */
@@ -154,18 +133,14 @@ export class TicketBoard {
     writeFileSync(join(dir, "ticket.md"), packet, "utf8");
     const actor = input.actor?.trim() || "coordinator";
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
+    const held = input.hold === true ? true : undefined;
     const meta: TicketMeta = {
-      ticketId,
-      nodeId,
-      title: node.title,
-      roleId,
-      actor,
-      createdAt: new Date().toISOString(),
-      ticketPath,
-      ...(reuseFrom ? { reuseFrom } : {}),
+      ticketId, nodeId, title: node.title, roleId, actor, createdAt: new Date().toISOString(), ticketPath,
+      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
     writeMetaAtomic(join(dir, "meta.json"), meta);
-    this.log("dispatch", ticketId, actor, `派发蓝图节点「${node.title}」至 ${roleId}`, roleId, { nodeId, roleId, ...(reuseFrom ? { reuseFrom } : {}) });
+    this.log("dispatch", ticketId, actor, `派发蓝图节点「${node.title}」至 ${roleId}`, roleId, { nodeId, roleId, ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}) });
     const payload = { ...meta, dir };
     this.emit("ticket.dispatched", payload);
     return payload;
@@ -196,22 +171,39 @@ export class TicketBoard {
     writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
     const actor = input.actor?.trim() || "coordinator";
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
+    const held = input.hold === true ? true : undefined;
     const meta: TicketMeta = {
-      ticketId,
-      nodeId: "",
-      title,
-      roleId,
-      actor,
-      createdAt: new Date().toISOString(),
-      ticketPath,
-      quick: true,
-      ...(reuseFrom ? { reuseFrom } : {}),
+      ticketId, nodeId: "", title, roleId, actor, createdAt: new Date().toISOString(), ticketPath, quick: true,
+      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
     writeMetaAtomic(join(dir, "meta.json"), meta);
-    this.log("quick", ticketId, actor, `轻量直派「${title}」至 ${roleId}`, roleId, { quick: true, roleId, ...(reuseFrom ? { reuseFrom } : {}) });
+    this.log("quick", ticketId, actor, `轻量直派「${title}」至 ${roleId}`, roleId, { quick: true, roleId, ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}) });
     const payload = { ...meta, dir };
     this.emit("ticket.dispatched", payload);
     return payload;
+  }
+
+  /** Release one held backlog ticket (or all held backlog tickets when omitted). */
+  release(ticketId?: string, actor = "coordinator"): { released: string[] } {
+    const backlogDir = join(this.ticketsRoot, "backlog");
+    const targets = ticketId
+      ? [assertTicketId(ticketId)]
+      : existsSync(backlogDir)
+        ? readdirSync(backlogDir).filter((n) => SAFE_ID.test(n) && statSync(join(backlogDir, n)).isDirectory()).sort()
+        : [];
+    const released: string[] = [];
+    for (const id of targets) {
+      const dir = join(backlogDir, id);
+      if (!existsSync(dir)) { if (ticketId) throw new Error(`工单 ${id} 不在待派列中`); continue; }
+      const meta = this.readMeta(dir, id);
+      if (!meta.held && !ticketId) continue;
+      if (meta.held) { delete meta.held; writeMetaAtomic(join(dir, "meta.json"), meta); }
+      released.push(id);
+      this.log("release", id, actor, `开闸放行工单 ${id}`, meta.roleId);
+    }
+    if (released.length > 0) this.emit("ticket.released", { ticketIds: released, actor });
+    return { released };
   }
 
   start(ticketId: string, actor = "worker"): TicketMeta & { column: "in-progress"; dir: string } {
@@ -249,34 +241,32 @@ export class TicketBoard {
     const entry = `- [${new Date().toISOString()}] ${reason}\n`;
     appendFileSync(file, existing.includes(marker) ? `${lead}${entry}` : `${lead}\n${marker}\n\n${entry}`, "utf8");
     const meta = this.readMeta(dir, id);
-    this.log("rework", id, actor, `退回返工 ${id}：${reason.trim()}`, meta.roleId);
+    meta.reworkCount = (meta.reworkCount ?? 0) + 1;
+    writeMetaAtomic(join(dir, "meta.json"), meta);
+    this.log("rework", id, actor, `退回返工 ${id}（第 ${meta.reworkCount} 次）：${reason.trim()}`, meta.roleId);
     const reworked = { ...meta, column: "in-progress" as const, dir, reason: reason.trim() };
     this.emit("ticket.reworked", { ...reworked });
     return reworked;
   }
 
-  /** Mechanically append the user's exact words and report honest live delivery status. */
-  async intervene(ticketId: string, text: string): Promise<InterveneResult> {
+  /** Mechanically append the user's exact words (with prefix tag) and report live delivery status. */
+  async intervene(ticketId: string, text: string, prefix?: string): Promise<InterveneResult> {
     const id = assertTicketId(ticketId);
     if (typeof text !== "string" || !text.trim()) throw new Error("intervene 需要非空的干预内容 text");
     const found = this.mustFind(id);
     const at = new Date().toISOString();
-    const line = `[用户追加 | ${at}] ${text}`;
+    const tag = sanitizePrefix(prefix);
+    const line = `[${tag} | ${at}] ${text}`;
     const file = join(found.dir, "ticket.md");
     const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
     appendFileSync(file, `${existing.length > 0 && !existing.endsWith("\n") ? "\n" : ""}${line}\n`, "utf8");
     const meta = this.readMeta(found.dir, id);
+    this.log("intervene", id, "human", line, meta.roleId, { prefix: tag, text });
 
     const pending: Array<Promise<InterveneDelivery>> = [];
     this.emit("ticket.intervene", {
-      event: "ticket.intervene",
-      ticketId: id,
-      nodeId: meta.nodeId,
-      roleId: meta.roleId,
-      text,
-      at,
-      line,
-      ticketPath: meta.ticketPath,
+      event: "ticket.intervene", ticketId: id, nodeId: meta.nodeId, roleId: meta.roleId,
+      prefix: tag, text, at, line, ticketPath: meta.ticketPath,
       ack: (receipt: InterveneDelivery | Promise<InterveneDelivery>) => { pending.push(Promise.resolve(receipt)); },
     });
 
@@ -299,6 +289,11 @@ export class TicketBoard {
 
   /** Scan the four directories live; columns are status, nodeProgress is derived. */
   getSnapshot(): TicketSnapshot {
+    const doneIds = new Set<string>(
+      existsSync(join(this.ticketsRoot, "done"))
+        ? readdirSync(join(this.ticketsRoot, "done")).filter((n) => SAFE_ID.test(n) && statSync(join(this.ticketsRoot, "done", n)).isDirectory())
+        : [],
+    );
     const scan = (column: TicketColumn): TicketCard[] => {
       const dir = join(this.ticketsRoot, column);
       if (!existsSync(dir)) return [];
@@ -306,8 +301,21 @@ export class TicketBoard {
         .filter((name) => SAFE_ID.test(name) && statSync(join(dir, name)).isDirectory())
         .sort()
         .map((name) => {
-          const meta = this.readMeta(join(dir, name), name);
-          return { ticketId: name, nodeId: meta.nodeId, title: meta.title, roleId: meta.roleId, createdAt: meta.createdAt, ticketPath: this.rel(join(dir, name, "ticket.md")) };
+          const itemDir = join(dir, name);
+          const meta = this.readMeta(itemDir, name);
+          const deps = Array.isArray(meta.dependsOn) ? meta.dependsOn : undefined;
+          const unmet = deps && column !== "done" ? deps.filter((d) => !doneIds.has(d)) : undefined;
+          return {
+            ticketId: name, nodeId: meta.nodeId, title: meta.title, roleId: meta.roleId,
+            createdAt: meta.createdAt, ticketPath: this.rel(join(itemDir, "ticket.md")),
+            ...(meta.held ? { held: true } : {}),
+            ...(deps?.length ? { dependsOn: deps } : {}),
+            ...(unmet?.length ? { unmetDeps: unmet } : {}),
+            ...(meta.workerSessionId ? { workerSessionId: meta.workerSessionId } : {}),
+            ...(meta.slotId ? { slotId: meta.slotId } : {}),
+            ...(meta.reworkCount ? { reworkCount: meta.reworkCount } : {}),
+            ...(existsSync(join(itemDir, "review.md")) ? { hasReview: true } : {}),
+          };
         });
     };
     const columns = { backlog: scan("backlog"), inProgress: scan("in-progress"), inReview: scan("in-review"), done: scan("done") };
