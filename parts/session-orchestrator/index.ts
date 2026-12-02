@@ -1,6 +1,6 @@
 /**
- * session-orchestrator: a standalone part that turns one host-injected sessionId
- * into a zero-config coordinator/worker/QA team through the AgentRuntimeDriver contract.
+ * session-orchestrator: turns one host-injected sessionId into an event-driven
+ * coordinator / slot-pinned parallel worker / lazy QA team via AgentRuntimeDriver.
  */
 import type { AgentRuntimeDriver, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
@@ -75,23 +75,42 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     delete (chassis as unknown as Carrier)[ORCHESTRATOR_KEY];
     return;
   }
-  engine.startWatching();
+
   const workerRoleId = typeof env.config.workerRoleId === "string" && env.config.workerRoleId.trim()
     ? env.config.workerRoleId.trim()
     : "worker.dev";
-  const offIntervene = chassis.on("ticket.intervene", (payload) => {
-    void steerTicketIntervention(payload, {
-      workerRoleId,
-      getActiveSession: (roleId) => engine.getActiveSession(roleId),
-      getRoles: () => chassis.getRoles(),
-      getRuntimes: () => chassis.getRuntimes?.() ?? [],
-      timeoutMs: 15_000,
-    }).catch(() => {});
-  });
+
+  const offs = [
+    chassis.on("ticket.dispatched", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.submitted", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.reworked", (payload) => { void engine.handleRework(payload).catch(() => {}); }),
+    chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).catch(() => {}); }),
+    chassis.on("qa.reviewed", (payload) => { void engine.handleQaReviewed(payload).catch(() => {}); }),
+    chassis.on("ticket.intervene", (payload) => {
+      const receipt = steerTicketIntervention(payload, {
+        workerRoleId,
+        getSessionForTicket: (ticketId) => {
+          const rec = engine.getSessionForTicket(ticketId);
+          return rec ? { sessionId: rec.sessionId, roleId: rec.roleId } : undefined;
+        },
+        getRoles: () => chassis.getRoles(),
+        getRuntimes: () => chassis.getRuntimes?.() ?? [],
+        timeoutMs: 15_000,
+      }).catch((err) => ({
+        delivered: false,
+        reason: err instanceof Error ? err.message : String(err),
+      }));
+      if (payload && typeof payload === "object") {
+        const ack = (payload as { ack?: unknown }).ack;
+        if (typeof ack === "function") ack(receipt);
+      }
+    }),
+  ];
+
   chassis.signal.addEventListener(
     "abort",
     () => {
-      offIntervene();
+      for (const off of offs) off();
       engine.dispose();
       const carrier = chassis as unknown as Carrier;
       if (carrier[ORCHESTRATOR_KEY] === engine) delete carrier[ORCHESTRATOR_KEY];
@@ -104,7 +123,7 @@ export const sessionOrchestratorPart: PartDefinition = {
   id: "session-orchestrator",
   name: "会话编排",
   summary:
-    "零配置绑定当前 DSH 会话为主控，按需拉起执行代理与懒拉起黑盒 QA，默认沿用宿主模型并支持插入式可插拔驱动。",
+    "零配置绑定当前 DSH 会话为主控，按槽位并行拉起与热复用执行代理、懒拉起黑盒 QA，默认沿用宿主模型并支持事件直驱。",
   requires: [],
   provides: [
     "bind:session-role",

@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 固定 dock 不同；本片是 dsh-workbench-v2 的独立可拖拽/缩放/钉住浮窗框，对齐沙盘 .wb-panel 结构。
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
 function panelFrame(state, id, maxZ) {
   var spec = panelSpec(id);

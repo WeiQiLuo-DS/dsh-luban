@@ -5,7 +5,7 @@
     {
       "id": "worktree-isolation",
       "name": "执行隔离工作区",
-      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，并自动挂载先验后合与冲突安全中止护栏。",
+      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，支持槽位重挂载与先验后合冲突中止护栏。",
       "requires": [],
       "provides": [
         "isolation:git-worktree",
@@ -19,7 +19,7 @@
     {
       "id": "python-runtime",
       "name": "常驻 Python 运行时",
-      "summary": "单一有状态 wb_python 工具：跨轮次保留内存变量、已导入包与当前目录，支持图片展示与安全溢出落盘。",
+      "summary": "按会话与工作目录隔离的常驻 wb_python 工具：跨轮次保留内存变量与目录，支持超时自愈、图片展示与安全溢出落盘。",
       "requires": [
         "python"
       ],
@@ -46,12 +46,11 @@
     {
       "id": "temporal-pulse",
       "name": "跨代理同步脉冲",
-      "summary": "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加增量（静默时 0 字节，时钟交由 DSH 原生 dsh-time-context）。",
+      "summary": "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加 <sync-pulse>（静默时严格 0 字节，按会话 ID 独立游标）。",
       "requires": [],
       "provides": [
         "tool:wb_sync",
-        "timeline:sync",
-        "pulse:temporal"
+        "timeline:sync"
       ],
       "standalone": true,
       "path": "parts/temporal-pulse"
@@ -88,7 +87,7 @@
     {
       "id": "blackbox-qa",
       "name": "黑盒 QA 验收",
-      "summary": "常驻黑盒验收流：考生不得自建考场、替身环境永不签发最终 pass，发现未测路径、静默丢数据或竞态孤儿资源禁止放行。",
+      "summary": "常驻黑盒验收流：禁止读源码、真机实测用户体验、对照蓝图核查滑坡缺口，并在 pass 时先合入主仓再结单。",
       "requires": [],
       "provides": [
         "tool:wb_review",
@@ -98,22 +97,9 @@
       "path": "parts/blackbox-qa"
     },
     {
-      "id": "session-rotation",
-      "name": "分角色冷启交接包",
-      "summary": "按需生成分角色冷启交接包（日常上下文压缩交由 DSH 原生 dsh-compaction-basic，绝不擅自切走人类当前对话窗口）。",
-      "requires": [],
-      "provides": [
-        "rotation:pressure",
-        "rotation:bootstrap",
-        "rotation:engine"
-      ],
-      "standalone": true,
-      "path": "parts/session-rotation"
-    },
-    {
       "id": "session-orchestrator",
       "name": "会话编排",
-      "summary": "零配置绑定当前 DSH 会话为主控，按需拉起执行代理与懒拉起黑盒 QA，默认沿用宿主模型并支持插入式可插拔驱动。",
+      "summary": "零配置绑定当前 DSH 会话为主控，按槽位并行拉起与热复用执行代理、懒拉起黑盒 QA，默认沿用宿主模型并支持事件直驱。",
       "requires": [],
       "provides": [
         "bind:session-role",
@@ -127,7 +113,7 @@
     {
       "id": "dropin-parts",
       "name": "单文件热收录零件槽",
-      "summary": "自动发现 .workbench/parts/ 下的单文件 .mjs/.ts 与带声明头的 .py，零编译直接升格为工作台原生工具与可开关零件。",
+      "summary": "自动发现与热监听 .workbench/parts/ 下的单文件 .mjs/.ts 与带声明头的 .py，零编译直接升格为工作台原生工具与可开关零件。",
       "requires": [],
       "provides": [
         "parts:dropin-js",
@@ -139,10 +125,11 @@
     {
       "id": "execution-guard",
       "name": "轻量机械防线",
-      "summary": "零填表纯机械护栏：一刀切防误杀用户软件（必报人类）、写前真语法检查与空转护栏（通用重复调用提醒交由 DSH 原生 dsh-repeat-tool-reminder）。",
+      "summary": "纯机械护栏：防误杀人类实时审批红线、黑盒 QA 源码物理边界与写前真语法检查。",
       "requires": [],
       "provides": [
         "guard:process-kill",
+        "guard:qa-boundary",
         "guard:syntax",
         "guard:restart-recover"
       ],
@@ -168,8 +155,6 @@
       "summary": "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
       "requires": [],
       "provides": [
-        "panel:virtual-cursors",
-        "preview:multimodal",
         "event:agent.cursor",
         "event:ticket.draft.field",
         "client:shell.overlay"
@@ -179,7 +164,7 @@
     },
     {
       "id": "external-router",
-      "name": "外部 ACP / CLI 路由插槽",
+      "name": "外部 ACP 路由插槽",
       "summary": "免海外 API Key 的通用 ACP (USB-C) 外部路由插槽：支持本机 Antigravity (agy acp) 及任意支持 ACP 的订阅/开源 CLI，自带多模态贴图、白盒思维链/工具流、审批透传与零污染按会话注入工作台 MCP。",
       "requires": [],
       "provides": [
@@ -194,15 +179,16 @@
     {
       "name": "wb_python",
       "partId": "python-runtime",
-      "description": "Execute Python 3 in a persistent interpreter. Variables, imports, functions, and the working directory survive between calls. Call show_image('/abs/path.png') to attach up to 2 local images (PNG/JPEG/GIF/WebP, <=5 MiB each). Combined stdout/stderr up to 16 KiB is returned inline; larger or non-UTF-8 output is spilled to a file and only its path is returned.",
+      "description": "在按会话与工作目录隔离的常驻 Python 3 解释器中执行代码（跨轮次保留变量、导入模块与当前目录，单次超时后自动重建恢复）。调用 show_image('/abs/path.png') 可附带最多 2 张本地图片（PNG/JPEG/GIF/WebP，单张 ≤5 MiB）；16 KiB 以内的输出直接内联返回，超长或非 UTF-8 输出自动落盘并返回文件路径。",
       "roles": [
         "worker",
-        "coordinator"
+        "coordinator",
+        "qa"
       ],
       "parameters": {
         "code": {
           "type": "string",
-          "description": "Python source code to execute in the persistent interpreter.",
+          "description": "要在常驻 Python 解释器中执行的源码。",
           "required": true
         }
       }
@@ -210,7 +196,7 @@
     {
       "name": "wb_vault",
       "partId": "knowledge-vault",
-      "description": "检索或写入纯文本知识库（SQLite FTS5 全文搜索 USER.md / wiki / journal 与挂载语料库）。",
+      "description": "检索或写入纯文本知识库（基于 SQLite FTS5 全文搜索 USER.md、wiki 笔记、经验日志与挂载语料库）。",
       "roles": [
         "coordinator",
         "worker",
@@ -219,39 +205,39 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "search | write | index",
+          "description": "操作类型：search（检索） | write（写入日志） | index（查看索引摘要）。",
           "required": true
         },
         "query": {
           "type": "string",
-          "description": "Search keywords (search)."
+          "description": "检索关键词（action=search 时必填）。"
         },
         "topK": {
           "type": "number",
-          "description": "Max hits to return (search, default 8)."
+          "description": "最多返回命中条数（action=search 时可选，默认 8）。"
         },
         "sourceGroup": {
           "type": "string",
-          "description": "Optional source id filter (search)."
+          "description": "按知识源 ID 过滤（action=search 时可选）。"
         },
         "topic": {
           "type": "string",
-          "description": "Short journal topic (write)."
+          "description": "日志简短主题（action=write 时必填）。"
         },
         "summary": {
           "type": "string",
-          "description": "Plain-text lesson or decision summary (write)."
+          "description": "纯文本经验教训或决策摘要（action=write 时必填）。"
         },
         "tags": {
           "type": "array",
-          "description": "Optional tag strings (write)."
+          "description": "可选标签字符串数组（action=write 时使用）。"
         }
       }
     },
     {
       "name": "wb_sync",
       "partId": "temporal-pulse",
-      "description": "Append a cross-agent sync pulse to the shared timeline (directed or broadcast).",
+      "description": "向共享时间线发送一条跨代理同步消息（支持定向 @角色 / @会话ID 或全员广播）。",
       "roles": [
         "coordinator",
         "worker",
@@ -260,16 +246,16 @@
       "parameters": {
         "to": {
           "type": "string",
-          "description": "Target actor, e.g. \"@worker-2\". Defaults to \"broadcast\"."
+          "description": "目标接收者，例如 \"@coordinator\"、\"@qa\"、会话 ID 或 \"broadcast\"（默认 \"broadcast\"）。"
         },
         "topic": {
           "type": "string",
-          "description": "Short topic key for the sync.",
+          "description": "同步消息的简短主题键。",
           "required": true
         },
         "message": {
           "type": "string",
-          "description": "Message to deliver to the target actor(s).",
+          "description": "发送给目标代理的同步正文内容。",
           "required": true
         }
       }
@@ -277,121 +263,125 @@
     {
       "name": "wb_plan",
       "partId": "blueprint-board",
-      "description": "Draft scratchpads, commit confirmed three-face blueprint nodes, and manage prototype preview versions.",
+      "description": "记录讨论草稿（draft）、定稿三面蓝图节点（commit）以及管理原型预览版本（preview）。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "draft | commit | preview",
+          "description": "操作类型：draft | commit | preview",
           "required": true
         },
         "topic": {
           "type": "string",
-          "description": "Scratchpad topic for draft."
+          "description": "草稿主题标识（draft 时使用）。"
         },
         "summary": {
           "type": "string",
-          "description": "Exact draft words appended to timeline.jsonl."
+          "description": "写入 timeline.jsonl 的原始草稿文本（draft 时必填）。"
         },
         "node": {
           "type": "object",
-          "description": "Node with id, title, form, scenario, capability."
+          "description": "三面蓝图节点对象，包含 id、title、form、scenario、capability（commit 时使用）。"
         },
         "draftId": {
           "type": "string",
-          "description": "Draft event id closed by this commit."
+          "description": "本次定稿所关闭的草稿事件 ID（可选）。"
         },
         "whyChanged": {
           "type": "string",
-          "description": "Why the user approved this design."
+          "description": "用户拍板确认该方案的决策依据（commit 时可选）。"
         },
         "op": {
           "type": "string",
-          "description": "register | switch | approve"
+          "description": "预览子操作：register | switch | approve（preview 时使用）。"
         },
         "versionId": {
           "type": "string",
-          "description": "Preview version id."
+          "description": "原型预览版本 ID（preview 时使用）。"
         },
         "filePath": {
           "type": "string",
-          "description": "Direct prototype link/path."
+          "description": "工作区内原型文件路径（register 时使用）。"
         },
         "label": {
           "type": "string",
-          "description": "Human-readable preview label."
+          "description": "供界面展示的可读预览标签（可选）。"
         }
       }
     },
     {
       "name": "wb_ticket",
       "partId": "blueprint-board",
-      "description": "Dispatch confirmed blueprint tickets or 1-step lightweight quick tickets and drive the four-directory board.",
+      "description": "按定稿蓝图派发工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "dispatch | quick | start | rework | intervene | snapshot",
+          "description": "操作类型：dispatch | quick | start | rework | intervene | snapshot",
           "required": true
         },
         "nodeId": {
           "type": "string",
-          "description": "Confirmed blueprint node id (dispatch)."
+          "description": "已定稿的蓝图节点 ID（dispatch 时必填）。"
         },
         "title": {
           "type": "string",
-          "description": "Short ticket title (quick)."
+          "description": "简短工单标题（quick 时必填）。"
         },
         "goal": {
           "type": "string",
-          "description": "Clear concrete goal (quick)."
+          "description": "清晰具体的单步目标描述（quick 时必填）。"
         },
         "verifyHint": {
           "type": "string",
-          "description": "Optional verification instruction (quick)."
+          "description": "可选验收提示（quick 时使用）。"
         },
         "roleId": {
           "type": "string",
-          "description": "Target worker role (dispatch/quick, default worker.dev)."
+          "description": "目标执行代理角色 ID（dispatch/quick 时使用，默认 worker.dev）。"
         },
         "extraNote": {
           "type": "string",
-          "description": "Optional 1-2 sentence premise appended to the packet."
+          "description": "可选：附在工单末尾的一两句补充前提。"
+        },
+        "reuseFrom": {
+          "type": "string",
+          "description": "可选：传前序工单号（如 T-0001）或 \"last\"，复用热备执行代理原槽位与上下文续跑新分支。"
         },
         "ticketId": {
           "type": "string",
-          "description": "Existing primary key (start/rework/intervene)."
+          "description": "既有工单主键（start / rework / intervene 时必填）。"
         },
         "reason": {
           "type": "string",
-          "description": "Rework reason (rework)."
+          "description": "退回返工原因（rework 时必填）。"
         },
         "text": {
           "type": "string",
-          "description": "User's exact words (intervene)."
+          "description": "用户实时追加的原始干预指令（intervene 时必填）。"
         }
       }
     },
     {
       "name": "wb_submit",
       "partId": "blueprint-board",
-      "description": "Worker terminal: write usage-guide.md and atomically move the ticket to in-review.",
+      "description": "执行代理交卷出口：写入使用说明 usage-guide.md 并将工单原子移入待验列（in-review）。",
       "roles": [
         "worker"
       ],
       "parameters": {
         "ticketId": {
           "type": "string",
-          "description": "Existing ticket primary key.",
+          "description": "既有工单主键。",
           "required": true
         },
         "usageGuide": {
           "type": "string",
-          "description": "Complete Markdown usage guide.",
+          "description": "完整的 Markdown 使用与验证说明。",
           "required": true
         }
       }
@@ -399,60 +389,68 @@
     {
       "name": "wb_review",
       "partId": "blackbox-qa",
-      "description": "黑盒 QA 验收代理的唯一出口：提交真实运行态下的用户视角报告。硬铁律：① 严禁直接复用执行层自建的模拟后端/假数据考场；② 凡仅靠替身/Mock 跑通而未在真实宿主或真实下游验真的链路，禁止签发最终 pass，必须在 missingBlocks 标明待真机验真并判 blocked/fail；③ 凡存在静默数据/通知丢失或竞态孤儿资源一律禁判 pass。",
+      "description": "黑盒 QA 验收代理的唯一出口：在隔离环境中以真实用户视角实测后提交完整验收报告。须回答三件事：① 真机可用性结论（verdict）；② 用户视角体验与复现步骤（report）；③ 对照定稿蓝图核查是否滑坡降级及尚缺拼图（blueprintCheck）。仅靠 Mock 替身或存在未测核心路径时严禁判 pass。",
       "roles": [
         "qa"
       ],
       "parameters": {
         "ticketId": {
           "type": "string",
-          "description": "Ticket id under tickets/in-review/.",
+          "description": "待验收工单 ID（位于 tickets/in-review/ 下）。",
           "required": true
         },
         "verdict": {
           "type": "string",
-          "description": "One of \"pass\", \"fail\", or \"blocked\".",
+          "description": "验收结论：仅允许 \"pass\"、\"fail\" 或 \"blocked\"。",
           "required": true
         },
         "missingBlocks": {
           "type": "array",
-          "description": "Core paths not exercised; non-empty forbids pass."
+          "description": "尚未实际跑通的核心路径列表；非空时严禁判 pass。"
         },
         "report": {
           "type": "string",
-          "description": "Full user-perspective narrative; never truncated.",
+          "description": "真实用户视角的完整体验与问题复现报告（严禁截断）。",
           "required": true
+        },
+        "blueprintCheck": {
+          "type": "string",
+          "description": "对照定稿蓝图核查工单是否存在滑坡降级，以及蓝图还缺哪些拼图。"
         },
         "lesson": {
           "type": "string",
-          "description": "Optional cross-ticket lesson pulse."
+          "description": "可选的跨工单可复用经验教训脉冲。"
         }
       }
     },
     {
       "name": "wb_surface",
       "partId": "overlay-drawer",
-      "description": "按语义把桌面面板递到用户眼前、自动收起、钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
+      "description": "按语义把桌面面板递到用户眼前、自动收起、钉住/取消钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "present | dismiss | pin | catalog",
+          "description": "操作类型：present（呈递面板）| dismiss（收起面板）| pin（钉住/取消钉住）| unpin（取消钉住）| catalog（查询可用面板目录）",
           "required": true
         },
         "panelId": {
           "type": "string",
-          "description": "Registered panel id."
+          "description": "已注册的面板 ID。"
         },
         "focus": {
           "type": "object",
-          "description": "Panel-specific focus payload."
+          "description": "面板聚焦上下文参数对象。"
         },
         "pinned": {
           "type": "boolean",
-          "description": "Pin so automatic dismiss never closes it."
+          "description": "是否钉住；钉住后自动收起不会关闭该面板。"
+        },
+        "force": {
+          "type": "boolean",
+          "description": "仅人类界面主动关闭（actor 为 ui）时生效，用于强制关闭已钉住面板并清除钉住状态。"
         }
       }
     }

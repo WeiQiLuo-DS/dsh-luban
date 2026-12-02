@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 无关；本片承接本仓库原有四块面板的真实数据渲染逻辑（交互式沙盘预览/三面蓝图与草稿本/四列看板与实时干预/事件流/设置）。
 /* Panel bodies: preview, blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
   return h("div", { className: "wb-empty" },
@@ -22,7 +21,9 @@ function previewBody(state) {
     var active = versions.find(function (v) { return v.versionId === activeId; }) || versions[versions.length - 1];
     var isApproved = active.versionId === pv.approvedVersionId;
     var isExternal = /^https?:\/\//i.test(String(active.filePath || ""));
-    var src = isExternal ? active.filePath : (URLS.preview + "?versionId=" + encodeURIComponent(active.versionId));
+    var src = isExternal
+      ? active.filePath
+      : withContextQuery(URLS.preview + "/" + encodeURIComponent(active.versionId) + "/");
     return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
       h("div", { className: "wb-row" },
         versions.map(function (v) {
@@ -101,16 +102,16 @@ function collectTickets(state) {
 }
 function columnOf(t) {
   var v = String(t.column || t.status || "backlog").toLowerCase();
-  if (v === "in-progress" || v === "inprogress" || v === "进行中") return "inProgress";
-  if (v === "in-review" || v === "inreview" || v === "待验收") return "inReview";
+  if (v === "in-progress" || v === "inprogress" || v === "进行中" || v === "施工中") return "inProgress";
+  if (v === "in-review" || v === "inreview" || v === "待验收" || v === "待验") return "inReview";
   return v === "done" || v === "已完成" ? "done" : "backlog";
 }
 
 function boardBody(state) {
   var cols = [
-    { key: "backlog", label: "待办" },
-    { key: "inProgress", label: "进行中" },
-    { key: "inReview", label: "待验收" },
+    { key: "backlog", label: "待派" },
+    { key: "inProgress", label: "施工中" },
+    { key: "inReview", label: "待验" },
     { key: "done", label: "已完成" },
   ];
   var tickets = collectTickets(state);
@@ -120,7 +121,7 @@ function boardBody(state) {
       var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
       return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
         h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.slice(0, 8).map(function (t) {
+        list.map(function (t) {
           return h("button", {
             key: t.ticketId, type: "button", className: "wb-ticket",
             "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",

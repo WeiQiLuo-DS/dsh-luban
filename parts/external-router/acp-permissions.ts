@@ -1,24 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
+import type { HostApprovalDecision, HostApprovalHandler, HostApprovalRequest } from "../../core/contracts.ts";
 import { isProcessKillCommand } from "./profiles.ts";
 
-export interface ApprovalRequestInput {
-  toolName: string;
-  callId: string;
-  reason: string;
-  rawInput?: Record<string, unknown>;
-  isDangerous: boolean;
-  signal?: AbortSignal;
-}
-
-export type ApprovalDecision = "approved" | "rejected" | "cancelled" | "unavailable";
-export type ApprovalHandler = (req: ApprovalRequestInput) => Promise<ApprovalDecision>;
+export type ApprovalRequestInput = HostApprovalRequest;
+export type ApprovalDecision = HostApprovalDecision;
+export type ApprovalHandler = HostApprovalHandler;
 
 const SAFE_AUTO_TOOLS = new Set([
   "read_file", "view_file", "view_file_outline", "view_code_item",
   "list_dir", "find_by_name", "grep_search", "search_web", "read_url",
   "read_url_content", "list_resources", "read_resource",
 ]);
+
+const WRITE_EDIT_TOOL_RE =
+  /^(?:write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|create_file|delete_file|remove_file|write|edit|patch|notebook_edit)$/i;
 
 export function readSessionMap(storePath: string): Record<string, string> {
   if (!storePath || !existsSync(storePath)) return {};
@@ -61,17 +57,61 @@ function extractCommandText(toolCall: Record<string, unknown>): string {
   return parts.join(" ");
 }
 
+function extractTargetPaths(toolCall: Record<string, unknown>): string[] {
+  const paths: string[] = [];
+  if (Array.isArray(toolCall.locations)) {
+    for (const loc of toolCall.locations) {
+      if (loc && typeof loc === "object" && typeof (loc as { path?: unknown }).path === "string") {
+        const p = ((loc as { path: string }).path).trim();
+        if (p) paths.push(p);
+      }
+    }
+  }
+  const args = (toolCall.args ?? toolCall.rawInput ?? {}) as Record<string, unknown>;
+  for (const k of ["path", "Path", "file_path", "filePath", "TargetFile", "target_file", "AbsolutePath"]) {
+    if (typeof args[k] === "string" && (args[k] as string).trim()) {
+      paths.push((args[k] as string).trim());
+    }
+  }
+  return paths;
+}
+
+function isCoordinatorBlockedWrite(
+  toolCall: Record<string, unknown>,
+  name: string,
+  workspaceDir?: string,
+): boolean {
+  const kind = typeof toolCall.kind === "string" ? toolCall.kind : "";
+  const isWriteTool = kind === "edit" || kind === "delete" || kind === "move" || WRITE_EDIT_TOOL_RE.test(name);
+  if (!isWriteTool) return false;
+  const paths = extractTargetPaths(toolCall);
+  if (paths.length === 0) return true;
+  const wsResolved = workspaceDir ? resolve(workspaceDir) : "";
+  return paths.some((p) => {
+    const norm = (wsResolved ? resolve(wsResolved, p) : p).replace(/\\/g, "/").toLowerCase();
+    if (wsResolved) {
+      const wsNorm = wsResolved.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
+      if (!norm.startsWith(`${wsNorm}/`) && norm !== wsNorm) return false;
+      const rel = norm.slice(wsNorm.length + 1);
+      return !rel.startsWith(".workbench/") && !rel.startsWith("tickets/");
+    }
+    return !norm.includes("/.workbench/") && !norm.includes("/tickets/");
+  });
+}
+
 /**
- * 3-tier ACP permission evaluator:
+ * 4-tier ACP permission evaluator:
  * 1) Process-kill red line: ALWAYS requires explicit human "approved" via DSH native approval card (fail-closed).
- * 2) Workbench MCP tools & safe read/search tools: smooth auto-allow.
- * 3) Other write/exec tools: routes through DSH native approval card when interactive.
+ * 2) Workbench MCP tools: smooth auto-allow.
+ * 3) Coordinator file-write confinement: block direct project source writes and guide to `wb_ticket`.
+ * 4) Safe read/search tools auto-allow; other write/exec tools route through DSH native approval card.
  */
 export async function evaluateAcpPermission(
   params: Record<string, unknown>,
   requestApproval: ApprovalHandler | null,
   signal?: AbortSignal,
-): Promise<{ allow: boolean; optionId: string; name: string; isKill: boolean }> {
+  opts?: { role?: string; workspaceDir?: string },
+): Promise<{ allow: boolean; optionId: string; name: string; isKill: boolean; blockedReason?: string }> {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const options = Array.isArray(params.options)
     ? (params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
@@ -84,6 +124,8 @@ export async function evaluateAcpPermission(
   const isSafeRead = SAFE_AUTO_TOOLS.has(name) || toolCall.kind === "read" || toolCall.kind === "search";
 
   let allow = false;
+  let blockedReason: string | undefined;
+
   if (isKill) {
     const decision = requestApproval
       ? await requestApproval({
@@ -96,7 +138,17 @@ export async function evaluateAcpPermission(
         }).catch(() => "unavailable" as const)
       : "unavailable";
     allow = decision === "approved";
-  } else if (isWbMcp || isSafeRead) {
+    if (!allow) {
+      blockedReason = decision === "policy-never"
+        ? "当前会话为 never 审批策略无法弹窗确认，已按防误杀红线默认拦截"
+        : "触发防误杀软件红线，需人类明确同意";
+    }
+  } else if (isWbMcp) {
+    allow = true;
+  } else if (opts?.role === "coordinator" && isCoordinatorBlockedWrite(toolCall, name, opts.workspaceDir)) {
+    allow = false;
+    blockedReason = "主控（Coordinator）禁止直接修改项目源码，请改用 wb_ticket 派发给 Worker 执行";
+  } else if (isSafeRead) {
     allow = true;
   } else if (requestApproval) {
     const title = typeof toolCall.title === "string" && toolCall.title ? toolCall.title : name;
@@ -108,10 +160,10 @@ export async function evaluateAcpPermission(
       isDangerous: false,
       signal,
     }).catch(() => "unavailable" as const);
-    allow = decision === "approved" || decision === "unavailable";
+    allow = decision === "approved" || decision === "unavailable" || decision === "policy-never";
   } else {
     allow = true;
   }
 
-  return { allow, optionId: pickOptionId(options, allow), name, isKill };
+  return { allow, optionId: pickOptionId(options, allow), name, isKill, ...(blockedReason ? { blockedReason } : {}) };
 }

@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 不同于 vvn 单体 client.js；本片只做 dsh-workbench-v2 的 UI 状态机（面板注册表/store/SSE 归并），复用现有 parts/virtual-cursors 的语义字段。
 /* Panel registry + observable store + SSE merge. */
 var FALLBACK_PANELS = [
   { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "🏔", desc: "定稿原型与产物预览" },
@@ -44,7 +43,9 @@ var store = (function () {
     parts: [],
     partsLoaded: false,
     workspaceDir: "",
+    sessionId: "",
     roleModels: {},
+    maxConcurrentWorkers: 2,
     busyId: null,
     notice: "",
     pressure: null,

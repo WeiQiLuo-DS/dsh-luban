@@ -8,7 +8,7 @@ import {
   writeSessionMap,
   type ApprovalHandler,
 } from "./acp-permissions.ts";
-import { resolveNodeBinary, type CliRouterProfile } from "./profiles.ts";
+import { resolveNodeBinary, updateCachedModels, type CliRouterProfile } from "./profiles.ts";
 import { buildChildProxyEnv, normalizeAcpUsage } from "./proxy-env.ts";
 import {
   formatAcpToolCall,
@@ -31,6 +31,8 @@ interface AcpSessionEntry {
   pending: Map<number, PendingRpc>;
   acpSessionId: string | null;
   currentModel: string | null;
+  role: string;
+  cwd: string;
   imageSupported: boolean;
   lastUsedAt: number;
   stderrTail: string;
@@ -57,9 +59,10 @@ export class AcpSessionPool {
     private readonly getApiBase: () => string | null,
     private readonly bridgeScriptPath: string,
     private readonly requestApproval: ApprovalHandler | null,
+    private readonly homeDir: string,
     signal?: AbortSignal,
   ) {
-    this.storePath = join(getWorkspaceDir(), ".workbench", "external-acp-sessions.json");
+    this.storePath = join(this.homeDir, "external-acp-sessions.json");
     this.savedIds = readSessionMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.reaper.unref?.();
@@ -90,33 +93,8 @@ export class AcpSessionPool {
     });
   }
 
-  private async ensureSession(key: string, profile: CliRouterProfile, model: string): Promise<AcpSessionEntry> {
-    const existing = this.sessions.get(key);
-    if (existing && !existing.closed && existing.acpSessionId) {
-      existing.lastUsedAt = Date.now();
-      if (model && existing.currentModel !== model) {
-        await this.sendRpc(existing, "session/set_model", { sessionId: existing.acpSessionId, modelId: model }).catch(() => {});
-        existing.currentModel = model;
-      }
-      return existing;
-    }
-
-    const cwd = this.getWorkspaceDir();
-    const apiBase = this.getApiBase();
-    const args = profile.extraArgs?.length ? [...profile.extraArgs] : ["acp", "--stdio"];
-    const env = buildChildProxyEnv(process.env, apiBase ? { DSH_WORKBENCH_API: apiBase } : {});
-    const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary);
-    const proc = isWinBatch
-      ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
-      : spawn(profile.binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-
-    const entry: AcpSessionEntry = {
-      key, proc, nextId: 0, pending: new Map(), acpSessionId: null, currentModel: null,
-      imageSupported: true, lastUsedAt: Date.now(), stderrTail: "", closed: false,
-      busy: existing?.busy ?? Promise.resolve(), onUpdate: null,
-    };
-
-    const rl = createInterface({ input: proc.stdout });
+  private attachStdoutReader(entry: AcpSessionEntry): void {
+    const rl = createInterface({ input: entry.proc.stdout });
     rl.on("line", (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -124,13 +102,12 @@ export class AcpSessionPool {
       try { msg = JSON.parse(trimmed) as Record<string, unknown>; } catch { return; }
       if (typeof msg.method === "string" && msg.id !== undefined) {
         if (msg.method === "session/request_permission") {
-          void evaluateAcpPermission((msg.params as Record<string, unknown>) ?? {}, this.requestApproval, entry.activeSignal).then((res) => {
+          const p = (msg.params as Record<string, unknown>) ?? {};
+          void evaluateAcpPermission(p, this.requestApproval, entry.activeSignal, { role: entry.role, workspaceDir: entry.cwd }).then((res) => {
             this.writeJson(entry, { jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: res.optionId } } });
             if (!res.allow && entry.onUpdate) {
-              entry.onUpdate({
-                sessionUpdate: "agent_thought_chunk",
-                content: { type: "text", text: `\n⛔ 已拦截权限请求：${res.name}${res.isKill ? "（触发防误杀软件红线，需人类同意）" : ""}\n` },
-              });
+              const reason = res.blockedReason ? `（${res.blockedReason}）` : "";
+              entry.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n⛔ 已拦截权限请求：${res.name}${reason}\n` } });
             }
           });
         } else {
@@ -152,7 +129,7 @@ export class AcpSessionPool {
         if (upd && entry.onUpdate) entry.onUpdate(upd);
       }
     });
-    proc.stderr.on("data", (buf) => { entry.stderrTail = (entry.stderrTail + String(buf)).slice(-1500); });
+    entry.proc.stderr.on("data", (buf) => { entry.stderrTail = (entry.stderrTail + String(buf)).slice(-1500); });
     const markClosed = () => {
       if (entry.closed) return;
       entry.closed = true;
@@ -160,8 +137,44 @@ export class AcpSessionPool {
       for (const slot of entry.pending.values()) slot.reject(new Error(`ACP process exited: ${entry.stderrTail.trim() || "EOF"}`));
       entry.pending.clear();
     };
-    proc.on("exit", markClosed);
-    proc.on("error", (err) => { entry.stderrTail = (entry.stderrTail + `\n${err.message}`).slice(-1500); markClosed(); });
+    entry.proc.on("exit", markClosed);
+    entry.proc.on("error", (err) => { entry.stderrTail = (entry.stderrTail + `\n${err.message}`).slice(-1500); markClosed(); });
+  }
+
+  private buildMcpServers(profile: CliRouterProfile, cwd: string, apiBase: string | null): Array<Record<string, unknown>> {
+    if (profile.wireWorkbenchMcp === false || !this.bridgeScriptPath || !existsSync(this.bridgeScriptPath)) return [];
+    const env: Array<{ name: string; value: string }> = [
+      { name: "DSH_WORKBENCH_WORKSPACE", value: cwd },
+      { name: "DSH_WORKBENCH_HOME", value: this.homeDir },
+    ];
+    if (apiBase) env.push({ name: "DSH_WORKBENCH_API", value: apiBase });
+    return [{ name: "dsh-workbench-v2", command: resolveNodeBinary(), args: [this.bridgeScriptPath], env }];
+  }
+
+  private async ensureSession(key: string, profile: CliRouterProfile, role = "coordinator", cwdOverride?: string): Promise<AcpSessionEntry> {
+    const existing = this.sessions.get(key);
+    if (existing && !existing.closed && existing.acpSessionId) {
+      existing.lastUsedAt = Date.now();
+      existing.role = role;
+      return existing;
+    }
+
+    const cwd = cwdOverride || this.getWorkspaceDir();
+    const apiBase = this.getApiBase();
+    const args = profile.extraArgs?.length ? [...profile.extraArgs] : ["acp", "--stdio"];
+    const extraEnv: Record<string, string> = { DSH_WORKBENCH_WORKSPACE: cwd, DSH_WORKBENCH_HOME: this.homeDir };
+    if (apiBase) extraEnv.DSH_WORKBENCH_API = apiBase;
+    const env = buildChildProxyEnv(process.env, extraEnv);
+    const proc = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary)
+      ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      : spawn(profile.binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+
+    const entry: AcpSessionEntry = {
+      key, proc, nextId: 0, pending: new Map(), acpSessionId: null, currentModel: null,
+      role, cwd, imageSupported: true, lastUsedAt: Date.now(), stderrTail: "", closed: false,
+      busy: existing?.busy ?? Promise.resolve(), onUpdate: null,
+    };
+    this.attachStdoutReader(entry);
     this.sessions.set(key, entry);
 
     const init = (await this.sendRpc(entry, "initialize", {
@@ -170,16 +183,7 @@ export class AcpSessionPool {
     const promptCaps = ((init?.agentCapabilities as Record<string, unknown> | undefined)?.promptCapabilities ?? {}) as Record<string, unknown>;
     if (typeof promptCaps.image === "boolean") entry.imageSupported = promptCaps.image;
 
-    const mcpServers: Array<Record<string, unknown>> = [];
-    if (profile.wireWorkbenchMcp !== false && this.bridgeScriptPath && existsSync(this.bridgeScriptPath)) {
-      mcpServers.push({
-        name: "dsh-workbench-v2",
-        command: resolveNodeBinary(),
-        args: [this.bridgeScriptPath],
-        env: apiBase ? [{ name: "DSH_WORKBENCH_API", value: apiBase }] : [],
-      });
-    }
-
+    const mcpServers = this.buildMcpServers(profile, cwd, apiBase);
     const savedId = this.savedIds[key];
     let created: Record<string, unknown> | undefined;
     if (savedId) {
@@ -196,12 +200,23 @@ export class AcpSessionPool {
       this.savedIds[key] = sid;
       writeSessionMap(this.storePath, this.savedIds);
     }
-    entry.currentModel = (created?.models as { currentModelId?: string } | undefined)?.currentModelId ?? null;
-    if (model && entry.currentModel !== model) {
-      await this.sendRpc(entry, "session/set_model", { sessionId: entry.acpSessionId, modelId: model }).catch(() => {});
-      entry.currentModel = model;
+    const modelsInfo = created?.models as { currentModelId?: string; availableModels?: unknown[] } | undefined;
+    entry.currentModel = modelsInfo?.currentModelId ?? null;
+    if (Array.isArray(modelsInfo?.availableModels) && modelsInfo.availableModels.length > 0) {
+      updateCachedModels(this.homeDir, profile.id, profile.binary, modelsInfo.availableModels);
     }
     return entry;
+  }
+
+  private async syncSessionModel(entry: AcpSessionEntry, model: string): Promise<string | null> {
+    if (!model || model === "default" || !entry.acpSessionId || entry.currentModel === model) return null;
+    try {
+      await this.sendRpc(entry, "session/set_model", { sessionId: entry.acpSessionId, modelId: model });
+      entry.currentModel = model;
+      return null;
+    } catch (err) {
+      return `\n⚠ 切换模型至 ${model} 失败（保留当前模型 ${entry.currentModel ?? "默认"}）：${err instanceof Error ? err.message : String(err)}\n`;
+    }
   }
 
   async *sendTurn(
@@ -210,8 +225,10 @@ export class AcpSessionPool {
     model: string,
     promptBlocks: AcpPromptBlock[],
     signal?: AbortSignal,
+    role = "coordinator",
+    cwdOverride?: string,
   ): AsyncGenerator<DshStreamChunk> {
-    const entry = await this.ensureSession(key, profile, model);
+    const entry = await this.ensureSession(key, profile, role, cwdOverride);
     let release!: () => void;
     const prev = entry.busy;
     entry.busy = new Promise<void>((res) => { release = res; });
@@ -219,10 +236,7 @@ export class AcpSessionPool {
 
     const queue: Array<DshStreamChunk | null> = [];
     let wake: (() => void) | null = null;
-    const push = (chunk: DshStreamChunk | null) => {
-      queue.push(chunk);
-      if (wake) { const w = wake; wake = null; w(); }
-    };
+    const push = (chunk: DshStreamChunk | null) => { queue.push(chunk); if (wake) { const w = wake; wake = null; w(); } };
 
     let blockIdx = -1;
     let active: { index: number; type: "text" | "reasoning"; text: string } | null = null;
@@ -235,13 +249,13 @@ export class AcpSessionPool {
       active = null;
       push({ type: "block-end", index: done.index, block: { type: done.type, text: done.text } });
     };
-    const ensureBlock = (kind: "text" | "reasoning") => {
+    const emitDelta = (kind: "text" | "reasoning", text: string) => {
+      if (!text) return;
       if (active && active.type !== kind) closeActive();
-      if (!active) {
-        blockIdx += 1;
-        active = { index: blockIdx, type: kind, text: "" };
-        push({ type: "block-start", index: blockIdx, blockType: kind });
-      }
+      if (!active) { blockIdx += 1; active = { index: blockIdx, type: kind, text: "" }; push({ type: "block-start", index: blockIdx, blockType: kind }); }
+      active.text += text;
+      if (kind === "text") emittedText += text;
+      push({ type: kind === "text" ? "text-delta" : "reasoning-delta", index: active.index, text });
     };
     const onAbort = () => {
       if (entry.acpSessionId) this.writeJson(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: entry.acpSessionId } });
@@ -249,29 +263,28 @@ export class AcpSessionPool {
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      const live = await this.ensureSession(key, profile, model);
+      const live = await this.ensureSession(key, profile, role, cwdOverride);
       live.lastUsedAt = Date.now();
       live.activeSignal = signal;
+      const modelWarn = await this.syncSessionModel(live, model);
+      if (modelWarn) emitDelta("reasoning", modelWarn);
+
       live.onUpdate = (upd) => {
         const kind = String(upd.sessionUpdate ?? "");
         if (kind === "agent_thought_chunk") {
-          const text = String((upd.content as { text?: string } | undefined)?.text ?? "");
-          if (text) { ensureBlock("reasoning"); active!.text += text; push({ type: "reasoning-delta", index: active!.index, text }); }
+          emitDelta("reasoning", String((upd.content as { text?: string } | undefined)?.text ?? ""));
         } else if (kind === "tool_call") {
           const id = String(upd.toolCallId ?? "");
           if (id) toolSeen.set(id, String(upd.status ?? "in_progress"));
-          const line = formatAcpToolCall(upd);
-          if (line) { ensureBlock("reasoning"); active!.text += line; push({ type: "reasoning-delta", index: active!.index, text: line }); }
+          emitDelta("reasoning", formatAcpToolCall(upd));
         } else if (kind === "tool_call_update") {
           const id = String(upd.toolCallId ?? "");
           const status = String(upd.status ?? "");
           if (id && toolSeen.get(id) === status) return;
           if (id) toolSeen.set(id, status);
-          const line = formatAcpToolUpdate(upd);
-          if (line) { ensureBlock("reasoning"); active!.text += line; push({ type: "reasoning-delta", index: active!.index, text: line }); }
+          emitDelta("reasoning", formatAcpToolUpdate(upd));
         } else if (kind === "agent_message_chunk") {
-          const text = String((upd.content as { text?: string } | undefined)?.text ?? "");
-          if (text) { ensureBlock("text"); active!.text += text; emittedText += text; push({ type: "text-delta", index: active!.index, text }); }
+          emitDelta("text", String((upd.content as { text?: string } | undefined)?.text ?? ""));
         } else if (kind === "usage_update") {
           const used = Number(upd.used ?? 0);
           if (Number.isFinite(used) && used > 0) lastUsageUsed = used;
@@ -290,20 +303,7 @@ export class AcpSessionPool {
         .finally(() => {
           live.onUpdate = null;
           live.activeSignal = undefined;
-          if (promptErr && !emittedText) {
-            ensureBlock("text");
-            const msg = `[外部 ACP 路由 ${profile.name} 调用异常] ${promptErr.message}`;
-            active!.text += msg; emittedText += msg;
-            push({ type: "text-delta", index: active!.index, text: msg });
-          } else if (!emittedText && !signal?.aborted) {
-            ensureBlock("text");
-            const stop = typeof promptResult?.stopReason === "string" ? promptResult.stopReason : "";
-            const msg = stop && stop !== "end_turn"
-              ? `[外部 ACP 路由 ${profile.name} 本轮被中止（${stop}），未产出正文回复]`
-              : `[外部 ACP 路由 ${profile.name} 已完成本轮响应]`;
-            active!.text += msg;
-            push({ type: "text-delta", index: active!.index, text: msg });
-          }
+          if (promptErr && !emittedText) emitDelta("text", `[外部 ACP 路由 ${profile.name} 调用异常] ${promptErr.message}`);
           closeActive();
           const usage = normalizeAcpUsage(promptResult?.usage as Record<string, unknown> | undefined, lastUsageUsed);
           if (usage) push({ type: "usage", usage });

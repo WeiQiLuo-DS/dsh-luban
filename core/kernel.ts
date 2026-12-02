@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
   AgentRuntimeDriver,
@@ -12,11 +11,13 @@ import type {
   RegisteredRoute,
   RoleProvider,
   RouteHandler,
+  TicketFinalizeHook,
   ToolResultHook,
   WorkbenchChassis,
   WorkbenchToolDef,
   WorkerPrepHook,
 } from "./contracts.ts";
+import { resolveWorkbenchHome } from "./dsh-home.ts";
 import { TimelineStore } from "./timeline.ts";
 
 export interface CreateKernelOptions {
@@ -43,15 +44,17 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   const knowledge = new Map<string, KnowledgeSource>();
   const tools = new Map<string, WorkbenchToolDef>();
   const stateContributors = new Map<string, () => unknown>();
-  const routes = new Map<string, RouteHandler>();
+  const routes = new Map<string, { handler: RouteHandler; kind?: "exact" | "prefix" }>();
   const toolResultHooks = new Set<ToolResultHook>();
   const workerPrepHooks = new Set<WorkerPrepHook>();
+  const finalizeHooks = new Set<TicketFinalizeHook>();
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
 
   signal.addEventListener("abort", () => {
     listeners.clear();
     toolResultHooks.clear();
     workerPrepHooks.clear();
+    finalizeHooks.clear();
   }, { once: true });
 
   const chassis: WorkbenchChassis = {
@@ -63,15 +66,19 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
     registerTool: (t) => tools.set(t.name, t),
+    unregisterTool: (name) => { tools.delete(name); },
     contributeState: (key, fn) => {
       if (key.trim() && typeof fn === "function") stateContributors.set(key.trim(), fn);
     },
     getStateContributions: () => Object.fromEntries(stateContributors.entries()),
-    registerRoute: (suffix, handler) => {
+    registerRoute: (suffix, handler, opts) => {
       const clean = suffix.startsWith("/") ? suffix : `/${suffix}`;
-      if (clean.length > 1 && typeof handler === "function") routes.set(clean, handler);
+      if (clean.length > 1 && typeof handler === "function") {
+        routes.set(clean, { handler, ...(opts?.kind ? { kind: opts.kind } : {}) });
+      }
     },
-    getRoutes: (): RegisteredRoute[] => [...routes.entries()].map(([suffix, handler]) => ({ suffix, handler })),
+    getRoutes: (): RegisteredRoute[] =>
+      [...routes.entries()].map(([suffix, entry]) => ({ suffix, handler: entry.handler, ...(entry.kind ? { kind: entry.kind } : {}) })),
     onToolResult: (hook) => {
       if (signal.aborted) return () => {};
       toolResultHooks.add(hook);
@@ -84,6 +91,12 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       return () => workerPrepHooks.delete(hook);
     },
     getWorkerPrepHooks: () => [...workerPrepHooks],
+    onFinalizeTicket: (hook) => {
+      if (signal.aborted) return () => {};
+      finalizeHooks.add(hook);
+      return () => finalizeHooks.delete(hook);
+    },
+    getFinalizeTicketHooks: () => [...finalizeHooks],
     emit: (event, payload) => {
       for (const fn of listeners.get(event) ?? []) fn(payload);
     },
@@ -107,7 +120,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
 
   const env: PartEnv = {
     workspaceDir: opts.workspaceDir,
-    homeDir: opts.homeDir ?? join(homedir(), ".dsh", "workbench"),
+    homeDir: resolveWorkbenchHome(opts.homeDir),
     config: opts.config ?? {},
   };
 
@@ -149,6 +162,8 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       return tool.execute(args, {
         actor: callCtx?.actor,
         role: callCtx?.role,
+        sessionId: callCtx?.sessionId,
+        cwd: callCtx?.cwd,
         workspaceDir: opts.workspaceDir,
       });
     },

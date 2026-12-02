@@ -1,22 +1,22 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { createKernel } from "../../core/kernel.ts";
-import {
-  buildCliSpawnArgs,
-  formatCliPromptLine,
-} from "./stream-session.ts";
+import { evaluateAcpPermission } from "./acp-permissions.ts";
 import {
   discoverProfileModels,
-  ensureAgyMcpAllowRule,
-  ensureWorkbenchMcpConfig,
+  neutralDefaultModel,
   parseAgyModelsOutput,
 } from "./profiles.ts";
 import {
   externalRouterPart,
   extractConversationKey,
   extractLatestUserText,
+  extractLatestUserTurn,
   getExternalRouterHub,
   isRealHumanUserMessage,
   makeDeterministicTitle,
@@ -30,6 +30,16 @@ function makeTempDir(): string {
   return d;
 }
 
+function writeCliShim(dir: string, name: string, scriptPath: string): string {
+  const shim = process.platform === "win32" ? join(dir, `${name}.cmd`) : join(dir, `${name}.sh`);
+  if (process.platform === "win32") {
+    writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+  } else {
+    writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
+  }
+  return shim;
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     const d = tempDirs.pop()!;
@@ -38,233 +48,31 @@ afterEach(() => {
 });
 
 describe("external-router part", () => {
-  it("parses real agy models tab output cleanly and deduplicates slugs", () => {
+  it("parses agy models tab output cleanly and deduplicates slugs", () => {
     const raw = [
-      "gemini-4-neon-high\tGemini 4 Neon (High)",
-      "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
-      "gemini-4-neon-high\tDuplicate",
+      "model-alpha-pro\tModel Alpha Pro",
+      "model-beta-fast\tModel Beta Fast",
+      "model-alpha-pro\tDuplicate",
       "   ",
     ].join("\n");
     const parsed = parseAgyModelsOutput(raw);
-    expect(parsed.map((m) => m.id)).toEqual(["gemini-4-neon-high", "claude-opus-5-5-high"]);
-    expect(parsed[0].name).toBe("Gemini 4 Neon (High)");
+    expect(parsed.map((m) => m.id)).toEqual(["model-alpha-pro", "model-beta-fast"]);
+    expect(parsed[0].name).toBe("Model Alpha Pro");
   });
 
-  it("builds correct spawn args & prompt frames for agy and claude protocols", () => {
-    const agyArgs = buildCliSpawnArgs(
-      { id: "external-agy", name: "Agy", binary: "agy", protocol: "agy-stream-json", mode: "auto" },
-      "gemini-4-neon-high",
-      "conv-123",
-    );
-    expect(agyArgs).toEqual([
-      "--input-format", "stream-json",
-      "--output-format", "stream-json",
-      "--model", "gemini-4-neon-high",
-      "--mode", "auto",
-      "--conversation", "conv-123",
-    ]);
-    expect(JSON.parse(formatCliPromptLine("agy-stream-json", "hi"))).toEqual({
-      event: "user",
-      message: { content: "hi" },
-    });
-
-    const claudeArgs = buildCliSpawnArgs(
-      { id: "external-claude", name: "Claude", binary: "claude", protocol: "claude-stream-json" },
-      "opus",
-      "sess-9",
-    );
-    expect(claudeArgs).toContain("--resume");
-    expect(claudeArgs).toContain("sess-9");
-    expect(JSON.parse(formatCliPromptLine("claude-stream-json", "hi"))).toEqual({
-      type: "user",
-      message: { role: "user", content: "hi" },
+  it("returns neutral default model entry when no catalog is discovered yet", () => {
+    expect(neutralDefaultModel({ name: "Test CLI" })).toEqual({
+      id: "default",
+      name: "Test CLI（默认模型）",
+      description: "首次建立 ACP 会话或点击刷新后自动同步可用模型",
     });
   });
 
-  it("merges MCP config and agy permissions.allow non-destructively", () => {
-    const dir = makeTempDir();
-    const bridge = join(dir, "mcp-bridge.mjs");
-    writeFileSync(bridge, "// bridge\n", "utf8");
-    const mcpCfg = join(dir, "mcp_config.json");
-    writeFileSync(mcpCfg, JSON.stringify({ mcpServers: { existing: { command: "echo" } } }), "utf8");
-
-    const written = ensureWorkbenchMcpConfig(bridge, mcpCfg);
-    expect(written).toBe(mcpCfg);
-    const parsedMcp = JSON.parse(readFileSync(mcpCfg, "utf8"));
-    expect(parsedMcp.mcpServers.existing).toEqual({ command: "echo" });
-    expect(parsedMcp.mcpServers["dsh-workbench-v2"].args).toEqual([bridge]);
-
-    const settings = join(dir, "settings.json");
-    writeFileSync(settings, JSON.stringify({ colorScheme: "dark", permissions: { allow: ["command(git)"] } }), "utf8");
-    expect(ensureAgyMcpAllowRule(settings)).toBe(true);
-    expect(ensureAgyMcpAllowRule(settings)).toBe(true); // idempotent
-    const parsedSettings = JSON.parse(readFileSync(settings, "utf8"));
-    expect(parsedSettings.colorScheme).toBe("dark");
-    expect(parsedSettings.permissions.allow).toEqual(
-      expect.arrayContaining(["command(git)", "mcp(dsh-workbench-v2/*)", "read_file(*)", "read_url(*)", "command(*)"]),
-    );
-    expect(parsedSettings.permissions.deny).toHaveLength(1);
-    expect(parsedSettings.permissions.deny[0]).toContain("stop-process");
-    expect(parsedSettings.permissions.deny[0]).toContain("taskkill");
-
-    // Also handles pre-existing 0-byte empty mcp_config.json cleanly
-    const emptyMcp = join(dir, "empty_mcp_config.json");
-    writeFileSync(emptyMcp, "", "utf8");
-    expect(ensureWorkbenchMcpConfig(bridge, emptyMcp)).toBe(emptyMcp);
-    expect(JSON.parse(readFileSync(emptyMcp, "utf8")).mcpServers["dsh-workbench-v2"].args).toEqual([bridge]);
-  });
-
-  it("reuses one persistent CLI process across turns, streams reasoning + text, and handles auxiliary purpose in 0ms", async () => {
-    const dir = makeTempDir();
-    const fakeCli = join(dir, "fake-agy.mjs");
-    // Fake agy CLI speaking exact agy stream-json protocol, counting turns & echoing pid
-    writeFileSync(
-      fakeCli,
-      `
-import { createInterface } from "node:readline";
-let turn = 0;
-const convId = "conv-test-" + process.pid;
-const rl = createInterface({ input: process.stdin });
-let inited = false;
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  turn += 1;
-  if (!inited) {
-    inited = true;
-    process.stdout.write(JSON.stringify({ event: "init", conversation_id: convId, init: { cwd: process.cwd() } }) + "\\n");
-  }
-  const text = String(msg.message?.content ?? "");
-  if (turn === 1) {
-    process.stdout.write(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "wb_surface" } }) + "\\n");
-    process.stdout.write(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "DONE", step_type: "tool", tool_name: "wb_surface" } }) + "\\n");
-  }
-  const reply = "PID=" + process.pid + " TURN=" + turn + " API=" + (process.env.DSH_WORKBENCH_API || "") + " ECHO=" + text.slice(-12);
-  process.stdout.write(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 2, state: "ACTIVE", step_type: "agent_response", text_delta: reply.slice(0, 10) } }) + "\\n");
-  process.stdout.write(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 2, state: "DONE", step_type: "agent_response", text_delta: reply.slice(10) } }) + "\\n");
-  process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: convId, status: "SUCCESS", response: reply, usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 50, total_tokens: 120 } } }) + "\\n");
-});
-`,
-      "utf8",
-    );
-
-    const kernel = await createKernel({
-      workspaceDir: dir,
-      parts: [externalRouterPart],
-      config: {
-        autoDiscoverCli: false,
-        autoConfigureMcp: false,
-        getApiBase: () => "http://127.0.0.1:5999/api/workbench-v2",
-        externalRouters: [
-          {
-            id: "external-fake",
-            name: "Fake External CLI",
-            binary: process.execPath,
-            extraArgs: [],
-            protocol: "agy-stream-json",
-            models: [{ id: "test-model", name: "Test Model" }],
-          },
-        ],
-      },
-    });
-    // Wait: binary=node with extraArgs=[fakeCli] won't work if agy flags precede extraArgs unless script handles them;
-    // Test with a small wrapper .cmd/.sh OR pass fakeCli as first arg via a shim:
-    await kernel.dispose();
-
-    const shim = process.platform === "win32" ? join(dir, "fake-agy.cmd") : join(dir, "fake-agy.sh");
-    if (process.platform === "win32") {
-      writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fakeCli}" %*\r\n`, "utf8");
-    } else {
-      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeCli}" "$@"\n`, { mode: 0o755 });
-    }
-
-    const kernel2 = await createKernel({
-      workspaceDir: dir,
-      parts: [externalRouterPart],
-      config: {
-        autoDiscoverCli: false,
-        autoConfigureMcp: false,
-        getApiBase: () => "http://127.0.0.1:5999/api/workbench-v2",
-        externalRouters: [
-          {
-            id: "external-fake",
-            name: "Fake External CLI",
-            binary: shim,
-            protocol: "agy-stream-json",
-            models: [{ id: "test-model", name: "Test Model" }],
-          },
-        ],
-      },
-    });
-
-    const hub = getExternalRouterHub(kernel2.getChassis());
-    expect(hub).toBeDefined();
-    const entries = hub!.getLlmAdapters();
-    expect(entries).toHaveLength(1);
-    const adapter = entries[0].adapter;
-
-    expect(adapter.providerInfo("external-fake")).toEqual({ id: "external-fake", name: "Fake External CLI" });
-    const models = await adapter.listModels("external-fake");
-    expect(models[0].id).toBe("test-model");
-
-    // 1) Auxiliary purpose (e.g. session title) resolves immediately without spawning CLI
-    const auxChunks = [];
-    for await (const c of adapter.stream({
-      provider: "external-fake",
-      model: "test-model",
-      purpose: "session-title",
-      messages: [{ id: "u1", role: "user", content: [{ type: "text", text: "帮我派个工单修看板" }] }],
-    })) auxChunks.push(c);
-    expect(auxChunks.find((c) => c.type === "text-delta")?.text).toBe("帮我派个工单修看板");
-    expect(auxChunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
-
-    // 2) Real Turn 1 & Turn 2 reuse the SAME child PID (persistent session!)
-    const turn1Chunks = [];
-    for await (const c of adapter.stream({
-      provider: "external-fake",
-      model: "test-model",
-      messages: [{ id: "msg-conv-1", role: "user", content: [{ type: "text", text: "HELLO_TURN_1" }] }],
-    })) turn1Chunks.push(c);
-
-    const reasoning1 = turn1Chunks.filter((c) => c.type === "reasoning-delta").map((c) => c.text).join("");
-    const text1 = turn1Chunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
-    expect(reasoning1).toContain("wb_surface");
-    expect(text1).toContain("TURN=1");
-    expect(text1).toContain("API=http://127.0.0.1:5999/api/workbench-v2");
-    expect(turn1Chunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
-
-    const pid1 = text1.match(/PID=(\d+)/)?.[1];
-    expect(pid1).toBeTruthy();
-
-    const turn2Chunks = [];
-    for await (const c of adapter.stream({
-      provider: "external-fake",
-      model: "test-model",
-      messages: [
-        { id: "msg-conv-1", role: "user", content: [{ type: "text", text: "HELLO_TURN_1" }] },
-        { id: "msg-a-1", role: "assistant", content: [{ type: "text", text: text1 }] },
-        { id: "msg-u-2", role: "user", content: [{ type: "text", text: "HELLO_TURN_2" }] },
-      ],
-    })) turn2Chunks.push(c);
-
-    const text2 = turn2Chunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
-    expect(text2).toContain(`PID=${pid1}`);
-    expect(text2).toContain("TURN=2");
-    expect(text2).toContain("HELLO_TURN_2");
-
-    // Conversation ID persisted on disk
-    const saved = JSON.parse(readFileSync(join(dir, ".workbench", "external-router-sessions.json"), "utf8"));
-    expect(Object.values(saved)[0]).toBe(`conv-test-${pid1}`);
-
-    await kernel2.dispose();
-  });
-
-  it("derives stable conversation keys, filters DSH synthetic user-role injections, and builds clean titles", () => {
+  it("derives stable conversation keys, filters DSH synthetic injections, and never swallows '[' user messages", () => {
     const dshTurn1 = [
       { id: "sys-1", role: "user", source: { kind: "agent-instructions" }, content: [{ type: "text", text: "<system-reminder>instructions</system-reminder>" }] },
       { id: "wd-1", role: "user", source: { kind: "working-directory" }, content: [{ type: "text", text: "The working directory changed." }] },
       { id: "human-1", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "别人是怎么实现这种桥接的？" }] },
-      // Ephemeral dsh-time-context RequestUserInput (no id, no source)
       { role: "user", content: [{ type: "text", text: "Time sampled while preparing turn 1, step 1: 2026-11-28 18:30" }] },
     ];
     expect(isRealHumanUserMessage(dshTurn1[0])).toBe(false);
@@ -273,6 +81,12 @@ rl.on("line", (line) => {
     expect(isRealHumanUserMessage(dshTurn1[3])).toBe(false);
     expect(extractConversationKey(dshTurn1)).toBe("human-1");
     expect(extractLatestUserText(dshTurn1)).toBe("别人是怎么实现这种桥接的？");
+
+    const bracketTurn = [
+      { id: "human-b", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "[紧急] 请检查登录态问题" }] },
+    ];
+    expect(extractLatestUserTurn(bracketTurn).text).toBe("[紧急] 请检查登录态问题");
+    expect(extractLatestUserTurn([{ role: "user", content: "[用户前缀] 补充说明" }]).text).toBe("[用户前缀] 补充说明");
 
     const dshTurn2 = [
       ...dshTurn1,
@@ -286,22 +100,7 @@ rl.on("line", (line) => {
 
     expect(extractConversationKey([{ id: "abc-1", role: "user", content: "hi" }])).toBe("abc-1");
     expect(makeDeterministicTitle([{ role: "user", content: "  ## 测试一个很长很长很长很长很长很长很长很长的标题  " }]).length).toBeLessThanOrEqual(24);
-    expect(
-      makeDeterministicTitle([
-        {
-          role: "user",
-          content: 'Update the session title from this JSON object:\n{"currentTitle":"旧会话","messages":["帮我把工作台胶囊改成可拖动"]}',
-        },
-      ]),
-    ).toBe("帮我把工作台胶囊改成可拖动");
-    expect(
-      makeDeterministicTitle([
-        {
-          role: "user",
-          content: 'Generate the session title from this JSON array of human messages:\n[{"text":"给主控收口工具面"}]',
-        },
-      ]),
-    ).toBe("给主控收口工具面");
+    expect(makeDeterministicTitle([])).toBe("外部路由会话");
   });
 
   it("normalizes ACP inclusive usage for DSH token meter and enforces localhost NO_PROXY", () => {
@@ -319,9 +118,6 @@ rl.on("line", (line) => {
       reasoningTokens: 150,
       totalTokens: 12300,
     });
-    // DSH token-meter pressureFrom = inputTokens + cacheReadTokens + cacheWriteTokens === 12000
-    expect((usage!.inputTokens ?? 0) + (usage!.cacheReadTokens ?? 0)).toBe(12000);
-    // agy ACP convention: inputTokens is already uncached (inputTokens + cachedReadTokens + outputTokens === totalTokens)
     const agyUsage = normalizeAcpUsage(
       { inputTokens: 4417, cachedReadTokens: 7627, outputTokens: 37, thoughtTokens: 35, totalTokens: 12081 },
       12081,
@@ -333,7 +129,6 @@ rl.on("line", (line) => {
       reasoningTokens: 35,
       totalTokens: 12081,
     });
-    // Multi-step cumulative sum anchors back to live window occupancy (usage_update.used)
     const multiStep = normalizeAcpUsage(
       { inputTokens: 80000, cachedReadTokens: 320000, outputTokens: 500, totalTokens: 400500 },
       42000,
@@ -349,10 +144,13 @@ rl.on("line", (line) => {
     expect(env.no_proxy).toContain("::1");
   });
 
-  it("drives generic ACP stdio server: negotiates image capability, injects per-session MCP, streams thought/tool/text, switches models, and enforces process-kill red line", async () => {
+  it("drives generic ACP stdio server, captures availableModels, handles set_model failure honestly, omits fake empty reply, and enforces red lines", async () => {
     const dir = makeTempDir();
-    const fakeBridge = join(dir, "mcp-bridge.mjs");
-    writeFileSync(fakeBridge, "// fake bridge\n", "utf8");
+    const homeDir = makeTempDir();
+    const scriptsDir = join(dir, "scripts");
+    mkdirSync(scriptsDir, { recursive: true });
+    writeFileSync(join(scriptsDir, "mcp-bridge.mjs"), "// bridge\n", "utf8");
+
     const fakeAcp = join(dir, "fake-acp.mjs");
     writeFileSync(
       fakeAcp,
@@ -379,32 +177,55 @@ rl.on("line", async (line) => {
   }
   if (method === "session/new") {
     mcpSeen = params?.mcpServers || [];
-    return send({ jsonrpc: "2.0", id, result: { sessionId: "acp-sess-1", models: { currentModelId: currentModel } } });
+    return send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        sessionId: "acp-sess-1",
+        models: {
+          currentModelId: currentModel,
+          availableModels: [
+            { modelId: "init-model", name: "Init Model" },
+            { modelId: "model-beta", name: "Model Beta" }
+          ]
+        }
+      }
+    });
   }
   if (method === "session/set_model") {
+    if (params?.modelId === "bad-model") {
+      return send({ jsonrpc: "2.0", id, error: { code: -32602, message: "unsupported model" } });
+    }
     currentModel = params?.modelId || currentModel;
     return send({ jsonrpc: "2.0", id, result: {} });
   }
   if (method === "session/prompt") {
     const blocks = params?.prompt || [];
     const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
+    if (text.includes("EMPTY_OUTPUT_CASE")) {
+      return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+    }
     const imgCount = blocks.filter((b) => b.type === "image").length;
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考步骤A" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", name: "mcp_dsh-workbench-v2_wb_surface", title: "Run wb_surface", args: { action: "catalog" }, status: "in_progress" } } });
-    // Ask permission for workbench MCP (should auto-allow)
     const p1 = await new Promise((res) => {
       const pid = ++permReqId;
       permWaiters.set(pid, res);
       send({ jsonrpc: "2.0", id: pid, method: "session/request_permission", params: { sessionId: "acp-sess-1", toolCall: { toolCallId: "tc-1", name: "mcp_dsh-workbench-v2_wb_surface", title: "Run wb_surface" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
     });
-    // Ask permission for dangerous taskkill (MUST deny unless human approved)
     const p2 = await new Promise((res) => {
       const pid = ++permReqId;
       permWaiters.set(pid, res);
       send({ jsonrpc: "2.0", id: pid, method: "session/request_permission", params: { sessionId: "acp-sess-1", toolCall: { toolCallId: "tc-kill", name: "run_command", args: { command: "taskkill /PID 1234" }, title: "Kill process" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
     });
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", title: "Run wb_surface", status: "completed" } } });
-    const out = "MODEL=" + currentModel + " IMGS=" + imgCount + " MCP=" + mcpSeen.map((m) => m.name).join(",") + " P1=" + p1?.outcome?.optionId + " P2=" + p2?.outcome?.optionId + " TXT=" + text.slice(-10);
+    const p3 = await new Promise((res) => {
+      const pid = ++permReqId;
+      permWaiters.set(pid, res);
+      send({ jsonrpc: "2.0", id: pid, method: "session/request_permission", params: { sessionId: "acp-sess-1", toolCall: { toolCallId: "tc-edit", name: "write_file", kind: "edit", args: { path: "src/app.ts" }, title: "Write src/app.ts" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    });
+    const mcpEnv = mcpSeen[0]?.env || [];
+    const envNames = mcpEnv.map((e) => e.name).sort().join(",");
+    const out = "MODEL=" + currentModel + " IMGS=" + imgCount + " MCP=" + mcpSeen.map((m) => m.name).join(",") + " ENV=" + envNames + " P1=" + p1?.outcome?.optionId + " P2=" + p2?.outcome?.optionId + " P3=" + p3?.outcome?.optionId;
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } } } });
     return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 15, cachedReadTokens: 40, totalTokens: 95 } } });
   }
@@ -412,28 +233,17 @@ rl.on("line", async (line) => {
 `,
       "utf8",
     );
-    const shim = process.platform === "win32" ? join(dir, "fake-acp.cmd") : join(dir, "fake-acp.sh");
-    if (process.platform === "win32") {
-      writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fakeAcp}" %*\r\n`, "utf8");
-    } else {
-      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeAcp}" "$@"\n`, { mode: 0o755 });
-    }
-    const scriptsDir = join(dir, "scripts");
-    writeFileSync(join(dir, "dummy-img.png"), Buffer.from([137, 80, 78, 71]), "binary");
-    const fakePkgRoot = dir;
-    // Place bridge at <pkgRoot>/scripts/mcp-bridge.mjs
-    const { mkdirSync } = await import("node:fs");
-    mkdirSync(scriptsDir, { recursive: true });
-    writeFileSync(join(scriptsDir, "mcp-bridge.mjs"), "// bridge\n", "utf8");
+    const shim = writeCliShim(dir, "fake-acp", fakeAcp);
 
     const approvalLog: string[] = [];
     const kernel = await createKernel({
       workspaceDir: dir,
+      homeDir,
       parts: [externalRouterPart],
       config: {
         autoDiscoverCli: false,
-        autoConfigureMcp: false,
-        pkgRoot: fakePkgRoot,
+        enforceCoordinatorRole: true,
+        pkgRoot: dir,
         getApiBase: () => "http://127.0.0.1:7777/api/workbench-v2",
         getAttachments: () => ({
           readImage: async () => new Uint8Array([137, 80, 78, 71]),
@@ -449,16 +259,19 @@ rl.on("line", async (line) => {
             binary: shim,
             extraArgs: ["acp", "--stdio"],
             protocol: "acp-stdio",
-            models: [{ id: "model-alpha", name: "Model Alpha" }, { id: "model-beta", name: "Model Beta" }],
           },
         ],
       },
     });
 
-    const adapter = getExternalRouterHub(kernel.getChassis())!.getLlmAdapters()[0].adapter;
-    const models = await adapter.listModels("external-acp-test");
-    expect(models[0].inputModalities).toEqual(["text", "image"]);
+    const hub = getExternalRouterHub(kernel.getChassis())!;
+    const adapter = hub.getLlmAdapters()[0].adapter;
 
+    // Before session/new, generic non-agy ACP returns neutral default entry
+    const preModels = await adapter.listModels("external-acp-test");
+    expect(preModels.map((m) => m.id)).toEqual(["default"]);
+
+    // Turn 1: switches to model-beta, captures availableModels from session/new
     const chunks = [];
     for await (const c of adapter.stream({
       provider: "external-acp-test",
@@ -480,50 +293,233 @@ rl.on("line", async (line) => {
     const reasoning = chunks.filter((c) => c.type === "reasoning-delta").map((c) => c.text).join("");
     const text = chunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
     expect(reasoning).toContain("思考步骤A");
-    expect(reasoning).toContain("Run wb_surface");
+    expect(reasoning).toContain("wb_ticket");
     expect(text).toContain("MODEL=model-beta");
     expect(text).toContain("IMGS=1");
     expect(text).toContain("MCP=dsh-workbench-v2");
+    expect(text).toContain("ENV=DSH_WORKBENCH_API,DSH_WORKBENCH_HOME,DSH_WORKBENCH_WORKSPACE");
     expect(text).toContain("P1=allow");
     expect(text).toContain("P2=deny");
+    expect(text).toContain("P3=deny");
     expect(approvalLog).toContain("acp:run_command:true");
-    const usageChunk = chunks.find((c) => c.type === "usage");
-    expect(usageChunk?.usage).toMatchObject({ inputTokens: 40, cacheReadTokens: 40, outputTokens: 15, totalTokens: 95 });
-    expect(chunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
+
+    // Session map persisted under env.homeDir (not workspaceDir/.workbench)
+    const sessionMap = JSON.parse(readFileSync(join(homeDir, "external-acp-sessions.json"), "utf8"));
+    expect(Object.values(sessionMap)).toContain("acp-sess-1");
+
+    // session/new auto-captured availableModels into <homeDir>/acp-models.json and memory cache
+    const postModels = await adapter.listModels("external-acp-test");
+    expect(postModels.map((m) => m.id)).toEqual(["init-model", "model-beta"]);
+    const diskCache = JSON.parse(readFileSync(join(homeDir, "acp-models.json"), "utf8"));
+    expect(diskCache["external-acp-test"].models.map((m: { id: string }) => m.id)).toEqual(["init-model", "model-beta"]);
+
+    // Turn 2: failed session/set_model does NOT overwrite currentModel and emits warning in reasoning
+    const badModelChunks = [];
+    for await (const c of adapter.stream({
+      provider: "external-acp-test",
+      model: "bad-model",
+      messages: [
+        { id: "human-img-1", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "看下这张图" }] },
+        { id: "a-1", role: "assistant", content: [{ type: "text", text }] },
+        { id: "u-2", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "再试一次" }] },
+      ],
+    })) badModelChunks.push(c);
+    const badReasoning = badModelChunks.filter((c) => c.type === "reasoning-delta").map((c) => c.text).join("");
+    const badText = badModelChunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
+    expect(badReasoning).toContain("切换模型至 bad-model 失败");
+    expect(badReasoning).toContain("model-beta");
+    expect(badText).toContain("MODEL=model-beta");
+
+    // Turn 3: empty output does NOT fabricate fallback assistant reply text
+    const emptyChunks = [];
+    for await (const c of adapter.stream({
+      provider: "external-acp-test",
+      model: "model-beta",
+      messages: [
+        { id: "human-img-1", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "看下这张图" }] },
+        { id: "a-2", role: "assistant", content: [{ type: "text", text: badText }] },
+        { id: "u-3", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "EMPTY_OUTPUT_CASE" }] },
+      ],
+    })) emptyChunks.push(c);
+    expect(emptyChunks.filter((c) => c.type === "text-delta")).toHaveLength(0);
+    expect(emptyChunks.at(-1)).toEqual({ type: "finish", reason: { kind: "stop" } });
 
     await kernel.dispose();
   });
 
-  it("singleflights concurrent discoverProfileModels calls so at most 1 CLI subprocess spawns", async () => {
+  it("singleflights lazy probe, persists to acp-models.json with zero polling, and supports manual refreshModels", async () => {
     const dir = makeTempDir();
+    const homeDir = makeTempDir();
     const countFile = join(dir, "spawns.txt");
+    const modelFile = join(dir, "models-ver.txt");
+    writeFileSync(modelFile, "alpha-1\tAlpha One\n", "utf8");
     const fakeScript = join(dir, "slow-agy.mjs");
     writeFileSync(
       fakeScript,
       `
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(countFile)}, "1\\n");
 setTimeout(() => {
-  process.stdout.write("gemini-4-neon-high\\tGemini 4 Neon\\n");
-}, 80);
+  process.stdout.write(readFileSync(${JSON.stringify(modelFile)}, "utf8"));
+}, 60);
 `,
       "utf8",
     );
-    const bin = process.platform === "win32" ? join(dir, "agy.cmd") : join(dir, "agy");
-    if (process.platform === "win32") {
-      writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`, "utf8");
-    } else {
-      writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o755 });
-    }
+    const bin = writeCliShim(dir, "agy", fakeScript);
     const profile = {
-      id: "external-agy-singleflight-test",
+      id: "external-agy-zero-poll",
       name: "Test Agy",
       binary: bin,
       protocol: "acp-stdio" as const,
     };
-    const results = await Promise.all(Array.from({ length: 12 }, () => discoverProfileModels(profile)));
-    expect(results.every((r) => r[0]?.id === "gemini-4-neon-high")).toBe(true);
-    const spawns = readFileSync(countFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
-    expect(spawns).toHaveLength(1);
+
+    const results = await Promise.all(Array.from({ length: 10 }, () => discoverProfileModels(profile, homeDir)));
+    expect(results.every((r) => r[0]?.id === "alpha-1")).toBe(true);
+    expect(readFileSync(countFile, "utf8").trim().split(/\r?\n/).filter(Boolean)).toHaveLength(1);
+
+    // Subsequent calls read memory/disk O(1) without ever spawning again
+    const cachedAgain = await discoverProfileModels(profile, homeDir);
+    expect(cachedAgain[0]?.id).toBe("alpha-1");
+    expect(readFileSync(countFile, "utf8").trim().split(/\r?\n/).filter(Boolean)).toHaveLength(1);
+
+    // Manual refreshModels updates acp-models.json on demand
+    writeFileSync(modelFile, "alpha-1\tAlpha One\nbeta-2\tBeta Two\n", "utf8");
+    const kernel = await createKernel({
+      workspaceDir: dir,
+      homeDir,
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        externalRouters: [profile],
+      },
+    });
+    const hub = getExternalRouterHub(kernel.getChassis())!;
+    const counts = await hub.refreshModels();
+    expect(counts["external-agy-zero-poll"]).toBe(2);
+    const updated = await hub.getLlmAdapters()[0].adapter.listModels("external-agy-zero-poll");
+    expect(updated.map((m) => m.id)).toEqual(["alpha-1", "beta-2"]);
+    await kernel.dispose();
+  });
+
+  it("enforces process-kill fail-closed and coordinator source-write blocking in evaluateAcpPermission", async () => {
+    const ws = makeTempDir();
+    const killParams = {
+      toolCall: { toolCallId: "k1", name: "run_command", args: { command: "Stop-Process -Name foo" } },
+      options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+    };
+    expect((await evaluateAcpPermission(killParams, null)).allow).toBe(false);
+    expect((await evaluateAcpPermission(killParams, async () => "unavailable")).allow).toBe(false);
+    expect((await evaluateAcpPermission(killParams, async () => "policy-never")).blockedReason).toContain("never");
+    expect((await evaluateAcpPermission(killParams, async () => "cancelled")).allow).toBe(false);
+    expect((await evaluateAcpPermission(killParams, async () => "rejected")).allow).toBe(false);
+    expect((await evaluateAcpPermission(killParams, async () => "approved")).allow).toBe(true);
+
+    const writeSrcParams = {
+      toolCall: { toolCallId: "w1", name: "replace_file_content", kind: "edit", args: { TargetFile: join(ws, "parts", "foo.ts") } },
+      options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+    };
+    const coordRes = await evaluateAcpPermission(writeSrcParams, null, undefined, { role: "coordinator", workspaceDir: ws });
+    expect(coordRes.allow).toBe(false);
+    expect(coordRes.blockedReason).toContain("wb_ticket");
+
+    const chatRes = await evaluateAcpPermission(writeSrcParams, async () => "policy-never", undefined, { role: "chat", workspaceDir: ws });
+    expect(chatRes.allow).toBe(true);
+
+    const workerRes = await evaluateAcpPermission(writeSrcParams, null, undefined, { role: "worker", workspaceDir: ws });
+    expect(workerRes.allow).toBe(true);
+  });
+
+  it("mcp-bridge.mjs fails cleanly when DSH endpoint is absent, forwards workspaceDir, and filters wb_submit/wb_review", async () => {
+    const bridgePath = resolve(process.cwd(), "scripts", "mcp-bridge.mjs");
+    const callBridge = async (envPatch: Record<string, string>, requests: unknown[]) => {
+      const child = spawn(process.execPath, [bridgePath], {
+        env: { PATH: process.env.PATH ?? "", ...envPatch },
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const responses: Array<Record<string, unknown>> = [];
+      const rl = createInterface({ input: child.stdout });
+      const done = new Promise<void>((res) => {
+        rl.on("line", (line) => {
+          if (!line.trim()) return;
+          responses.push(JSON.parse(line));
+          if (responses.length >= requests.length) res();
+        });
+      });
+      for (const r of requests) child.stdin.write(`${JSON.stringify(r)}\n`);
+      await done;
+      child.kill();
+      return responses;
+    };
+
+    // 1) No endpoint & no DSH_WORKBENCH_API => clear Chinese error
+    const emptyHome = makeTempDir();
+    const errRes = await callBridge(
+      { DSH_WORKBENCH_HOME: emptyHome },
+      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
+    );
+    expect(String((errRes[0].error as { message?: string })?.message ?? "")).toContain("未检测到运行中的 DSH 工作台服务端点");
+
+    // 2) Valid runtime-endpoint.json => forwards workspaceDir and hides wb_submit / wb_review
+    const wbHome = makeTempDir();
+    const targetWs = join(makeTempDir(), "proj-a");
+    let seenStateQuery = "";
+    let seenToolBody: Record<string, unknown> | null = null;
+    const srv = createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (url.pathname === "/api/workbench-v2/state") {
+        seenStateQuery = url.searchParams.get("workspaceDir") || "";
+        res.end(JSON.stringify({
+          workspaceDir: targetWs,
+          tools: [
+            { name: "wb_plan", description: "Plan", parameters: {} },
+            { name: "wb_ticket", description: "Ticket", parameters: {} },
+            { name: "wb_submit", description: "Submit", parameters: {} },
+            { name: "wb_review", description: "Review", parameters: {} },
+          ],
+        }));
+        return;
+      }
+      if (url.pathname === "/api/workbench-v2/tool") {
+        let body = "";
+        req.on("data", (c) => { body += String(c); });
+        req.on("end", () => {
+          seenToolBody = JSON.parse(body);
+          if (seenToolBody?.name === "wb_python") {
+            res.end(JSON.stringify({
+              ok: true,
+              data: { ok: true, output: "42\n", images: [{ mimeType: "image/png", base64: "AAAA" }] },
+            }));
+            return;
+          }
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    writeFileSync(join(wbHome, "runtime-endpoint.json"), JSON.stringify({ apiBase: `http://127.0.0.1:${port}/api/workbench-v2` }), "utf8");
+
+    const okRes = await callBridge(
+      { DSH_WORKBENCH_HOME: wbHome, DSH_WORKBENCH_WORKSPACE: targetWs },
+      [
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wb_ticket", arguments: { action: "list" } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wb_python", arguments: { code: "show_image('x.png')" } } },
+      ],
+    );
+    srv.close();
+
+    const listedNames = ((okRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(listedNames).toEqual(["wb_plan", "wb_ticket"]);
+    expect(seenStateQuery).toBe(targetWs);
+    const pyContent = (okRes[2].result as { content: Array<Record<string, unknown>> }).content;
+    expect(pyContent[0].type).toBe("text");
+    expect(String(pyContent[0].text)).not.toContain('"base64"');
+    expect(String(pyContent[0].text)).toContain("imagesMeta");
+    expect(pyContent[1]).toEqual({ type: "image", data: "AAAA", mimeType: "image/png" });
   });
 });

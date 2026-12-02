@@ -2,28 +2,36 @@
 /**
  * Generic stdio MCP bridge for dsh-workbench-v2.
  * Exposes live workbench tools from a running DSH host (`DSH_WORKBENCH_API` or
- * `~/.dsh/workbench-v2/runtime-endpoint.json`) to any MCP-capable external client
+ * `<workbenchHome>/runtime-endpoint.json`) to any MCP-capable external client
  * (Antigravity CLI, Claude Code, Codex, etc.) with zero external dependencies.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const ENDPOINT_FILE = join(homedir(), ".dsh", "workbench-v2", "runtime-endpoint.json");
+const COORDINATOR_EXCLUDED_TOOLS = new Set(["wb_submit", "wb_review"]);
+
+function resolveEndpointFile() {
+  const explicitHome = process.env.DSH_WORKBENCH_HOME?.trim();
+  if (explicitHome) return join(resolve(explicitHome), "runtime-endpoint.json");
+  const dshRoot = process.env.DSH_HOME?.trim() ? resolve(process.env.DSH_HOME.trim()) : join(homedir(), ".dsh");
+  return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
+}
 
 function resolveApiBase() {
   const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
   if (fromEnv) return fromEnv.replace(/\/+$/, "");
-  if (existsSync(ENDPOINT_FILE)) {
+  const endpointFile = resolveEndpointFile();
+  if (existsSync(endpointFile)) {
     try {
-      const data = JSON.parse(readFileSync(ENDPOINT_FILE, "utf8"));
+      const data = JSON.parse(readFileSync(endpointFile, "utf8"));
       if (typeof data?.apiBase === "string" && data.apiBase.trim()) {
         return data.apiBase.trim().replace(/\/+$/, "");
       }
-    } catch { /* ignore */ }
+    } catch { /* fall through to error */ }
   }
-  return "http://127.0.0.1:4190/api/workbench-v2";
+  throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
 }
 
 async function fetchJson(path, init) {
@@ -63,8 +71,6 @@ const FALLBACK_TOOLS = [
   { name: "wb_surface", description: "按语义推送/收起 DSH 桌面浮动面板", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_sync", description: "跨代理同步与时间锚点", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_vault", description: "检索与写入项目纯文本知识库", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_submit", description: "执行代理交卷", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_review", description: "黑盒 QA 验收", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_python", description: "常驻 Python 运行时", inputSchema: { type: "object", additionalProperties: true } },
 ];
 
@@ -83,22 +89,28 @@ async function handle(req) {
   }
   if (method === "notifications/initialized") return;
   if (method === "tools/list") {
+    const apiBase = resolveApiBase();
+    const wsEnv = process.env.DSH_WORKBENCH_WORKSPACE?.trim() || undefined;
     let tools = FALLBACK_TOOLS;
-    let workspaceDir = "";
+    let workspaceDir = wsEnv || "";
     try {
-      const state = await fetchJson("/state");
-      workspaceDir = state.workspaceDir || "";
+      const statePath = wsEnv ? `/state?workspaceDir=${encodeURIComponent(wsEnv)}` : "/state";
+      const state = await fetchJson(statePath);
+      workspaceDir = state.workspaceDir || workspaceDir;
       if (Array.isArray(state.tools) && state.tools.length > 0) {
-        tools = state.tools.map((t) => ({
-          name: t.name,
-          description: t.description || t.name,
-          inputSchema: toJsonSchema(t.parameters),
-        }));
+        tools = state.tools
+          .filter((t) => !COORDINATOR_EXCLUDED_TOOLS.has(t.name))
+          .map((t) => ({
+            name: t.name,
+            description: t.description || t.name,
+            inputSchema: toJsonSchema(t.parameters),
+          }));
       }
-    } catch { /* keep fallback tool schemas if DSH host is booting */ }
-    return send({ jsonrpc: "2.0", id, result: { tools, _meta: { workspaceDir, apiBase: resolveApiBase() } } });
+    } catch { /* keep coordinator fallback tool schemas if DSH host is booting */ }
+    return send({ jsonrpc: "2.0", id, result: { tools, _meta: { workspaceDir, apiBase } } });
   }
   if (method === "tools/call") {
+    const wsEnv = process.env.DSH_WORKBENCH_WORKSPACE?.trim() || undefined;
     const out = await fetchJson("/tool", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -107,8 +119,27 @@ async function handle(req) {
         args: params?.arguments ?? {},
         actor: "external-router",
         role: "coordinator",
+        ...(wsEnv ? { workspaceDir: wsEnv } : {}),
       }),
     });
+    const rawImages = Array.isArray(out?.data?.images)
+      ? out.data.images.filter((i) => i && typeof i.mimeType === "string" && typeof i.base64 === "string" && i.base64.length > 0)
+      : [];
+    if (rawImages.length > 0) {
+      const { images: _dropped, ...cleanData } = out.data;
+      const imagesMeta = rawImages.map((i) => ({ mimeType: i.mimeType, bytes: Buffer.byteLength(i.base64, "base64") }));
+      const cleanOut = { ...out, data: { ...cleanData, imagesMeta } };
+      return send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [
+            { type: "text", text: JSON.stringify(cleanOut, null, 2) },
+            ...rawImages.map((img) => ({ type: "image", data: img.base64, mimeType: img.mimeType })),
+          ],
+        },
+      });
+    }
     return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] } });
   }
   if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });

@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 命中项是 dsh-plugin-marketplace 自带的 smoke-tests.mjs（版本比较/Hook 配置断言），与本文件无关；本文件是 dsh-workbench-v2 客户端 bundle 的 vitest 协议+交互测试，断言 DSH 模块协议、抽屉/浮窗/拖缩钉住/存布局行为，需直接驱动本仓库 client 源片。
 import { Script, runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import type { PanelProvider, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
@@ -7,79 +6,8 @@ import {
   CURSOR_TTL_MS,
   CursorTracker,
   LiveDraftReducer,
-  PreviewRegistry,
-  previewRegistry,
   virtualCursorsPart,
 } from "./index.ts";
-
-describe("PreviewRegistry", () => {
-  it("resolves the three built-in formats (html CSP iframe, image, markdown)", () => {
-    const registry = new PreviewRegistry();
-    expect(registry.list().map((renderer) => renderer.id)).toEqual(["html", "image", "markdown"]);
-
-    const html = registry.resolve("preview/index.html");
-    expect(html.kind).toBe("html");
-    expect(html.component).toBe("iframe");
-    expect(html.sandboxed).toBe(true);
-    expect(html.csp).toContain("default-src 'none'");
-    expect(html.iframe?.sandbox).toContain("allow-scripts");
-    expect(html.html).toContain("<iframe");
-
-    for (const [file, mime] of [
-      ["shot.PNG", "image/png"],
-      ["photo.jpg", "image/jpeg"],
-      ["anim.gif", "image/gif"],
-      ["logo.webp", "image/webp"],
-      ["icon.svg", "image/svg+xml"],
-    ] as const) {
-      const image = registry.resolve(file);
-      expect(image.kind).toBe("image");
-      expect(image.component).toBe("img");
-      expect(image.mime).toBe(mime);
-      expect(image.src).toBe(file);
-    }
-
-    expect(registry.resolve("README.md")).toMatchObject({
-      kind: "markdown",
-      component: "markdown",
-      mime: "text/markdown",
-    });
-    expect(registry.resolve("notes.markdown").kind).toBe("markdown");
-    expect(registry.resolve("page.html", "text/markdown").kind).toBe("markdown");
-  });
-
-  it("supports third-party renderers by extension or MIME and exposes a fallback", () => {
-    const registry = new PreviewRegistry();
-    registry.register({
-      id: "nmr",
-      kind: "nmr",
-      component: "custom",
-      extensions: [".nmr"],
-      mimes: ["application/x-nmr"],
-      render: (request) => ({ kind: "nmr", renderer: "nmr", content: request.path, extension: request.extension }),
-    });
-
-    const byExt = registry.resolve("sample.NMR");
-    expect(byExt).toMatchObject({
-      kind: "nmr",
-      renderer: "nmr",
-      extension: ".nmr",
-      content: "sample.NMR",
-    });
-    expect(registry.resolve("payload.bin", "application/x-nmr; charset=utf-8").kind).toBe("nmr");
-    expect(registry.has("sample.nmr")).toBe(true);
-    expect(registry.has("sample.unknown")).toBe(false);
-
-    const unknown = registry.resolve("sample.unknown");
-    expect(unknown.kind).toBe("unsupported");
-    expect(unknown.fallback).toBe(true);
-    expect(unknown.message).toContain("sample.unknown");
-
-    registry.unregister("nmr");
-    expect(registry.resolve("sample.nmr").kind).toBe("unsupported");
-    expect(previewRegistry.list()).toHaveLength(3);
-  });
-});
 
 describe("CursorTracker", () => {
   it("updates cursors, finds the latest cursor at an anchor, and prunes after 15s", () => {
@@ -154,7 +82,7 @@ describe("LiveDraftReducer", () => {
 });
 
 describe("virtualCursorsPart", () => {
-  it("mounts a panel and subscribes to both backend event streams", () => {
+  it("subscribes to both backend event streams without registering a renderer-less panel", () => {
     const handlers = new Map<string, (payload: unknown) => void>();
     const panels: PanelProvider[] = [];
     const emitted: Array<{ event: string; payload: unknown }> = [];
@@ -176,7 +104,7 @@ describe("virtualCursorsPart", () => {
     virtualCursorsPart.mount(chassis, { workspaceDir: "", homeDir: "", config: {} } as PartEnv);
     expect(handlers.has("agent.cursor")).toBe(true);
     expect(handlers.has("ticket.draft.field")).toBe(true);
-    expect(panels[0]).toMatchObject({ id: "virtual-cursors", group: "core" });
+    expect(panels).toHaveLength(0);
     expect(virtualCursorsPart).toMatchObject({ id: "virtual-cursors", standalone: true });
 
     handlers.get("agent.cursor")!({
@@ -186,16 +114,17 @@ describe("virtualCursorsPart", () => {
       action: "type",
     });
     handlers.get("ticket.draft.field")!({ ticketId: "T-0001", field: "title", value: "Token auth" });
-    expect(emitted.filter((entry) => entry.event === "virtual-cursors.changed")).toHaveLength(2);
-    const rendered = panels[0].render({}) as {
+    const changes = emitted.filter((entry) => entry.event === "virtual-cursors.changed");
+    expect(changes).toHaveLength(2);
+    const last = changes[1].payload as {
       cursors: Array<{ anchorId: string }>;
       drafts: Record<string, { fields: Record<string, string> }>;
     };
-    expect(rendered.cursors[0].anchorId).toBe("ticket-form");
-    expect(rendered.drafts["T-0001"].fields.title).toBe("Token auth");
+    expect(last.cursors[0].anchorId).toBe("ticket-form");
+    expect(last.drafts["T-0001"].fields.title).toBe("Token auth");
 
     controller.abort();
-    expect(panels[0].render({})).toEqual({ cursors: [], drafts: {} });
+    expect(handlers.size).toBe(0);
   });
 });
 
@@ -310,6 +239,7 @@ const loadOverlay = () => {
       FakeEventSource.last = this;
     }
   }
+  const setIntervalCalls: number[] = [];
   const sandbox: Record<string, unknown> = {
     window: windowObj,
     document: { querySelector: () => null },
@@ -326,18 +256,21 @@ const loadOverlay = () => {
     console,
     setTimeout: (() => 0) as unknown as typeof setTimeout,
     clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
-    setInterval: (() => 0) as unknown as typeof setInterval,
+    setInterval: ((_fn: unknown, ms: number) => {
+      setIntervalCalls.push(ms);
+      return 0;
+    }) as unknown as typeof setInterval,
     clearInterval: (() => undefined) as unknown as typeof clearInterval,
   };
   new Script(source);
   runInNewContext(source, sandbox);
   if (!registration) throw new Error("client bundle did not register with __ModuleLoader__");
-  return { source, registration, urls, FakeEventSource, storage, listeners };
+  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls };
 };
 
 describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
   it("ships zero ESM syntax, registers both native slots, and never renders the old four-grid modal", () => {
-    const { source, registration, urls, FakeEventSource, storage, listeners } = loadOverlay();
+    const { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls } = loadOverlay();
     expect(source).not.toMatch(/^\s*(?:import|export)\b/m);
     expect(source).not.toContain("import(");
     expect(registration.id).toBe("dsh-workbench-v2");
@@ -419,6 +352,9 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(settingsTree.props?.["data-dsh-workbench-settings"]).toBe("true");
     expect(textOf(settingsTree)).toContain("DSH 工作台（V2 可拆装多代理底板）");
     expect(textOf(settingsTree)).toContain("一键绑定当前工程为主控");
+    expect(find(settingsTree, (node) => node.props?.["data-max-concurrent-workers"] === "true")).toBeDefined();
+    expect(find(settingsTree, (node) => node.props?.["data-refresh-models"] === "true")).toBeDefined();
+    expect(setIntervalCalls).toEqual([]);
 
     const tree = injected[0].component();
     expect(tree.props?.style).toMatchObject({ position: "fixed", inset: 0, pointerEvents: "none" });
@@ -577,7 +513,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const dataTree = injected[0].component();
     expect(textOf(dataTree)).toContain("玻璃浮窗");
     expect(textOf(dataTree)).toContain("T-0001");
-    expect(find(dataTree, (node) => node.type === "iframe" && String(node.props?.src).includes("/api/workbench-v2/preview?versionId=v1"))).toBeDefined();
+    expect(find(dataTree, (node) => node.type === "iframe" && String(node.props?.src).includes("/api/workbench-v2/preview/v1/"))).toBeDefined();
     expect(find(dataTree, (node) => node.props?.["data-cursor-anchor"] === "panel:task-board")).toBeDefined();
     expect(find(dataTree, (node) => node.props?.["data-cursor-anchor"] === "ticket:T-0001")).toBeDefined();
     expect(source).not.toContain('"/intervene"');
@@ -610,5 +546,22 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(anchorEl?.props?.style).toMatchObject({ left: `${savedCapsule.x}px`, top: `${savedCapsule.y}px`, right: "auto", bottom: "auto" });
     const flippedDrawer = find(flippedTree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true");
     expect(flippedDrawer?.props?.style).toMatchObject({ top: "calc(100% + 8px)", left: 0 });
+
+    // Disabled virtual-cursors part hides cursor overlay; >8 tickets render without truncation; columns use 待派/施工中/待验/已完成
+    internals.store.set({
+      parts: [{ id: "virtual-cursors", status: "disabled" }],
+      tickets: Array.from({ length: 10 }, (_, idx) => ({
+        ticketId: `T-${String(idx + 1).padStart(4, "0")}`,
+        title: `Task ${idx + 1}`,
+        column: "backlog",
+      })),
+    });
+    const disabledCursorTree = injected[0].component();
+    expect(find(disabledCursorTree, (node) => node.props?.["data-cursor-layer"] === "true")).toBeUndefined();
+    expect(textOf(disabledCursorTree)).toContain("待派 (10)");
+    expect(textOf(disabledCursorTree)).toContain("施工中 (0)");
+    expect(textOf(disabledCursorTree)).toContain("待验 (0)");
+    expect(textOf(disabledCursorTree)).toContain("已完成 (0)");
+    expect(textOf(disabledCursorTree)).toContain("T-0010");
   });
 });

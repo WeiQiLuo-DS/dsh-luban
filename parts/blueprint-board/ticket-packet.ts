@@ -1,0 +1,84 @@
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { TimelineReaderWriter } from "../../core/contracts.ts";
+import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts";
+
+/** A prototype preview reference embedded verbatim into a worker packet. */
+export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
+export interface CompilePacketInput { node: BlueprintNode; roleId: string; previewRef?: string | PreviewRef; extraNote?: string; }
+export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; }
+export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; }
+export interface TicketMeta {
+  ticketId: string;
+  nodeId: string;
+  title: string;
+  roleId: string;
+  actor: string;
+  createdAt: string;
+  ticketPath: string;
+  quick?: boolean;
+  reuseFrom?: string;
+  workDir?: string;
+  branch?: string;
+  slotId?: string;
+  isolationDriver?: string;
+  workerSessionId?: string;
+}
+export interface TicketCard { ticketId: string; nodeId: string; title: string; roleId: string; createdAt: string; ticketPath: string; }
+export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
+export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
+export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; }
+export interface InterveneDelivery { delivered: boolean; sessionId?: string; reason?: string; }
+export interface InterveneResult extends InterveneDelivery { ticketId: string; at: string; line: string; ticketPath: string; }
+
+export const TICKET_COLUMNS = ["backlog", "in-progress", "in-review", "done"] as const;
+export type TicketColumn = (typeof TICKET_COLUMNS)[number];
+export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function assertTicketId(ticketId: string): string {
+  if (typeof ticketId !== "string" || !SAFE_ID.test(ticketId)) throw new Error(`非法的工单主键 ticketId：${String(ticketId)}`);
+  return ticketId;
+}
+
+export function writeMetaAtomic(metaPath: string, meta: TicketMeta): void {
+  const clean = { ...meta } as Record<string, unknown>;
+  delete clean.status;
+  const temp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
+  renameSync(temp, metaPath);
+}
+
+export function readTicketMeta(dir: string, ticketId: string, ticketPath: string): TicketMeta {
+  const fallback: TicketMeta = { ticketId, nodeId: "", title: ticketId, roleId: "", actor: "", createdAt: "", ticketPath };
+  try {
+    return { ...fallback, ...(JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as Partial<TicketMeta>) };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Zero-translation assembly: confirmed three faces, approved prototype link, optional premise. */
+export function compileWorkerPacket(input: CompilePacketInput): string {
+  const roleId = typeof input?.roleId === "string" ? input.roleId.trim() : "";
+  if (!roleId) throw new Error("compileWorkerPacket 需要非空的 roleId");
+  const node = validateNode(input.node);
+  const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "（无额外前提）";
+  const ref = input.previewRef;
+  const preview = !ref
+    ? "- 状态：未定稿（暂无原型直链）"
+    : typeof ref === "string"
+      ? `- 直链：${ref}`
+      : [`- 版本：${ref.versionId}`, `- 直链：${ref.filePath}`, ...(ref.label ? [`- 标签：${ref.label}`] : []), `- 状态：${ref.approved ? "已定稿" : "当前版本（未定稿）"}`].join("\n");
+  const section = (title: string, body: string) => `## ${title}\n\n${body}`;
+  return [
+    `# 执行工单 · ${node.title}`,
+    `- 节点：\`${node.id}\``,
+    `- 角色：\`${roleId}\``,
+    section("形状 · Form", node.form),
+    section("图景 · Scenario", node.scenario),
+    section("功能 · Capability", node.capability),
+    section("原型直链", preview),
+    section("前提", note),
+    "",
+  ].join("\n\n");
+}

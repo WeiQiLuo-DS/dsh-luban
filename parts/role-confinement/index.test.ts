@@ -79,9 +79,13 @@ describe("BUILTIN_ROLES", () => {
     }
 
     const coordinator = BUILTIN_ROLES.find((role) => role.id === "coordinator")!;
-    expect(coordinator.tools.allow).toEqual(expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "read"]));
-    expect(coordinator.tools.deny).toEqual(expect.arrayContaining(["write", "edit", "pwsh", "wb_python"]));
+    expect(coordinator.tools.allow).toEqual(
+      expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault", "read", "read_file", "ask_user_question"]),
+    );
+    expect(coordinator.tools.deny).toBeUndefined();
     expect(coordinator.tools.allow).not.toContain("write");
+    expect(coordinator.promptInjection).toContain("quick");
+    expect(coordinator.promptInjection).toContain("reuseFrom");
 
     const dev = BUILTIN_ROLES.find((role) => role.id === "worker.dev")!;
     expect(dev.runtime.isolation).toBe("git-worktree");
@@ -89,12 +93,20 @@ describe("BUILTIN_ROLES", () => {
 
     const research = BUILTIN_ROLES.find((role) => role.id === "worker.research")!;
     expect(research.tools.pythonRuntime).toBe(true);
-    expect(research.tools.allow).toEqual(["wb_python", "wb_submit", "wb_sync"]);
+    expect(research.tools.allow).toEqual(["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"]);
     expect(research.tools.deny).toContain("ask_user_question");
 
     const qa = BUILTIN_ROLES.find((role) => role.id === "qa.blackbox")!;
-    expect(qa.tools.deny).toEqual(expect.arrayContaining(["read", "grep", "glob", "pwsh", "wb_python", "write", "edit"]));
-    expect(qa.tools.deny).not.toContain("wb_review");
+    expect(qa.runtime).toEqual({ preset: "standard", isolation: "none" });
+    expect(qa.tools.allow).toEqual(
+      expect.arrayContaining(["wb_review", "wb_vault", "wb_sync", "wb_python", "pwsh", "read", "read_file"]),
+    );
+    expect(qa.tools.allow).not.toContain("wb_plan");
+    expect(qa.tools.allow).not.toContain("wb_ticket");
+    expect(qa.tools.allow).not.toContain("wb_surface");
+    expect(qa.tools.allow).not.toContain("write");
+    expect(qa.tools.allow).not.toContain("edit");
+    expect(qa.tools.allow).not.toContain("ask_user_question");
   });
 });
 
@@ -236,7 +248,7 @@ describe("custom role persistence", () => {
 });
 
 describe("applyRoleConfinement", () => {
-  it("keeps all five coordinator workbench primitives and strips source writes plus unrelated host tools", () => {
+  it("keeps all five coordinator workbench primitives and strips source writes plus unrelated host tools via allowlist", () => {
     const { agent, calls, scopes } = strictAgent([
       "wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault", "read",
       "write", "edit", "pwsh", "aecot_export", "bili_watch", "ask_user_question",
@@ -247,7 +259,7 @@ describe("applyRoleConfinement", () => {
     expect(scopes).toEqual([agent.ctx]);
     expect(result.applied).toBe(true);
     expect(result.denied).toEqual(["write", "edit", "pwsh", "aecot_export", "bili_watch"]);
-    expect(result.skipped).toEqual(expect.arrayContaining(["apply_patch", "shell", "python"]));
+    expect(result.skipped).toEqual([]);
     expect(result.disposable).toBeDefined();
     expect(calls).toEqual([{ deny: ["write", "edit", "pwsh", "aecot_export", "bili_watch"] }]);
   });
@@ -260,7 +272,7 @@ describe("applyRoleConfinement", () => {
     expect(calls).toEqual([{ deny: ["ask_user_question"] }]);
   });
 
-  it("physically removes source read/search, writes, shell, and Python for qa.blackbox", () => {
+  it("strips source writes, search tools, and ask_user_question for qa.blackbox while keeping runtime/read tools for blackbox QA", () => {
     const { agent, calls } = strictAgent([
       "read", "grep", "glob", "write", "edit", "pwsh", "wb_python", "browser", "wb_review", "wb_sync", "ask_user_question",
     ]);
@@ -268,8 +280,8 @@ describe("applyRoleConfinement", () => {
     const result = applyRoleConfinement(agent, qa);
 
     expect(result.applied).toBe(true);
-    expect(result.denied).toEqual(expect.arrayContaining(["read", "grep", "glob", "write", "edit", "pwsh", "wb_python"]));
-    expect(result.denied).not.toEqual(expect.arrayContaining(["browser", "wb_review", "wb_sync", "ask_user_question"]));
+    expect(result.denied).toEqual(["grep", "glob", "write", "edit", "browser", "ask_user_question"]);
+    expect(result.denied).not.toEqual(expect.arrayContaining(["read", "pwsh", "wb_python", "wb_review", "wb_sync"]));
     expect(calls[0].deny).toEqual(result.denied);
   });
 
@@ -306,12 +318,12 @@ describe("applyRoleConfinement", () => {
     expect(calls).toBe(0);
   });
 
-  it("keeps worker.research on its single persistent Python surface", () => {
-    const { agent } = strictAgent(["wb_python", "wb_submit", "wb_sync", "read", "ask_user_question"]);
+  it("keeps worker.research on its positive allowlist and blocks write/ask_user_question", () => {
+    const { agent } = strictAgent(["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "write", "ask_user_question"]);
     const research = BUILTIN_ROLES.find((role) => role.id === "worker.research")!;
     const result = applyRoleConfinement(agent, research);
     expect(result.applied).toBe(true);
-    expect(result.denied).toEqual(["read", "ask_user_question"]);
+    expect(result.denied).toEqual(["write", "ask_user_question"]);
   });
 });
 

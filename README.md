@@ -4,8 +4,7 @@
   <a href="README.md"><strong>简体中文</strong></a> ·
   <a href="README.en.md">English</a> ·
   <a href="parts-manifest.json">机读零件清单 (parts-manifest.json)</a> ·
-  <a href="docs/blueprint.md">架构摘要</a> ·
-  <a href="docs/HANDOFF.md">开发交接文档</a>
+  <a href="docs/blueprint.md">架构摘要</a>
 </p>
 
 > **面向 DeepSeek Harness（DSH）的开源多 Agent 协作工作台插件。**
@@ -66,10 +65,10 @@
 
 1. **物理限定工具面，而不是靠长篇提示词「求模型别犯错」**：前面表格里的三角色边界是通过 DSH 底层工具权限物理生效的——主控手里压根没有改源码的按钮，QA 手里压根没有读源码的按钮，越界错误在结构上就发不出来。
 2. **三面蓝图 + 机械装配工单**：用「形状 / 图景 / 功能」三个正向维度围死交付物，并由程序直接从磁盘装配给执行代理，把最容易出错的「口头传话」步骤归零。
-3. **不破坏缓存的时间轴同步与自动换新会话**：
+3. **不破坏缓存的同步脉冲与槽位热复用**：
    - 开局系统设定与个人记忆冻结不动，确保大模型前缀缓存（KV Cache）高命中、省钱且响应快；
-   - 多个并行代理之间通过 `wb_sync` 共享一条追加式项目时间轴（`timeline.jsonl`），别人发来的同步消息与真实时间跨度只在最新一轮消息末尾轻轻附带几行 `<temporal-pulse>`，不需要收件箱和反复轮询；
-   - 当切换项目、蓝图定稿或上下文水位达到阈值时，系统自动开启一个干净的新会话，直接从磁盘把最新蓝图、未定稿草稿和交接摘要带过去，不丢状态也不拖着几十轮废话。
+   - 多个并行代理之间通过 `wb_sync` 共享一条追加式项目时间轴（`timeline.jsonl`），未读跨代理消息仅在最新一轮工具回执末尾附带轻量 `<sync-pulse>`（静默 0 字节，时钟与上下文压缩直接复用 DSH 原生能力）；
+   - 按独立 Worktree 槽位（`.worktrees/slot-<n>`）并行派单并支持在 `config.json` / 设置页配置并发上限（`maxConcurrentWorkers`）；追加相关新功能时，主控可通过 `wb_ticket(..., reuseFrom: "T-0001" | "last")` 把新分支重挂载回原执行代理的同一槽位，保留全部热上下文实现零冷启动续单。
 4. **单工具持久 Python（适合科研、化学与数据分析）**：参考 `Mei` 的思路，科研/分析类角色不需要往上下文塞几十个零碎工具，只用 1 个持久 Python 解释器（`wb_python`）：变量与工作目录跨轮保留、代码报错不杀进程、内置 `show_image(path)` 直接把图片喂给多模态模型看、超过 16 KiB 的大日志自动存盘只返回文件路径，永不撑爆上下文。
 
 - **无海外 API 门槛的通用 ACP USB-C 外源路由槽（中文社区专属兼容特色）**：  
@@ -77,36 +76,35 @@
 - **不放水的真机黑盒验收铁律**：  
   ① **考生不得自建考场**（已彻底删除旧模拟后端 `tools/ui-harness/`，只以真实宿主插件作为唯一验证面）；② **替身环境永不签发最终 `pass`**（仅用 Mock 跑通最高算逻辑自检，未在真实宿主/真实下游验真的链路必须显式挂起待真机复核）。
 
-> **真实检验**：本仓库全部 14 个零耦合零件、通用 ACP USB-C 多模态外源路由槽、按工作区隔离内核与四块真实数据浮窗面板，均已在真实 DSH 桌面端与本机 `agy acp --stdio` / DeepSeek 宿主上跑通端到端实测。
+> **真实检验**：本仓库全部 13 个零耦合零件、通用 ACP USB-C 多模态外源路由槽、按工作区隔离内核与四块真实数据浮窗面板，均已在真实 DSH 桌面端与本机 ACP CLI / DeepSeek 宿主上跑通端到端实测。
 
 ---
 
 ## 五、「一切皆零件」：既能整套用、也能单文件热加、也能只拆走 1 块
 
-受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 14 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
+受到开源社区「一切皆零件」理念的启发，本仓库没有把所有功能焊死在一个大文件里，而是拆成**「极薄底板 + 13 个零横向耦合的独立零件」**（通过 `npm run check:parts` 门禁硬性保证：`parts/A` 绝不直接引用 `parts/B`）：
 
 - **整装使用 + 人类一键开关**：默认全套开箱即用；打开 DSH 原生 **「设置 → 工作台」** 或右下角抽屉 `⚙ 设置与零件`，人随时可以逐个启停任意零件，关掉的零件会**立刻从 DSH 原生工具表注销（0 工具残留、0 token 消耗）**；
 - **单文件扔进即成原生零件（Drop-in）**：想加自己的新能力，不需要改核心代码或重新编译——往 `.workbench/parts/` 扔 1 个 `.mjs`/`.ts` 或带 3 行 `# @wb-part` 声明头的 `.py` 文件（槽内自带 15 行样板），立刻自动成为原生工具并出现在设置页开关；
 - **单件拆走**：如果你（或你自己的 AI Agent）只想借用其中的某 1 个能力，直接读根目录 [`parts-manifest.json`](parts-manifest.json)，把对应的那 1 个文件夹拷走就能独立用。
 
-### 14 个标准零件总览
+### 13 个标准零件总览
 
 | 零件 ID | 目录 | 做什么用 | 外部环境要求 |
 |---|---|---|---|
-| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动，挂接 `onPrepareWorker` 与 QA `pass` 先验后合（`git merge --no-commit --no-ff` 冲突安全中止） | 无（Git 仓自动启用 worktree） |
-| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 单工具持久 Python 运行时（`boot.py`）：变量持久、异常恢复、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默跳过） |
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / 影子目录 / 共享目录隔离驱动，挂接 `onPrepareWorker` 槽位挂载与 QA `pass` 先合后结（`git merge --no-commit --no-ff` 冲突安全中止） | 无（Git 仓自动启用 worktree） |
+| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | 按会话与工作区隔离的持久 Python 运行时（`boot.py`）：变量持久、超时自愈、`show_image` 看图、16 KiB 溢写 | `python`（未装则静默跳过） |
 | `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | 纯文本记忆（`USER.md` / `wiki/*.md` / `journal.jsonl`）+ Node 24 原生 FTS5 全文检索 + 原生 `wb_vault` 工具 | 无（Node 24 内置 `node:sqlite`） |
-| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 挂接 DSH `tools/post-execute` 仅在有未读 `wb_sync` 跨代理消息时尾部追加 `<sync-pulse>`（静默 0 字节，时钟交由 DSH 原生 `dsh-time-context`） | 无 |
-| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个内置角色 + `extends` 继承树 + DSH `tools.restrict` 物理封工具（禁止执行层/QA 直接弹窗打扰人类） | 无 |
-| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图、草稿本、原型版本 + 安全只读 `/preview` 路由、四目录看板、零转述正式派单与一步轻快单（`quick`）、实时干预与 `wb_submit` | 无 |
-| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、考生不得自建考场与替身禁签 `pass` 硬门禁、`done/` 自动归档 | 无 |
-| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | 按需分角色冷启交接包（日常上下文压缩交由 DSH 原生 `dsh-compaction-basic`，绝不擅自切走人类当前对话窗口） | 无 |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 零配置宿主会话绑定、按工单准备隔离工作区、`steer` 推单与实时干预直推、黑盒 QA 懒启动与可插拔驱动 | 无 |
-| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | 单文件热收录零件槽：自动发现 `.workbench/parts/` 下 `.mjs/.ts` 与带声明头的 `.py` 升格为原生工具 | 无（`.py` 需本机 `python`） |
-| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零填表机械防线：一刀切防误杀用户软件（必报人类）、写前真语法检查与空转护栏（通用重复调用交由 DSH 原生 `dsh-repeat-tool-reminder`） | 无 |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权、按工作区路由的 DSH `webServer` 桥接（含自装配状态与动态路由）与诚实前端渲染回执 | 无 |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉、挂即连 SSE、四块真实数据毛玻璃浮窗（含交互式 `<iframe>` 预览与真实 `/tool` 干预）、语义光标锚点与原生设置页 | 无 |
-| `external-router` | [`parts/external-router/`](parts/external-router/) | 零依赖通用 ACP JSON-RPC 2.0 over stdio 外源路由槽（默认自动发现 `agy acp --stdio` + 任意自定义 ACP）：支持原生看图、白盒思考/工具进度、按会话零污染 MCP 注入与原生审批桥 | 本机已登录对应 ACP CLI（未装则静默跳过） |
+| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | 挂接 DSH `tools/post-execute` 按独立会话游标仅在有未读 `wb_sync` 跨代理消息时尾部追加 `<sync-pulse>`（静默 0 字节，时钟交由 DSH 原生 `dsh-time-context`） | 无 |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 个中文内置角色 + `extends` 继承树 + DSH `tools.restrict` 正向白名单物理封工具（禁止执行层/QA 直接弹窗打扰人类） | 无 |
+| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | 三面蓝图、草稿本、原型版本 + 安全只读 `/preview` 路由、四目录看板、零转述正式派单与一步轻快单（`quick` + `reuseFrom`）、实时干预与 `wb_submit` | 无 |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | 常驻黑盒 QA `wb_review` 出口、防替身签 `pass` 硬门禁、蓝图滑坡/缺口核查与教训入库、先合入后归档 `done/` | 无 |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | 宿主会话绑定与恢复、槽位锚定并行 Worktree 与 `reuseFrom` 热复用、可配并发上限、事件直驱派单与懒启动黑盒 QA | 无 |
+| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | 单文件热收录零件槽：自动监听发现 `.workbench/parts/` 下 `.mjs/.ts` 与带声明头的 `.py`（经 `stdin` 传参）升格为原生工具 | 无（`.py` 需本机 `python`） |
+| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | 零官僚机械防线：真实宿主审批卡片拦截杀进程（必报人类）、QA 禁读源码防火墙、写前真语法检查（通用重复提醒交由 DSH 原生 `dsh-repeat-tool-reminder`） | 无 |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` 动态避让摆面板、钉住主权前后端同步、按工作区路由的 DSH `webServer` 桥接与诚实渲染回执 | 无 |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px 右下角抽屉、挂即连 SSE、四块真实数据毛玻璃浮窗（含交互式 `<iframe>` 预览、全量工单滚动看板与真实 `/tool` 干预）、语义光标锚点与原生设置页 | 无 |
+| `external-router` | [`parts/external-router/`](parts/external-router/) | 零依赖通用 ACP JSON-RPC 2.0 over stdio 外源路由槽（零后台轮询、按会话落盘模型目录 `acp-models.json`）：支持原生看图、白盒思考/工具进度、按会话零污染 MCP 注入与原生审批桥 | 本机已登录对应 ACP CLI（未装则静默跳过） |
 
 ---
 
@@ -121,7 +119,7 @@ flowchart LR
 
     subgraph Boot["2. 静态保护壳 + 无状态可热切内核"]
         Shell["静态外壳 loader/index.js\n根上下文稳定注册 · 在途排队 · 200ms 崩溃回滚"]
-        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 14 个独立零件"]
+        Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 13 个独立零件"]
         Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 个人纯文本")]
     end
 
@@ -182,7 +180,7 @@ sandbox/tabletop-v2-sandbox.html
 npm install
 npm run verify
 ```
-约 5–8 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（16 个测试套件 / 154 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
+约 5–8 秒内自动跑完四步门禁：`tsc --noEmit` 类型检查 → `check:parts` 零横向耦合与行数检查 → `vitest run`（16 个测试套件 / 132 项测试）→ `esbuild` 打包产出 `dist/`、`client/index.js` 与 `parts-manifest.json`。
 
 ### 方式 3：作为原生插件挂入 DSH
 - **无头命令行试用（不改动你现有 DSH 配置）**：新建一个临时 patch 文件：
@@ -205,7 +203,7 @@ npm run verify
 dsh-workbench-v2/
 ├── loader/index.js              # 静态保护壳（根上下文稳定注册 + 原子热切 + 自动回滚）
 ├── core/                        # 极薄底板（4 大接口契约、timeline.jsonl 脊柱、内核装配与端到端测试）
-├── parts/                       # 14 个零横向耦合独立零件（可整装、可开关、可单件拆走）
+├── parts/                       # 13 个零横向耦合独立零件（可整装、可开关、可单件拆走）
 ├── client/index.js              # 构建输出的 DSH 原生 shell.overlay 前端悬浮层
 ├── parts-manifest.json          # 构建自动生成的机读零件与工具总表
 ├── scripts/                     # esbuild 打包脚本与零件零耦合门禁检查器

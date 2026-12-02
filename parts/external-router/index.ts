@@ -5,8 +5,8 @@ import { AcpSessionPool, type ApprovalHandler } from "./acp-client.ts";
 import {
   discoverLocalCliProfiles,
   discoverProfileModels,
-  ensureAgyMcpAllowRule,
-  ensureWorkbenchMcpConfig,
+  initModelCache,
+  refreshProfileModels,
   type CliModelEntry,
   type CliRouterProfile,
 } from "./profiles.ts";
@@ -20,8 +20,8 @@ import {
   type AcpPromptBlock,
   type DshImageBlockLike,
   type DshMessageLike,
+  type DshStreamChunk,
 } from "./protocol.ts";
-import { ExternalCliSessionPool, type DshStreamChunk } from "./stream-session.ts";
 
 export {
   extractConversationKey,
@@ -30,6 +30,7 @@ export {
   isRealHumanUserMessage,
   makeDeterministicTitle,
   type DshMessageLike,
+  type DshStreamChunk,
 };
 
 export interface DshLlmAdapter {
@@ -92,6 +93,7 @@ export interface RegisteredLlmAdapterEntry {
 export interface ExternalRouterHub {
   profiles: CliRouterProfile[];
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
+  refreshModels: (profileId?: string) => Promise<Record<string, number>>;
   dispose: () => void;
 }
 
@@ -106,8 +108,6 @@ async function* yieldSingleText(text: string): AsyncGenerator<DshStreamChunk> {
   yield { type: "block-start", index: 0, blockType: "text" };
   yield { type: "text-delta", index: 0, text };
   yield { type: "block-end", index: 0, block: { type: "text", text } };
-  const tok = Math.max(1, Math.ceil(text.length / 2));
-  yield { type: "usage", usage: { inputTokens: 0, outputTokens: tok, totalTokens: tok } };
   yield { type: "finish", reason: { kind: "stop" } };
 }
 
@@ -149,16 +149,15 @@ export async function resolveImageBlocks(
 function buildDshAdapter(
   profile: CliRouterProfile,
   acpPool: AcpSessionPool,
-  cliPool: ExternalCliSessionPool,
+  homeDir: string,
   getWorkspaceDir: () => string,
   getAttachments: () => DshAttachmentReader | null,
+  isCoordinatorBound: (workspaceDir: string) => boolean,
 ): DshLlmAdapter {
-  const isAcp = profile.protocol === "acp-stdio";
-  const modalities = isAcp ? ["text", "image"] : ["text"];
-  let cachedCatalog: CliModelEntry[] = profile.models ? [...profile.models] : [];
+  const modalities = ["text", "image"];
   const resolveEntry = async (modelId: string): Promise<CliModelEntry> => {
-    if (cachedCatalog.length === 0) cachedCatalog = await discoverProfileModels(profile);
-    const found = cachedCatalog.find((m) => m.id === modelId);
+    const catalog = await discoverProfileModels(profile, homeDir);
+    const found = catalog.find((m) => m.id === modelId);
     return found ?? { id: modelId, name: modelId, description: profile.name };
   };
 
@@ -176,8 +175,8 @@ function buildDshAdapter(
       return { width: image.width, height: image.height, maxBytes: image.bytes };
     },
     async listModels(provider) {
-      cachedCatalog = await discoverProfileModels(profile);
-      return cachedCatalog.map((m) => ({
+      const catalog = await discoverProfileModels(profile, homeDir);
+      return catalog.map((m) => ({
         provider,
         id: m.id,
         name: m.name,
@@ -215,45 +214,46 @@ function buildDshAdapter(
         return;
       }
       const convKey = extractConversationKey(messages);
-      if (isAcp) {
-        const sessionKey = `${profile.id}:${convKey}`;
-        const isWarm = acpPool.hasWarmSession(sessionKey);
-        const promptText = isWarm
-          ? turn.text || "请分析这张图片。"
-          : buildFirstTurnPrompt(getWorkspaceDir(), messages, turn.text || "请分析这张图片。");
-        const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
-        const blocks: AcpPromptBlock[] = [{ type: "text", text: promptText }, ...imageBlocks];
-        yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal);
-        return;
-      }
-      const sessionKey = `${profile.id}:${options.model}:${convKey}`;
-      const isWarm = cliPool.hasWarmSession(sessionKey);
-      const prompt = isWarm ? turn.text : buildFirstTurnPrompt(getWorkspaceDir(), messages, turn.text);
-      yield* cliPool.sendTurn(sessionKey, profile, options.model, prompt, options.signal);
+      const sessionKey = `${profile.id}:${convKey}`;
+      const wsDir = getWorkspaceDir();
+      const isWarm = acpPool.hasWarmSession(sessionKey);
+      const promptText = isWarm
+        ? turn.text || "请分析这张图片。"
+        : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。");
+      const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
+      const blocks: AcpPromptBlock[] = [{ type: "text", text: promptText }, ...imageBlocks];
+      const turnRole = isCoordinatorBound(wsDir) ? "coordinator" : "chat";
+      yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal, turnRole);
     },
   };
   return adapter;
 }
 
-function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool, cliPool: ExternalCliSessionPool): AgentRuntimeDriver {
-  const handles = new Map<string, { model: string }>();
+function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool): AgentRuntimeDriver {
+  const handles = new Map<string, { model: string; role: string; cwd?: string }>();
   return {
     id: `cli.${profile.id}`,
     name: profile.name,
     isAvailable: () => existsSync(profile.binary),
     async spawn(opts) {
       const sessionId = `ext-${profile.id}-${Date.now()}`;
-      const model = opts.model?.model || profile.models?.[0]?.id || "gemini-4-neon-high";
-      handles.set(sessionId, { model });
+      const model = opts.model?.model || profile.models?.[0]?.id || "default";
+      const role = opts.roleId === "coordinator" ? "coordinator" : "worker";
+      handles.set(sessionId, { model, role, cwd: opts.cwd });
       return { sessionId, driverId: `cli.${profile.id}`, roleId: opts.roleId };
     },
     async send(sessionId, content) {
-      const info = handles.get(sessionId) ?? { model: profile.models?.[0]?.id || "gemini-4-neon-high" };
+      const info = handles.get(sessionId) ?? { model: profile.models?.[0]?.id || "default", role: "worker" };
       let reply = "";
-      const stream =
-        profile.protocol === "acp-stdio"
-          ? acpPool.sendTurn(`${profile.id}:${sessionId}`, profile, info.model, [{ type: "text", text: content }])
-          : cliPool.sendTurn(`${profile.id}:${info.model}:${sessionId}`, profile, info.model, content);
+      const stream = acpPool.sendTurn(
+        `${profile.id}:${sessionId}`,
+        profile,
+        info.model,
+        [{ type: "text", text: content }],
+        undefined,
+        info.role,
+        info.cwd,
+      );
       for await (const chunk of stream) {
         if (chunk.type === "text-delta" && chunk.text) reply += chunk.text;
       }
@@ -271,13 +271,15 @@ export function getExternalRouterHub(chassis: WorkbenchChassis): ExternalRouterH
 
 export const externalRouterPart: PartDefinition = {
   id: "external-router",
-  name: "外部 ACP / CLI 路由插槽",
+  name: "外部 ACP 路由插槽",
   summary: "免海外 API Key 的通用 ACP (USB-C) 外部路由插槽：支持本机 Antigravity (agy acp) 及任意支持 ACP 的订阅/开源 CLI，自带多模态贴图、白盒思维链/工具流、审批透传与零污染按会话注入工作台 MCP。",
   requires: [],
   provides: ["llm:external-acp", "runtime:external.cli"],
   standalone: true,
   mount(chassis, env) {
     const cfg = env.config ?? {};
+    initModelCache(env.homeDir);
+
     const autoDiscover = cfg.autoDiscoverCli !== false;
     const profiles = autoDiscover
       ? discoverLocalCliProfiles(cfg.externalRouters)
@@ -290,32 +292,36 @@ export const externalRouterPart: PartDefinition = {
       typeof cfg.getWorkspaceDir === "function" ? (cfg.getWorkspaceDir as () => string) : () => env.workspaceDir;
     const getAttachments =
       typeof cfg.getAttachments === "function" ? (cfg.getAttachments as () => DshAttachmentReader | null) : () => null;
+    const isCoordinatorBound =
+      typeof cfg.isCoordinatorBound === "function"
+        ? (cfg.isCoordinatorBound as (wsDir: string) => boolean)
+        : () => cfg.enforceCoordinatorRole === true;
     const requestApproval = typeof cfg.requestApproval === "function" ? (cfg.requestApproval as ApprovalHandler) : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
     const bridgeScript = pkgRoot ? join(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
-    const autoConfigureMcp = cfg.autoConfigureMcp !== false;
 
-    // Only legacy non-ACP `agy-stream-json` needs global config file edits; ACP injects MCP per session cleanly.
-    if (autoConfigureMcp && bridgeScript && profiles.some((p) => p.protocol === "agy-stream-json" && p.wireWorkbenchMcp !== false)) {
-      ensureWorkbenchMcpConfig(bridgeScript, typeof cfg.agyMcpConfigPath === "string" ? cfg.agyMcpConfigPath : undefined);
-      ensureAgyMcpAllowRule(typeof cfg.agySettingsPath === "string" ? cfg.agySettingsPath : undefined);
-    }
-
-    const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, chassis.signal);
-    const cliPool = new ExternalCliSessionPool(getWorkspaceDir, getApiBase, chassis.signal);
+    const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries: RegisteredLlmAdapterEntry[] = [];
     for (const profile of profiles) {
-      const adapter = buildDshAdapter(profile, acpPool, cliPool, getWorkspaceDir, getAttachments);
+      const adapter = buildDshAdapter(profile, acpPool, env.homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound);
       entries.push({ provider: profile.id, name: profile.name, adapter });
-      chassis.registerRuntime?.(buildRuntimeDriver(profile, acpPool, cliPool));
+      chassis.registerRuntime?.(buildRuntimeDriver(profile, acpPool));
     }
 
     const hub: ExternalRouterHub = {
       profiles,
       getLlmAdapters: () => [...entries],
+      refreshModels: async (profileId?: string) => {
+        const targets = profileId ? profiles.filter((p) => p.id === profileId) : profiles;
+        const counts: Record<string, number> = {};
+        for (const p of targets) {
+          const list = await refreshProfileModels(env.homeDir, p);
+          counts[p.id] = list.filter((m) => m.id !== "default").length;
+        }
+        return counts;
+      },
       dispose: () => {
         acpPool.dispose();
-        cliPool.dispose();
       },
     };
     (chassis as unknown as Record<symbol, ExternalRouterHub>)[HUB_KEY] = hub;

@@ -1,21 +1,18 @@
 /**
- * System proxy resolution & DSH-canonical usage normalization for external ACP/CLI subprocesses.
- * On Windows, Go/Node CLIs spawned from Electron do not read Registry Internet Settings unless
- * HTTP_PROXY/HTTPS_PROXY are present in env, while localhost/127.0.0.1 must always bypass proxy.
+ * System proxy resolution & DSH-canonical usage normalization for external ACP subprocesses.
+ * On Windows/macOS, CLIs spawned from Electron may lack HTTP_PROXY/HTTPS_PROXY in env,
+ * while localhost/127.0.0.1 must always bypass proxy.
  */
 import { execFileSync } from "node:child_process";
 import type { DshStreamChunk } from "./protocol.ts";
 
-const PROXY_CACHE_KEY = Symbol.for("dsh-workbench-v2.system-proxy-cache");
-const PROXY_CACHE_TTL_MS = 60_000;
 const LOCAL_BYPASS = ["127.0.0.1", "localhost", "::1"];
 
-type ProxyCacheEntry = { expiresAt: number; proxyUrl: string | null };
+let cachedSystemProxy: { resolved: true; proxyUrl: string | null } | null = null;
 
 function normalizeProxyUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  // Windows ProxyServer may be "127.0.0.1:7890" or "http=127.0.0.1:7890;https=127.0.0.1:7890"
   let picked = trimmed;
   if (trimmed.includes("=")) {
     const parts = trimmed.split(";").map((s) => s.trim()).filter(Boolean);
@@ -29,34 +26,50 @@ function normalizeProxyUrl(raw: string): string | null {
   return `http://${picked}`;
 }
 
-/** Read Windows Registry HKCU Internet Settings proxy if enabled; cached for 60s. */
-export function detectWindowsSystemProxy(): string | null {
-  if (process.platform !== "win32") return null;
-  const g = globalThis as Record<symbol, ProxyCacheEntry | undefined>;
-  const cached = g[PROXY_CACHE_KEY];
-  if (cached && Date.now() < cached.expiresAt) return cached.proxyUrl;
+function parseDarwinScutilProxy(out: string): string | null {
+  const pick = (enableKey: string, hostKey: string, portKey: string): string | null => {
+    if (!new RegExp(`${enableKey}\\s*:\\s*1\\b`).test(out)) return null;
+    const host = new RegExp(`${hostKey}\\s*:\\s*(\\S+)`).exec(out)?.[1];
+    if (!host) return null;
+    const port = new RegExp(`${portKey}\\s*:\\s*(\\d+)`).exec(out)?.[1];
+    return normalizeProxyUrl(port ? `${host}:${port}` : host);
+  };
+  return pick("HTTPSEnable", "HTTPSProxy", "HTTPSPort") ?? pick("HTTPEnable", "HTTPProxy", "HTTPPort");
+}
+
+/** Detect OS system proxy once per process (Windows Registry or macOS `scutil --proxy`). */
+export function detectSystemProxy(): string | null {
+  if (cachedSystemProxy) return cachedSystemProxy.proxyUrl;
   let proxyUrl: string | null = null;
   try {
-    const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-    const enabledOut = execFileSync("reg", ["query", key, "/v", "ProxyEnable"], {
-      timeout: 2000,
-      windowsHide: true,
-      encoding: "utf8",
-    });
-    if (/ProxyEnable\s+REG_DWORD\s+0x0*1\b/i.test(enabledOut)) {
-      const serverOut = execFileSync("reg", ["query", key, "/v", "ProxyServer"], {
+    if (process.platform === "win32") {
+      const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+      const out = execFileSync("reg", ["query", key], {
         timeout: 2000,
         windowsHide: true,
         encoding: "utf8",
       });
-      const m = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(serverOut);
-      if (m?.[1]) proxyUrl = normalizeProxyUrl(m[1]);
+      if (/ProxyEnable\s+REG_DWORD\s+0x0*1\b/i.test(out)) {
+        const m = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(out);
+        if (m?.[1]) proxyUrl = normalizeProxyUrl(m[1]);
+      }
+    } else if (process.platform === "darwin") {
+      const out = execFileSync("scutil", ["--proxy"], {
+        timeout: 2000,
+        encoding: "utf8",
+      });
+      proxyUrl = parseDarwinScutilProxy(out);
     }
   } catch {
     proxyUrl = null;
   }
-  g[PROXY_CACHE_KEY] = { expiresAt: Date.now() + PROXY_CACHE_TTL_MS, proxyUrl };
+  cachedSystemProxy = { resolved: true, proxyUrl };
   return proxyUrl;
+}
+
+/** @deprecated Use `detectSystemProxy()` directly. */
+export function detectWindowsSystemProxy(): string | null {
+  return process.platform === "win32" ? detectSystemProxy() : null;
 }
 
 function mergeNoProxy(existing?: string): string {
@@ -70,7 +83,7 @@ function mergeNoProxy(existing?: string): string {
   return [...items].join(",");
 }
 
-/** Build child process env inheriting explicit proxy env or Windows system proxy, with localhost bypass. */
+/** Build child process env inheriting explicit proxy env or cached OS system proxy, with localhost bypass. */
 export function buildChildProxyEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   extra: Record<string, string> = {},
@@ -78,7 +91,7 @@ export function buildChildProxyEnv(
   const env: NodeJS.ProcessEnv = { ...baseEnv, ...extra };
   const hasExplicit = Boolean(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
   if (!hasExplicit) {
-    const sysProxy = detectWindowsSystemProxy();
+    const sysProxy = detectSystemProxy();
     if (sysProxy) {
       env.HTTP_PROXY = sysProxy;
       env.HTTPS_PROXY = sysProxy;
@@ -125,7 +138,7 @@ export function normalizeAcpUsage(
   const promptSum = inputTokens + finalCacheRead + finalCacheWrite;
   if (liveUsed > 0) {
     const targetPrompt = Math.max(0, liveUsed - outputTokens);
-    if (promptSum === 0 || promptSum > liveUsed * 1.2) {
+    if (promptSum === 0 || promptSum > liveUsed) {
       finalCacheRead = Math.min(finalCacheRead, targetPrompt);
       finalCacheWrite = Math.min(finalCacheWrite, Math.max(0, targetPrompt - finalCacheRead));
       inputTokens = Math.max(0, targetPrompt - finalCacheRead - finalCacheWrite);

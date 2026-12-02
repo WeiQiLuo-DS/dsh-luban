@@ -151,7 +151,7 @@ describe("formatReviewMarkdown / parseReviewMarkdown", () => {
 });
 
 describe("submitBlackboxReview", () => {
-  it("writes review.md and atomically archives a passing ticket under done/", () => {
+  it("writes review.md and atomically archives a passing ticket under done/", async () => {
     const dir = makeTemp();
     const ticketsRoot = join(dir, "tickets");
     const source = makeTicket(ticketsRoot, "w7-qa");
@@ -160,7 +160,7 @@ describe("submitBlackboxReview", () => {
     const emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
     const report = "# 报告\n\n全部核心路径已由真实用户视角走通。";
 
-    const submission = submitBlackboxReview({
+    const submission = await submitBlackboxReview({
       ticketsRoot,
       timeline,
       emit: (event, payload) => emitted.push({ event, payload: payload as Record<string, unknown> }),
@@ -209,7 +209,7 @@ describe("submitBlackboxReview", () => {
     });
   });
 
-  it("keeps fail and blocked tickets in in-review/ with a readable review.md", () => {
+  it("keeps fail and blocked tickets in in-review/ with a readable review.md", async () => {
     for (const verdict of ["fail", "blocked"] as const) {
       const dir = makeTemp();
       const ticketsRoot = join(dir, "tickets");
@@ -218,7 +218,7 @@ describe("submitBlackboxReview", () => {
       const timeline = new TimelineStore(join(dir, "timeline.jsonl"));
       const report = `# ${verdict}\n\n真实用户视角长报告：核心路径暂未达标。`;
 
-      const submission = submitBlackboxReview({
+      const submission = await submitBlackboxReview({
         ticketsRoot,
         timeline,
         emit: () => {},
@@ -239,14 +239,14 @@ describe("submitBlackboxReview", () => {
     }
   });
 
-  it("rejects a pass with missing blocks before touching the ticket or timeline", () => {
+  it("rejects a pass with missing blocks before touching the ticket or timeline", async () => {
     const dir = makeTemp();
     const ticketsRoot = join(dir, "tickets");
     const source = makeTicket(ticketsRoot, "w7-guard");
     const timelineFile = join(dir, "timeline.jsonl");
     const timeline = new TimelineStore(timelineFile);
 
-    expect(() =>
+    await expect(
       submitBlackboxReview({
         ticketsRoot,
         timeline,
@@ -256,17 +256,17 @@ describe("submitBlackboxReview", () => {
         missingBlocks: ["离线导出"],
         report: "报告",
       }),
-    ).toThrow(/missingBlocks/);
+    ).rejects.toThrow(/missingBlocks/);
     expect(existsSync(join(source, "review.md"))).toBe(false);
     expect(readTimeline(timelineFile)).toHaveLength(0);
   });
 
-  it("rejects unknown tickets", () => {
+  it("rejects unknown tickets", async () => {
     const dir = makeTemp();
     const ticketsRoot = join(dir, "tickets");
     mkdirSync(join(ticketsRoot, "in-review"), { recursive: true });
 
-    expect(() =>
+    await expect(
       submitBlackboxReview({
         ticketsRoot,
         timeline: new TimelineStore(join(dir, "timeline.jsonl")),
@@ -275,10 +275,10 @@ describe("submitBlackboxReview", () => {
         verdict: "fail",
         report: "报告",
       }),
-    ).toThrow(/not found/);
+    ).rejects.toThrow(/not found/);
   });
 
-  it("appends a lesson pulse only when the lesson is non-empty", () => {
+  it("appends a lesson pulse only when the lesson is non-empty", async () => {
     const dir = makeTemp();
     const ticketsRoot = join(dir, "tickets");
     makeTicket(ticketsRoot, "w7-lesson");
@@ -286,7 +286,7 @@ describe("submitBlackboxReview", () => {
     const timeline = new TimelineStore(timelineFile);
     const emitted: Record<string, unknown>[] = [];
 
-    submitBlackboxReview({
+    await submitBlackboxReview({
       ticketsRoot,
       timeline,
       emit: (_event, payload) => emitted.push(payload as Record<string, unknown>),
@@ -307,7 +307,7 @@ describe("submitBlackboxReview", () => {
     expect((emitted[0].lessonEvent as TimelineEvent).kind).toBe("lesson");
 
     makeTicket(ticketsRoot, "w7-blank-lesson");
-    submitBlackboxReview({
+    await submitBlackboxReview({
       ticketsRoot,
       timeline,
       emit: () => {},
@@ -317,6 +317,57 @@ describe("submitBlackboxReview", () => {
       lesson: "   ",
     });
     expect(readTimeline(timelineFile).filter((event) => event.kind === "lesson")).toHaveLength(1);
+  });
+
+  it("embeds blueprintCheck cleanly in review.md and blocks move to done/ when a finalize hook reports conflict", async () => {
+    const dir = makeTemp();
+    const ticketsRoot = join(dir, "tickets");
+    const source = makeTicket(ticketsRoot, "w7-merge");
+    const timeline = new TimelineStore(join(dir, "timeline.jsonl"));
+    const emitted: string[] = [];
+
+    const blocked = await submitBlackboxReview({
+      ticketsRoot,
+      workspaceDir: dir,
+      timeline,
+      emit: (ev) => emitted.push(ev),
+      ticketId: "w7-merge",
+      verdict: "pass",
+      report: "真机路径通过。",
+      blueprintCheck: "与蓝图 node-1 一致，无降级，尚缺导出模块。",
+      finalizeHooks: [
+        async () => ({ ok: false, conflict: true, detail: "CONFLICT (content): Merge conflict in src/app.ts" }),
+      ],
+    });
+
+    expect(blocked.moved).toBe(false);
+    expect(blocked.merged).toBe(false);
+    expect(blocked.conflict).toBe(true);
+    expect(blocked.mergeDetail).toContain("Merge conflict");
+    expect(existsSync(source)).toBe(true);
+    expect(existsSync(join(ticketsRoot, "done", "w7-merge"))).toBe(false);
+    expect(emitted).toEqual([]);
+    const parsedBlocked = parseReviewMarkdown(readFileSync(join(source, "review.md"), "utf8"));
+    expect(parsedBlocked.report).toContain("与蓝图 node-1 一致");
+    expect(parsedBlocked.report).toContain("CONFLICT (content)");
+
+    const passed = await submitBlackboxReview({
+      ticketsRoot,
+      workspaceDir: dir,
+      timeline,
+      emit: (ev) => emitted.push(ev),
+      ticketId: "w7-merge",
+      verdict: "pass",
+      report: "真机路径通过。",
+      blueprintCheck: "与蓝图一致。",
+      finalizeHooks: [async () => ({ ok: true, merged: true, detail: "Merged cleanly" })],
+    });
+
+    expect(passed.moved).toBe(true);
+    expect(passed.merged).toBe(true);
+    expect(existsSync(source)).toBe(false);
+    expect(existsSync(join(ticketsRoot, "done", "w7-merge", "review.md"))).toBe(true);
+    expect(emitted).toEqual(["qa.reviewed"]);
   });
 });
 

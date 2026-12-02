@@ -289,7 +289,24 @@ export const knowledgeVaultPart: PartDefinition = {
         query: (q, sourceOpts) => vault.query(q, { topK: sourceOpts?.topK, sourceGroup: corpus.id }),
       });
     }
-    const onAbort = () => vault.close();
+    let qaChain: Promise<void> = Promise.resolve();
+    const offQa = chassis.on("qa.reviewed", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const rec = payload as Record<string, unknown>;
+      const lessonEv = rec.lessonEvent as { summary?: unknown } | undefined;
+      const summary = typeof lessonEv?.summary === "string" ? lessonEv.summary.trim() : "";
+      if (!summary) return;
+      const ticketId = typeof rec.ticketId === "string" && rec.ticketId.trim() ? rec.ticketId.trim() : "qa-lesson";
+      const verdict = typeof rec.verdict === "string" && rec.verdict.trim() ? rec.verdict.trim() : "review";
+      qaChain = qaChain
+        .then(() => vault.appendJournal({ topic: ticketId, summary, tags: ["qa-lesson", verdict] }))
+        .then(() => vault.rebuildIndex())
+        .catch(() => {});
+    });
+    const onAbort = () => {
+      offQa();
+      vault.close();
+    };
     if (chassis.signal.aborted) onAbort();
     else chassis.signal.addEventListener("abort", onAbort, { once: true });
   },

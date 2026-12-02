@@ -19,6 +19,7 @@ var URLS = {
   parts: API + "/parts",
   toggle: API + "/parts/toggle",
   config: API + "/config",
+  refreshModels: API + "/refresh-models",
   bind: API + "/bind",
   surface: API + "/surface",
   tool: API + "/tool",
@@ -196,7 +197,7 @@ var CSS_TEXT = [
   ".wb-state[data-on=true]{background:rgba(22,163,74,.12);color:#16a34a}",
   ".wb-state[data-on=false]{background:rgba(0,0,0,.06);color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}",
-  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;min-height:64px;background:rgba(255,255,255,.35)}",
+  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;min-height:64px;max-height:260px;overflow-y:auto;background:rgba(255,255,255,.35)}",
   ".wb-col-title{font-size:10px;font-weight:600;margin-bottom:4px;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-ticket{display:block;width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:10px;padding:4px 5px;margin-bottom:3px;cursor:pointer;overflow:hidden}",
   ".wb-ticket[data-sel=true]{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06);color:var(--dsw-alias-label-link,#3370ff)}",
@@ -277,7 +278,9 @@ var store = (function () {
     parts: [],
     partsLoaded: false,
     workspaceDir: "",
+    sessionId: "",
     roleModels: {},
+    maxConcurrentWorkers: 2,
     busyId: null,
     notice: "",
     pressure: null,
@@ -432,7 +435,7 @@ function drawerPanels() {
   return { core: core, ext: ext };
 }
 
-/* Host bridge: state/parts/config/bind/toggle/tool + live SSE stream & session pressure subscription. */
+/* Host bridge: state/parts/config/bind/toggle/tool/surface + live SSE stream & session context. */
 var SSE_EVENT_NAMES = [
   "agent.cursor",
   "ticket.draft.field",
@@ -440,21 +443,67 @@ var SSE_EVENT_NAMES = [
   "surface.cursor",
   "surface.draft",
   "agent.sync",
+  "ticket.dispatched",
+  "ticket.submitted",
+  "ticket.reworked",
   "ticket.intervene",
+  "worktree.merged",
+  "worktree.conflict",
   "qa.reviewed",
-  "session.rotated",
   "session.bound",
   "session.spawned",
   "session.failed",
 ];
 var STATE_REFRESH_EVENTS = {
   "ticket.draft.field": true,
+  "ticket.dispatched": true,
+  "ticket.submitted": true,
+  "ticket.reworked": true,
   "ticket.intervene": true,
+  "worktree.merged": true,
+  "worktree.conflict": true,
   "qa.reviewed": true,
   "agent.sync": true,
   "session.bound": true,
   "session.spawned": true,
 };
+
+function readQueryParam(search, key) {
+  if (!search) return "";
+  try {
+    if (typeof URLSearchParams === "function") return String(new URLSearchParams(search).get(key) || "").trim();
+  } catch (e) {}
+  var m = new RegExp("[?&]" + key + "=([^&#]+)").exec(search);
+  return m && m[1] ? decodeURIComponent(m[1]).trim() : "";
+}
+
+function activeContext() {
+  var st = store.get();
+  var sid = st.sessionId || "";
+  var ws = st.workspaceDir || "";
+  if (typeof window !== "undefined") {
+    if (!sid && typeof window.__DSH_ACTIVE_SESSION_ID__ === "string") sid = window.__DSH_ACTIVE_SESSION_ID__.trim();
+    var loc = window.location;
+    if (loc) {
+      if (!sid) sid = readQueryParam(loc.search || "", "sessionId") || readQueryParam(loc.search || "", "session");
+      if (!sid) {
+        var pathHit = /\/(?:sessions?|chat)\/([^/?#]+)/i.exec(String(loc.pathname || "") + String(loc.hash || ""));
+        if (pathHit && pathHit[1]) sid = decodeURIComponent(pathHit[1]).trim();
+      }
+      if (!ws) ws = readQueryParam(loc.search || "", "workspaceDir");
+    }
+  }
+  return { sessionId: sid, workspaceDir: ws };
+}
+
+function withContextQuery(baseUrl) {
+  var ctx = activeContext();
+  var parts = [];
+  if (ctx.sessionId) parts.push("sessionId=" + encodeURIComponent(ctx.sessionId));
+  if (ctx.workspaceDir) parts.push("workspaceDir=" + encodeURIComponent(ctx.workspaceDir));
+  if (!parts.length) return baseUrl;
+  return baseUrl + (baseUrl.indexOf("?") >= 0 ? "&" : "?") + parts.join("&");
+}
 
 function fetchJson(url, opts) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
@@ -468,13 +517,33 @@ function fetchJson(url, opts) {
 function postJson(url, body) {
   return fetchJson(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
+function postSurface(body) {
+  if (typeof fetch !== "function") return Promise.resolve({ ok: false });
+  var ctx = activeContext();
+  var payload = Object.assign({}, body || {});
+  if (ctx.sessionId && !payload.sessionId) payload.sessionId = ctx.sessionId;
+  if (ctx.workspaceDir && !payload.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
+  return postJson(withContextQuery(URLS.surface), payload);
+}
 function subscribeSessions(ctx) {
   if (!ctx || typeof ctx.get !== "function") return;
   var s = null;
   try { s = ctx.get("sessions"); } catch (e) { return; }
   if (!s) return;
-  var next = function (v) { store.set({ pressure: v }); };
-  if (s.contextPressure !== undefined) next(s.contextPressure);
+  var next = function (v) {
+    if (v && typeof v === "object") {
+      var patch = {};
+      if (v.contextPressure !== undefined) patch.pressure = v.contextPressure;
+      var sid = v.activeSessionId || v.currentSessionId || v.sessionId;
+      if (typeof sid === "string" && sid.trim()) patch.sessionId = sid.trim();
+      if (Object.keys(patch).length) store.set(patch);
+      return;
+    }
+    store.set({ pressure: v });
+  };
+  if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
+  var hostSid = s.activeSessionId || s.currentSessionId || s.sessionId;
+  if (typeof hostSid === "string" && hostSid.trim()) store.set({ sessionId: hostSid.trim() });
   try {
     if (typeof s.subscribe === "function") s.subscribe(next);
     else if (typeof s.on === "function") s.on("contextPressure", next);
@@ -499,7 +568,7 @@ function hydrateTimeline(tail) {
 /** GET /state — hydrate catalog, parts, real disk tickets/blueprint/previews, timelineTail, and surface. */
 function loadState() {
   if (typeof fetch !== "function") { store.set({ catalogLoaded: true }); return; }
-  fetchJson(URLS.state).then(function (b) {
+  fetchJson(withContextQuery(URLS.state)).then(function (b) {
     if (!b || typeof b !== "object") { store.set({ catalogLoaded: true }); return; }
     var cur = store.get();
     var patch = { catalogLoaded: true };
@@ -540,16 +609,19 @@ function loadState() {
 }
 function loadParts() {
   if (typeof fetch !== "function") { store.set({ partsLoaded: true }); return; }
-  fetchJson(URLS.parts).then(function (b) {
+  fetchJson(withContextQuery(URLS.parts)).then(function (b) {
     store.set({ parts: Array.isArray(b) ? b : b && Array.isArray(b.parts) ? b.parts : [], partsLoaded: true });
   }).catch(function () { store.set({ partsLoaded: true }); });
-  fetchJson(URLS.config).then(function (c) {
-    if (c && typeof c === "object") store.set({ workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {} });
+  fetchJson(withContextQuery(URLS.config)).then(function (c) {
+    if (!c || typeof c !== "object") return;
+    var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {} };
+    if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
+    store.set(patch);
   }).catch(function () {});
 }
 function togglePart(partId, enabled) {
   store.set({ busyId: partId, notice: "" });
-  postJson(URLS.toggle, { partId: partId, enabled: enabled }).then(function (res) {
+  postJson(withContextQuery(URLS.toggle), { partId: partId, enabled: enabled }).then(function (res) {
     store.set({
       busyId: null,
       parts: res && Array.isArray(res.parts) ? res.parts : store.get().parts,
@@ -558,31 +630,52 @@ function togglePart(partId, enabled) {
   }).catch(function (err) { store.set({ busyId: null, notice: "切换失败：" + String((err && err.message) || err) }); });
 }
 function bindCurrentProject() {
+  var ctx = activeContext();
+  var payload = {};
+  if (ctx.sessionId) payload.sessionId = ctx.sessionId;
+  if (ctx.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
   store.set({ busyId: "__bind__", notice: "" });
-  postJson(URLS.bind, {}).then(function (res) {
+  postJson(withContextQuery(URLS.bind), payload).then(function (res) {
     var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
-    var confTip = res && res.confined && res.confined.applied
-      ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）")
-      : "";
+    var confTip = res && res.confined && res.confined.applied ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）") : "";
     store.set({
       busyId: null,
+      sessionId: (res && res.sessionId) || store.get().sessionId,
       workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
       notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常",
     });
-    if (res && res.ok) loadState();
+    if (res && res.ok) { connectEvents(); loadState(); }
   }).catch(function (err) { store.set({ busyId: null, notice: "绑定失败：" + String((err && err.message) || err) }); });
 }
 function seedExamples() {
   store.set({ busyId: "__seed__", notice: "" });
-  postJson(URLS.config, { seedDropin: true }).then(function () {
+  postJson(withContextQuery(URLS.config), { seedDropin: true }).then(function () {
     store.set({ busyId: null, notice: "已在 .workbench/parts/ 生成单文件零件样板。" });
   }).catch(function (err) { store.set({ busyId: null, notice: "生成失败：" + String((err && err.message) || err) }); });
 }
 function saveRoleModels() {
+  var cur = store.get();
   store.set({ busyId: "__models__", notice: "" });
-  postJson(URLS.config, { roleModels: store.get().roleModels }).then(function () {
-    store.set({ busyId: null, notice: "角色模型配置已保存并热生效（留空即沿用 DSH 当前模型）。" });
+  postJson(withContextQuery(URLS.config), { roleModels: cur.roleModels, maxConcurrentWorkers: cur.maxConcurrentWorkers }).then(function () {
+    store.set({ busyId: null, notice: "角色模型与并发数配置已保存并热生效。" });
   }).catch(function (err) { store.set({ busyId: null, notice: "保存失败：" + String((err && err.message) || err) }); });
+}
+function saveMaxConcurrentWorkers() {
+  var raw = Number(store.get().maxConcurrentWorkers);
+  var val = isNaN(raw) || raw < 0 ? 2 : Math.floor(raw);
+  store.set({ busyId: "__workers__", maxConcurrentWorkers: val, notice: "" });
+  postJson(withContextQuery(URLS.config), { maxConcurrentWorkers: val }).then(function () {
+    store.set({ busyId: null, notice: "最大并行执行代理数已更新为：" + val + (val === 0 ? "（不限并发）" : "") });
+  }).catch(function (err) { store.set({ busyId: null, notice: "保存并发数失败：" + String((err && err.message) || err) }); });
+}
+function refreshExternalModels() {
+  store.set({ busyId: "__refresh_models__", notice: "" });
+  postJson(withContextQuery(URLS.refreshModels), {}).then(function (res) {
+    var counts = (res && res.counts) || {};
+    var keys = Object.keys(counts);
+    var summary = keys.length ? keys.map(function (k) { return k + ":" + counts[k]; }).join("，") : "无已启用外部模型";
+    store.set({ busyId: null, notice: "已刷新外部模型列表（" + summary + "）" });
+  }).catch(function (err) { store.set({ busyId: null, notice: "刷新外部模型失败：" + String((err && err.message) || err) }); });
 }
 function setRoleModelText(roleId, text) {
   var next = Object.assign({}, store.get().roleModels);
@@ -601,18 +694,18 @@ function intervene() {
     var active = list.find(function (t) { return t && (t.column === "inProgress" || t.column === "in-progress"); }) || list[0];
     if (active && active.ticketId) ticketId = active.ticketId;
   }
-  if (!ticketId) {
-    flash("请先在看板里选中一张工单");
-    return;
-  }
-  postJson(URLS.tool, {
-    name: "wb_ticket",
-    args: { action: "intervene", ticketId: ticketId, text: text },
-    actor: "user",
-    role: "coordinator",
-  }).then(function () {
-    store.set({ intervention: "", selectedTicketId: ticketId, notice: "已实时追加并推送给执行代理：" + ticketId });
-    flash("已发送实时干预 → " + ticketId);
+  if (!ticketId) { flash("请先在看板里选中一张工单"); return; }
+  var ctx = activeContext();
+  var body = { name: "wb_ticket", args: { action: "intervene", ticketId: ticketId, text: text }, actor: "user", role: "coordinator" };
+  if (ctx.sessionId) body.sessionId = ctx.sessionId;
+  if (ctx.workspaceDir) body.workspaceDir = ctx.workspaceDir;
+  postJson(withContextQuery(URLS.tool), body).then(function (res) {
+    var data = res && res.data && typeof res.data === "object" ? res.data : {};
+    var msg = data.delivered === false
+      ? ("已写入工单文件（" + ticketId + "），当前无运行中执行代理可实时推送" + (data.reason ? "：" + data.reason : ""))
+      : (data.delivered === true ? ("已实时追加并推送给执行代理：" + ticketId) : ("已写入工单追加记录：" + ticketId));
+    store.set({ intervention: "", selectedTicketId: ticketId, notice: msg });
+    flash(msg);
     loadState();
   }).catch(function (err) {
     var msg = "干预发送失败：" + String((err && err.message) || err);
@@ -621,39 +714,56 @@ function intervene() {
   });
 }
 
+var api = {
+  postSurface: postSurface,
+  loadState: loadState,
+  loadParts: loadParts,
+  refreshExternalModels: refreshExternalModels,
+  saveMaxConcurrentWorkers: saveMaxConcurrentWorkers,
+};
 var eventSource = null;
+var eventSourceUrl = "";
 var refreshTimer = null;
+var sseHadError = false;
 function scheduleRefresh() {
   if (typeof setTimeout !== "function") return;
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(function () { refreshTimer = null; loadState(); }, 250);
 }
 function connectEvents() {
-  if (eventSource || typeof EventSource !== "function") return eventSource;
+  if (typeof EventSource !== "function") return null;
+  var url = withContextQuery(URLS.events);
+  if (eventSource && eventSourceUrl === url) return eventSource;
+  if (eventSource && typeof eventSource.close === "function") {
+    try { eventSource.close(); } catch (e) {}
+    eventSource = null;
+  }
   try {
-    eventSource = new EventSource(URLS.events);
+    eventSource = new EventSource(url);
+    eventSourceUrl = url;
+    sseHadError = false;
     var handle = function (eventName, m) {
       try {
         var parsed = JSON.parse(m.data);
-        if (eventName && parsed && typeof parsed === "object" && !parsed.event) {
-          parsed = Object.assign({ event: eventName }, parsed);
-        }
+        if (eventName && parsed && typeof parsed === "object" && !parsed.event) parsed = Object.assign({ event: eventName }, parsed);
         store.ingest(parsed);
         var evType = eventName || (parsed && parsed.event) || "";
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };
+    eventSource.onerror = function () { sseHadError = true; };
+    eventSource.onopen = function () { if (sseHadError) { sseHadError = false; loadState(); } };
     eventSource.onmessage = function (m) { handle("", m); };
     if (typeof eventSource.addEventListener === "function") {
       SSE_EVENT_NAMES.forEach(function (name) {
         eventSource.addEventListener(name, function (m) { handle(name, m); });
       });
     }
-  } catch (e) { eventSource = null; }
+  } catch (e) { eventSource = null; eventSourceUrl = ""; }
   return eventSource;
 }
 
-/* Human control panel body: part toggles, project binding, per-role model overrides. */
+/* Human control panel body: part toggles, project binding, concurrency, model overrides. */
 var ROLE_SPECS = [
   { id: "coordinator", label: "主控代理（规划与派单）" },
   { id: "worker.dev", label: "执行代理（隔离开发）" },
@@ -678,14 +788,28 @@ function controlsBody(state, expandedByDefault) {
   var parts = state.parts || [];
   var activeCount = parts.filter(function (p) { return p.status === "active"; }).length;
   var showList = expandedByDefault || state.showPartsList;
+  var workersVal = typeof state.maxConcurrentWorkers === "number" ? state.maxConcurrentWorkers : 2;
   return h("div", { style: { display: "grid", gap: 10 } },
     h("div", { className: "wb-row" },
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
+      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表"),
       h("button", { type: "button", className: "wb-btn", onClick: function () { loadState(); loadParts(); } }, "刷新状态")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
     state.notice ? h("p", { className: "wb-muted", style: { color: C.link } }, state.notice) : null,
+    h("div", { className: "wb-card" },
+      h("h4", { className: "wb-card-title" }, "并行执行代理并发上限（0 = 不限并发，默认 2）"),
+      h("div", { className: "wb-row" },
+        h("input", {
+          type: "number", min: 0, step: 1, className: "wb-input", style: { width: 120 },
+          value: workersVal, "data-max-concurrent-workers": "true", "aria-label": "最大并行执行代理数",
+          onChange: function (e) {
+            var n = Number(e.target.value);
+            store.set({ maxConcurrentWorkers: isNaN(n) || n < 0 ? 0 : Math.floor(n) });
+          },
+        }),
+        h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__workers__", onClick: saveMaxConcurrentWorkers }, "保存并发数"))),
     h("div", { className: "wb-card" },
       h("h4", { className: "wb-card-title" }, "角色模型覆盖（留空 = 自动沿用 DSH 当前模型）"),
       h("div", { className: "wb-form-grid" }, ROLE_SPECS.map(function (r) {
@@ -766,6 +890,7 @@ function closePanel(id) {
   delete next[id];
   store.set({ panels: next });
   flash("已收回「" + ((spec && spec.title) || id) + "」");
+  if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "dismiss", panelId: id, force: true }).catch(function () {});
 }
 
 function togglePanel(id) {
@@ -776,10 +901,12 @@ function togglePanel(id) {
 function pinPanel(id) {
   var panel = store.get().panels[id];
   if (!panel) return;
+  var nextPinned = !panel.pinned;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: !panel.pinned, z: panel.z, auto: !panel.pinned, origin: panel.origin };
+  next[id] = { rect: panel.rect, pinned: nextPinned, z: panel.z, auto: !nextPinned, origin: panel.origin };
   store.set({ panels: next });
-  flash(next[id].pinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
+  flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
+  if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
 }
 
 function focusPanel(id) {
@@ -794,6 +921,7 @@ function focusPanel(id) {
 function closeAllPanels() {
   store.set({ panels: {}, dragging: null, resizing: null });
   flash("已收起全部浮窗（布局仍可用「还原」找回）");
+  api.postSurface({ action: "dismiss", force: true }).catch(function () {});
 }
 
 /** Prefer the host's rect, but never drop a presented window on top of an already-open one. */
@@ -1068,7 +1196,9 @@ function previewBody(state) {
     var active = versions.find(function (v) { return v.versionId === activeId; }) || versions[versions.length - 1];
     var isApproved = active.versionId === pv.approvedVersionId;
     var isExternal = /^https?:\/\//i.test(String(active.filePath || ""));
-    var src = isExternal ? active.filePath : (URLS.preview + "?versionId=" + encodeURIComponent(active.versionId));
+    var src = isExternal
+      ? active.filePath
+      : withContextQuery(URLS.preview + "/" + encodeURIComponent(active.versionId) + "/");
     return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
       h("div", { className: "wb-row" },
         versions.map(function (v) {
@@ -1147,16 +1277,16 @@ function collectTickets(state) {
 }
 function columnOf(t) {
   var v = String(t.column || t.status || "backlog").toLowerCase();
-  if (v === "in-progress" || v === "inprogress" || v === "进行中") return "inProgress";
-  if (v === "in-review" || v === "inreview" || v === "待验收") return "inReview";
+  if (v === "in-progress" || v === "inprogress" || v === "进行中" || v === "施工中") return "inProgress";
+  if (v === "in-review" || v === "inreview" || v === "待验收" || v === "待验") return "inReview";
   return v === "done" || v === "已完成" ? "done" : "backlog";
 }
 
 function boardBody(state) {
   var cols = [
-    { key: "backlog", label: "待办" },
-    { key: "inProgress", label: "进行中" },
-    { key: "inReview", label: "待验收" },
+    { key: "backlog", label: "待派" },
+    { key: "inProgress", label: "施工中" },
+    { key: "inReview", label: "待验" },
     { key: "done", label: "已完成" },
   ];
   var tickets = collectTickets(state);
@@ -1166,7 +1296,7 @@ function boardBody(state) {
       var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
       return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
         h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.slice(0, 8).map(function (t) {
+        list.map(function (t) {
           return h("button", {
             key: t.ticketId, type: "button", className: "wb-ticket",
             "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
@@ -1266,6 +1396,10 @@ function panelFrame(state, id, maxZ) {
 
 /* Figma-style agent cursors: semantic anchor lookup, colored name capsule, CSS spring transition. */
 function cursorLayer(state) {
+  var parts = state.parts || [];
+  for (var i = 0; i < parts.length; i += 1) {
+    if (parts[i] && parts[i].id === "virtual-cursors" && parts[i].status === "disabled") return null;
+  }
   var now = Date.now();
   var list = Object.keys(state.cursors)
     .map(function (id) { return state.cursors[id]; })
@@ -1295,18 +1429,26 @@ function useStoreTick() {
   var pair = useState(0);
   var tick = pair[1];
   useEffect(function () {
-    var off = store.subscribe(function () {
+    return store.subscribe(function () {
       try { tick(function (v) { return (v || 0) + 1; }); } catch (e) { try { tick(1); } catch (ignored) {} }
     });
-    var timer = typeof setInterval === "function" ? setInterval(function () { store.set({}); }, 4000) : null;
-    return function () { off(); if (timer) clearInterval(timer); };
   }, []);
   return store.get();
 }
 
 function Overlay() {
   var state = useStoreTick();
-  useEffect(function () { connectEvents(); loadState(); }, []);
+  useEffect(function () {
+    connectEvents();
+    loadState();
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      var onVisibility = function () {
+        if (document.visibilityState === "visible") { connectEvents(); loadState(); }
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      return function () { document.removeEventListener("visibilitychange", onVisibility); };
+    }
+  }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
   var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;
@@ -1372,6 +1514,7 @@ module.exports = {
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
     anchorPoint: anchorPoint, connectEvents: connectEvents,
+    api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,
     pinPanel: pinPanel, focusPanel: focusPanel, closeAllPanels: closeAllPanels,

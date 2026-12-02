@@ -1,0 +1,148 @@
+/**
+ * DSH home/config persistence, manifest tool loading, and native sessionController adapter.
+ */
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export function resolveDshRoot(env = process.env) {
+  const explicit = env.DSH_HOME?.trim();
+  return explicit ? resolve(explicit) : join(homedir(), ".dsh");
+}
+
+export function resolveWorkbenchHome(explicitHome, env = process.env) {
+  if (typeof explicitHome === "string" && explicitHome.trim()) return resolve(explicitHome.trim());
+  const fromEnv = env.DSH_WORKBENCH_HOME?.trim();
+  if (fromEnv) return resolve(fromEnv);
+  return join(resolveDshRoot(env), "workbench-v2");
+}
+
+export async function loadDefineTool() {
+  try {
+    const mod = await import("@deepseek-ai/dsh-tools");
+    if (typeof mod?.defineTool === "function") return mod.defineTool;
+  } catch { /* fallback below */ }
+  const resourceDirs = [];
+  if (typeof process.resourcesPath === "string" && process.resourcesPath.trim()) resourceDirs.push(process.resourcesPath.trim());
+  if (typeof process.execPath === "string" && process.execPath.trim()) resourceDirs.push(join(dirname(process.execPath), "resources"));
+  for (const resDir of resourceDirs) {
+    for (const seg of ["app.asar", "app.asar.unpacked", "app"]) {
+      const entry = join(resDir, seg, "dsh", "node_modules", "@deepseek-ai", "dsh-tools", "lib", "index.js");
+      if (!existsSync(entry)) continue;
+      try {
+        const mod = await import(pathToFileURL(entry).href);
+        if (typeof mod?.defineTool === "function") return mod.defineTool;
+      } catch { /* try next */ }
+    }
+  }
+  return null;
+}
+
+export function toDshParameters(params = {}) {
+  const out = {};
+  for (const [key, spec] of Object.entries(params)) {
+    const entry = { type: spec.type, description: spec.description };
+    if (spec.required === true) entry.required = true;
+    if (spec.type === "array") entry.items = { type: "string" };
+    if (spec.type === "object") entry.additionalProperties = true;
+    out[key] = entry;
+  }
+  return out;
+}
+
+export function readManifestTools(pkgRoot) {
+  const manifestPath = join(pkgRoot, "parts-manifest.json");
+  if (!existsSync(manifestPath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+    return Array.isArray(parsed.tools) ? parsed.tools : [];
+  } catch { return []; }
+}
+
+export function readUserConfig(configPath) {
+  if (!configPath || !existsSync(configPath)) return { disabledParts: [], roleModels: {} };
+  try {
+    const raw = JSON.parse(readFileSync(configPath, "utf8"));
+    const maxWorkers =
+      typeof raw.maxConcurrentWorkers === "number" &&
+      Number.isFinite(raw.maxConcurrentWorkers) &&
+      raw.maxConcurrentWorkers >= 0
+        ? Math.floor(raw.maxConcurrentWorkers)
+        : undefined;
+    return {
+      disabledParts: Array.isArray(raw.disabledParts) ? raw.disabledParts.filter((x) => typeof x === "string") : [],
+      roleModels: raw.roleModels && typeof raw.roleModels === "object" && !Array.isArray(raw.roleModels) ? raw.roleModels : {},
+      ...(maxWorkers !== undefined ? { maxConcurrentWorkers: maxWorkers } : {}),
+      externalRouters: Array.isArray(raw.externalRouters) ? raw.externalRouters : undefined,
+      workspaceDir: typeof raw.workspaceDir === "string" && raw.workspaceDir.trim() ? raw.workspaceDir.trim() : undefined,
+    };
+  } catch { return { disabledParts: [], roleModels: {} }; }
+}
+
+export function writeUserConfig(configPath, data) {
+  mkdirSync(dirname(configPath), { recursive: true });
+  const tmp = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  renameSync(tmp, configPath);
+}
+
+export function persistRuntimeEndpoint(apiBase, origin, filePath = join(resolveWorkbenchHome(), "runtime-endpoint.json")) {
+  if (!apiBase) return;
+  try {
+    if (existsSync(filePath)) {
+      const prev = JSON.parse(readFileSync(filePath, "utf8"));
+      if (prev?.apiBase === apiBase && prev?.origin === origin && prev?.pid === process.pid) return;
+    }
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ apiBase, origin, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
+    renameSync(tmp, filePath);
+  } catch { /* best-effort */ }
+}
+
+/** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
+export function createDshSessionRuntime(sc, onBeforeCreate) {
+  if (!sc || typeof sc.create !== "function") return null;
+  return {
+    id: "dsh.session",
+    name: "DSH 原生会话",
+    isAvailable: () => true,
+    async spawn(opts) {
+      if (typeof onBeforeCreate === "function") onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd });
+      const created = await sc.create({ cwd: opts.cwd, title: opts.title });
+      const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
+      if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
+      if (opts.model?.model && typeof sc.selectModel === "function") {
+        await sc.selectModel({
+          sessionId,
+          ...(opts.model.provider ? { provider: opts.model.provider } : {}),
+          model: opts.model.model,
+          ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
+        });
+      }
+      return { sessionId, driverId: "dsh.session", roleId: opts.roleId };
+    },
+    async send(sessionId, content, mode = "steer") {
+      if (typeof sc.prompt !== "function") return { accepted: false };
+      const blocks = [{ type: "text", text: String(content ?? "") }];
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const trySend = (m) =>
+        sc.prompt({ requestId: randomUUID(), sessionId, mode: m, content: blocks, clientTimeZone: tz }, AbortSignal.timeout(30_000));
+      try {
+        await trySend(mode);
+        return { accepted: true };
+      } catch (err) {
+        if (mode === "steer") {
+          await trySend("queue");
+          return { accepted: true };
+        }
+        throw err;
+      }
+    },
+    async stop(sessionId) {
+      if (typeof sc.cancel === "function") await sc.cancel({ sessionId }).catch(() => {});
+    },
+  };
+}

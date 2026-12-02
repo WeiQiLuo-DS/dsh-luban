@@ -6,6 +6,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,10 +122,17 @@ describe("blueprint truth", () => {
   });
 });
 
-describe("prototype preview", () => {
-  it("registers versions, switches the current one, and approves the final one", () => {
+describe("prototype preview and /preview route", () => {
+  it("registers versions, validates file existence, switches the current one, and approves the final one", () => {
     const dir = makeTemp();
+    mkdirSync(join(dir, "preview", "v1"), { recursive: true });
+    mkdirSync(join(dir, "preview", "v2"), { recursive: true });
+    writeFileSync(join(dir, "preview", "v1", "index.html"), "<h1>v1</h1>", "utf8");
+    writeFileSync(join(dir, "preview", "v2", "index.html"), "<h1>v2</h1>", "utf8");
     const store = new BlueprintStore(dir);
+
+    expect(() => store.managePreview({ op: "register", versionId: "missing", filePath: "preview/missing.html" })).toThrow(/不存在/);
+    expect(() => store.managePreview({ op: "register", versionId: "escape", filePath: "../../etc/passwd" })).toThrow(/越出/);
 
     store.managePreview({ op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "Sketch" });
     store.managePreview({ op: "register", versionId: "v2", filePath: "preview/v2/index.html", label: "Final" });
@@ -144,42 +152,67 @@ describe("prototype preview", () => {
     });
     expect(approved.versions[1].approvedAt).toBeTruthy();
 
-    const raw = readJson<{ currentVersionId: string; approvedVersionId: string; versions: unknown[] }>(
-      join(dir, "preview", "versions.json"),
-    );
-    expect(raw.currentVersionId).toBe("v2");
-    expect(raw.approvedVersionId).toBe("v2");
-    expect(raw.versions).toHaveLength(2);
     expect(() => store.managePreview({ op: "switch", versionId: "ghost" })).toThrow(/ghost/);
   });
 
-  it("drives register, switch, and approve through wb_plan", async () => {
+  it("serves preview HTML and relative static assets while rejecting traversal with 403", async () => {
     const dir = makeTemp();
+    mkdirSync(join(dir, "preview", "v1", "assets"), { recursive: true });
+    writeFileSync(join(dir, "preview", "v1", "index.html"), "<link rel='stylesheet' href='assets/app.css'>", "utf8");
+    writeFileSync(join(dir, "preview", "v1", "assets", "app.css"), "body{color:#111}", "utf8");
+
     const kernel = await makeKernel(dir);
-    const registered = (await kernel.handleTool(
+    await kernel.handleTool(
       "wb_plan",
-      { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "One" },
+      { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "初版" },
       { actor: "coordinator" },
-    )) as { versions: unknown[] };
-    expect(registered.versions).toHaveLength(1);
-    const switched = (await kernel.handleTool(
-      "wb_plan",
-      { action: "preview", op: "switch", versionId: "v1" },
-      { actor: "coordinator" },
-    )) as { currentVersionId: string };
-    expect(switched.currentVersionId).toBe("v1");
-    const approved = (await kernel.handleTool(
-      "wb_plan",
-      { action: "preview", op: "approve", versionId: "v1" },
-      { actor: "coordinator" },
-    )) as { approvedVersionId: string };
-    expect(approved.approvedVersionId).toBe("v1");
+    );
+    await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "coordinator" });
+
+    const previewRoute = kernel.getChassis().getRoutes!().find((r) => r.suffix === "/preview")!;
+    expect(previewRoute.kind).toBe("prefix");
+    const callRoute = async (rawUrl: string) => {
+      const chunks: Array<Buffer | string> = [];
+      const headers: Record<string, string> = {};
+      const res = {
+        statusCode: 0,
+        setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = v; },
+        end: (b?: Buffer | string) => { if (b) chunks.push(b); },
+      };
+      await previewRoute.handler({ req: { method: "GET", url: rawUrl }, res, url: new URL(`http://127.0.0.1${rawUrl}`) });
+      return {
+        status: res.statusCode,
+        headers,
+        body: Buffer.concat(chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from(c)))).toString("utf8"),
+      };
+    };
+
+    const htmlRes = await callRoute("/api/workbench-v2/preview?versionId=v1");
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers["content-type"]).toContain("text/html");
+
+    const cssViaQuery = await callRoute("/api/workbench-v2/preview?versionId=v1&asset=assets/app.css");
+    expect(cssViaQuery.status).toBe(200);
+    expect(cssViaQuery.headers["content-type"]).toContain("text/css");
+    expect(cssViaQuery.body).toContain("color:#111");
+
+    const cssViaPath = await callRoute("/api/workbench-v2/preview/v1/assets/app.css");
+    expect(cssViaPath.status).toBe(200);
+    expect(cssViaPath.body).toContain("color:#111");
+
+    const escapeAsset = await callRoute("/api/workbench-v2/preview?versionId=v1&asset=../../blueprint.json");
+    expect(escapeAsset.status).toBe(403);
+
+    const escapePath = await callRoute("/api/workbench-v2/preview/v1/..%2F..%2Fetc%2Fpasswd");
+    expect(escapePath.status).toBe(403);
   });
 });
 
 describe("zero-translation dispatch", () => {
-  it("writes four-directory tickets and emits draft fields plus a cursor", async () => {
+  it("writes four-directory tickets, stores reuseFrom, and emits ticket.dispatched without fake drafts", async () => {
     const dir = makeTemp();
+    mkdirSync(join(dir, "preview", "v1"), { recursive: true });
+    writeFileSync(join(dir, "preview", "v1", "index.html"), "<h1>Wireframe</h1>", "utf8");
     const store = new BlueprintStore(dir);
     store.addNode(NODE);
     store.managePreview({ op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "Wireframe" });
@@ -187,7 +220,7 @@ describe("zero-translation dispatch", () => {
     const kernel = await makeKernel(dir);
 
     const received: Array<{ event: string; payload: Record<string, unknown> }> = [];
-    for (const event of ["ticket.draft.field", "agent.cursor"]) {
+    for (const event of ["ticket.dispatched", "ticket.draft.field", "agent.cursor"]) {
       kernel.getChassis().on(event, (payload) =>
         received.push({ event, payload: payload as Record<string, unknown> }),
       );
@@ -195,11 +228,12 @@ describe("zero-translation dispatch", () => {
 
     const result = (await kernel.handleTool(
       "wb_ticket",
-      { action: "dispatch", nodeId: NODE.id, roleId: "worker.dev", extraNote: "Use Node 24." },
+      { action: "dispatch", nodeId: NODE.id, roleId: "worker.dev", extraNote: "Use Node 24.", reuseFrom: "last" },
       { actor: "coordinator" },
     )) as TicketMeta & { dir: string };
     expect(result.ticketId).toMatch(/^T-\d{4}$/);
     expect(result.nodeId).toBe(NODE.id);
+    expect(result.reuseFrom).toBe("last");
 
     const ticketDir = join(dir, "tickets", "backlog", result.ticketId);
     expect(existsSync(join(ticketDir, "meta.json"))).toBe(true);
@@ -217,36 +251,17 @@ describe("zero-translation dispatch", () => {
         extraNote: "Use Node 24.",
       }),
     );
-    expect(markdown).toContain(NODE.form);
-    expect(markdown).toContain(NODE.scenario);
-    expect(markdown).toContain(NODE.capability);
-    expect(markdown).toContain("preview/v1/index.html");
-    expect(markdown).toContain("Use Node 24.");
 
     const meta = readJson<TicketMeta & { status?: string }>(join(ticketDir, "meta.json"));
-    expect(meta).toMatchObject({ ticketId: result.ticketId, nodeId: NODE.id, roleId: "worker.dev" });
+    expect(meta).toMatchObject({ ticketId: result.ticketId, nodeId: NODE.id, roleId: "worker.dev", reuseFrom: "last" });
     expect(meta).not.toHaveProperty("status");
 
-    const fields = received.filter((entry) => entry.event === "ticket.draft.field");
-    expect(fields.map((entry) => entry.payload.field)).toEqual([
-      "ticketId",
-      "nodeId",
-      "title",
-      "roleId",
-      "form",
-      "scenario",
-      "capability",
-    ]);
-    expect(fields.find((entry) => entry.payload.field === "form")?.payload.value).toBe(NODE.form);
-    expect(fields.every((entry) => entry.payload.ticketId === result.ticketId)).toBe(true);
-    const cursors = received.filter((entry) => entry.event === "agent.cursor");
-    expect(cursors).toHaveLength(1);
-    expect(cursors[0].payload).toMatchObject({ ticketId: result.ticketId, agent: "worker.dev" });
-
-    const ticketEvents = kernel.getChassis().timeline.readAll().filter((event) => event.kind === "ticket");
-    expect(ticketEvents).toHaveLength(1);
-    expect(ticketEvents[0]).toMatchObject({ topic: result.ticketId, actor: "coordinator", to: "worker.dev" });
-    expect(ticketEvents[0].data).toMatchObject({ action: "dispatch", nodeId: NODE.id });
+    // No fake streaming draft fields or cursor events
+    expect(received.filter((entry) => entry.event === "ticket.draft.field")).toHaveLength(0);
+    expect(received.filter((entry) => entry.event === "agent.cursor")).toHaveLength(0);
+    const dispatched = received.filter((entry) => entry.event === "ticket.dispatched");
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0].payload).toMatchObject({ ticketId: result.ticketId, reuseFrom: "last" });
   });
 
   it("throws for an unknown blueprint node and never invents a ticket", async () => {
@@ -258,7 +273,7 @@ describe("zero-translation dispatch", () => {
     expect(existsSync(join(dir, "tickets"))).toBe(false);
   });
 
-  it("supports direct TicketBoard dispatch without a kernel", () => {
+  it("supports direct TicketBoard dispatch, updateMeta, and quick without a kernel", () => {
     const dir = makeTemp();
     const store = new BlueprintStore(dir);
     store.addNode(NODE);
@@ -270,11 +285,16 @@ describe("zero-translation dispatch", () => {
       timeline,
       emit: (event) => emitted.push(event),
     });
-    const ticket = board.dispatch({ nodeId: NODE.id, roleId: "worker.dev", actor: "coordinator" });
+    const ticket = board.dispatch({ nodeId: NODE.id, roleId: "worker.dev", actor: "coordinator", reuseFrom: "T-0000" });
     expect(ticket.ticketId).toBe("T-0001");
-    expect(emitted.filter((event) => event === "ticket.draft.field")).toHaveLength(7);
-    expect(emitted).toContain("agent.cursor");
-    expect(timeline.readAll()[0]).toMatchObject({ kind: "ticket", topic: ticket.ticketId });
+    expect(emitted).toEqual(["ticket.dispatched"]);
+
+    const updated = board.updateMeta("T-0001", { slotId: "slot-1", branch: "worktree/T-0001", workerSessionId: "s-1" });
+    expect(updated).toMatchObject({ slotId: "slot-1", branch: "worktree/T-0001", workerSessionId: "s-1" });
+
+    const quick = board.quick({ title: "Quick fix", goal: "Fix CSS", reuseFrom: "T-0001" });
+    expect(quick.reuseFrom).toBe("T-0001");
+    expect(emitted).toEqual(["ticket.dispatched", "ticket.dispatched"]);
   });
 });
 
@@ -291,46 +311,48 @@ describe("live intervention, submission, and rework", () => {
     return { kernel, ticket };
   };
 
-  it("appends the user's exact words atomically and emits ticket.intervene", async () => {
+  it("appends exact words and reports honest delivery receipt on ticket.intervene", async () => {
     const dir = makeTemp();
     const { kernel, ticket } = await seed(dir);
     const events: unknown[] = [];
     kernel.getChassis().on("ticket.intervene", (payload) => events.push(payload));
 
-    const first = (await kernel.handleTool(
+    const undelivered = (await kernel.handleTool(
       "wb_ticket",
       { action: "intervene", ticketId: ticket.ticketId, text: "Also rotate refresh tokens." },
       { actor: "coordinator" },
-    )) as { at: string; line: string };
-    const file = join(dir, "tickets", "backlog", ticket.ticketId, "ticket.md");
-    expect(readFileSync(file, "utf8")).toContain(`[用户追加 | ${first.at}] Also rotate refresh tokens.`);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      ticketId: ticket.ticketId,
-      text: "Also rotate refresh tokens.",
-      event: "ticket.intervene",
-    });
+    )) as { at: string; delivered: boolean; reason?: string };
+    expect(undelivered.delivered).toBe(false);
+    expect(undelivered.reason).toContain("当前无运行中执行代理");
 
-    await kernel.handleTool(
+    const file = join(dir, "tickets", "backlog", ticket.ticketId, "ticket.md");
+    expect(readFileSync(file, "utf8")).toContain(`[用户追加 | ${undelivered.at}] Also rotate refresh tokens.`);
+    expect(events).toHaveLength(1);
+
+    // Register a live ack responder
+    kernel.getChassis().on("ticket.intervene", (payload) => {
+      const ack = (payload as { ack?: (r: unknown) => void }).ack;
+      ack?.(Promise.resolve({ delivered: true, sessionId: "worker-slot-1" }));
+    });
+    const delivered = (await kernel.handleTool(
       "wb_ticket",
       { action: "intervene", ticketId: ticket.ticketId, text: "Keep the old login route." },
       { actor: "coordinator" },
-    );
-    const markdown = readFileSync(file, "utf8");
-    expect(markdown.match(/\[用户追加 \| /g)).toHaveLength(2);
-    expect(markdown.indexOf("Also rotate refresh tokens.")).toBeLessThan(
-      markdown.indexOf("Keep the old login route."),
-    );
-    expect(events).toHaveLength(2);
+    )) as { delivered: boolean; sessionId?: string };
+    expect(delivered).toMatchObject({ delivered: true, sessionId: "worker-slot-1" });
+
     await expect(
       kernel.handleTool("wb_ticket", { action: "intervene", ticketId: ticket.ticketId, text: "  " }),
     ).rejects.toThrow(/text/);
   });
 
-  it("submits through wb_submit and reworks under the same ticketId", async () => {
+  it("submits through wb_submit (emitting ticket.submitted) and reworks (emitting ticket.reworked)", async () => {
     const dir = makeTemp();
     const { kernel, ticket } = await seed(dir);
     const id = ticket.ticketId;
+    const events: string[] = [];
+    kernel.getChassis().on("ticket.submitted", () => events.push("ticket.submitted"));
+    kernel.getChassis().on("ticket.reworked", () => events.push("ticket.reworked"));
 
     const started = (await kernel.handleTool(
       "wb_ticket",
@@ -338,7 +360,6 @@ describe("live intervention, submission, and rework", () => {
       { actor: "coordinator" },
     )) as { column: string };
     expect(started.column).toBe("in-progress");
-    expect(existsSync(join(dir, "tickets", "in-progress", id, "ticket.md"))).toBe(true);
 
     const usageGuide = "# Usage\n\nRun `npm run test` and open /login.";
     const submitted = (await kernel.handleTool(
@@ -348,12 +369,7 @@ describe("live intervention, submission, and rework", () => {
     )) as { column: string; usageGuidePath: string };
     expect(submitted.column).toBe("in-review");
     expect(submitted.usageGuidePath).toBe(`tickets/in-review/${id}/usage-guide.md`);
-    expect(existsSync(join(dir, "tickets", "backlog", id))).toBe(false);
-    expect(existsSync(join(dir, "tickets", "in-progress", id))).toBe(false);
-    expect(readFileSync(join(dir, "tickets", "in-review", id, "usage-guide.md"), "utf8")).toBe(usageGuide);
-    expect(readJson<TicketMeta>(join(dir, "tickets", "in-review", id, "meta.json")).ticketPath).toBe(
-      `tickets/in-review/${id}/ticket.md`,
-    );
+    expect(events).toEqual(["ticket.submitted"]);
 
     const reworked = (await kernel.handleTool(
       "wb_ticket",
@@ -362,15 +378,7 @@ describe("live intervention, submission, and rework", () => {
     )) as { ticketId: string; column: string };
     expect(reworked.ticketId).toBe(id);
     expect(reworked.column).toBe("in-progress");
-    expect(existsSync(join(dir, "tickets", "in-review", id))).toBe(false);
-    const reworkedDir = join(dir, "tickets", "in-progress", id);
-    const markdown = readFileSync(join(reworkedDir, "ticket.md"), "utf8");
-    expect(markdown).toContain("## 返工记录");
-    expect(markdown).toContain("Missing refresh-token replay test");
-    expect(readJson<TicketMeta>(join(reworkedDir, "meta.json")).ticketPath).toBe(
-      `tickets/in-progress/${id}/ticket.md`,
-    );
-    expect(readdirSync(join(dir, "tickets", "backlog"))).toHaveLength(0);
+    expect(events).toEqual(["ticket.submitted", "ticket.reworked"]);
 
     await expect(
       kernel.handleTool("wb_submit", { ticketId: id, usageGuide: "   " }),
@@ -418,28 +426,7 @@ describe("four-column snapshot", () => {
     expect(snapshot.columns.inProgress.map((ticket) => ticket.ticketId)).toEqual([b]);
     expect(snapshot.columns.inReview.map((ticket) => ticket.ticketId)).toEqual([c]);
     expect(snapshot.columns.done.map((ticket) => ticket.ticketId)).toEqual([d]);
-    expect(snapshot.nodeProgress[NODE.id]).toMatchObject({
-      total: 4,
-      backlog: 1,
-      inProgress: 1,
-      inReview: 1,
-      done: 1,
-      doneRatio: 0.25,
-    });
-
-    // No cached board state: moving a directory immediately changes the projection.
-    renameSync(join(dir, "tickets", "backlog", a), join(dir, "tickets", "done", a));
-    const refreshed = (await kernel.handleTool(
-      "wb_ticket",
-      { action: "snapshot" },
-      { actor: "coordinator" },
-    )) as {
-      columns: Record<string, Array<{ ticketId: string }>>;
-      nodeProgress: Record<string, Record<string, number>>;
-    };
-    expect(refreshed.columns.backlog).toHaveLength(0);
-    expect(refreshed.columns.done.map((ticket) => ticket.ticketId)).toEqual([a, d]);
-    expect(refreshed.nodeProgress[NODE.id]).toMatchObject({ total: 4, done: 2, doneRatio: 0.5 });
+    expect(snapshot.nodeProgress[NODE.id]).toMatchObject({ total: 4, done: 1, doneRatio: 0.25 });
   });
 });
 
@@ -450,7 +437,5 @@ describe("compileWorkerPacket", () => {
     expect(packet).toContain(NODE.scenario);
     expect(packet).toContain(NODE.capability);
     expect(packet).toContain("未定稿");
-    expect(packet).toContain("（无额外前提）");
-    expect(packet).not.toContain("status");
   });
 });

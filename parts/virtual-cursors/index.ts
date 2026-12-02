@@ -1,8 +1,5 @@
 import type { PartDefinition, WorkbenchChassis } from "../../core/contracts.ts";
 
-export { PreviewRegistry, createPreviewRegistry, previewRegistry } from "./preview.ts";
-export type { PreviewDescriptor, PreviewRenderer, PreviewRenderResult, PreviewRequest } from "./preview.ts";
-
 export const CURSOR_TTL_MS = 15_000;
 const COLORS = ["#3370ff", "#7b61ff", "#00b42a", "#ff7d00", "#f53f3f", "#14c9c9"];
 
@@ -140,13 +137,6 @@ const mount = (chassis: WorkbenchChassis): void => {
     drafts.apply(payload as DraftFieldEvent);
     chassis.emit("virtual-cursors.changed", snapshot());
   });
-  chassis.registerPanel({
-    id: "virtual-cursors", title: "虚拟光标与实时填单", group: "core", icon: "🖱️",
-    whenToShow: "主控代理拟单、执行代理填表或需要同时观察多代理光标时",
-    focusSchema: { anchorId: "string", ticketId: "string" },
-    defaultSize: { w: 520, h: 420 }, minSize: { w: 320, h: 240 },
-    render: () => snapshot(),
-  });
   chassis.signal?.addEventListener("abort", () => {
     offCursor();
     offDraft();
@@ -162,8 +152,9 @@ export const virtualCursorsPart: PartDefinition = {
     "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
   requires: [],
   provides: [
-    "panel:virtual-cursors", "preview:multimodal", "event:agent.cursor",
-    "event:ticket.draft.field", "client:shell.overlay",
+    "event:agent.cursor",
+    "event:ticket.draft.field",
+    "client:shell.overlay",
   ],
   standalone: true,
   mount,

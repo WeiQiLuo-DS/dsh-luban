@@ -1,53 +1,42 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { TimelineReaderWriter } from "../../core/contracts.ts";
-import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts";
+import { BlueprintStore } from "./blueprint.ts";
+import {
+  assertTicketId,
+  compileWorkerPacket,
+  readTicketMeta,
+  SAFE_ID,
+  TICKET_COLUMNS,
+  writeMetaAtomic,
+  type DispatchInput,
+  type InterveneDelivery,
+  type InterveneResult,
+  type NodeProgress,
+  type PreviewRef,
+  type QuickDispatchInput,
+  type TicketBoardOptions,
+  type TicketCard,
+  type TicketColumn,
+  type TicketMeta,
+  type TicketSnapshot,
+} from "./ticket-packet.ts";
 
-/** A prototype preview reference embedded verbatim into a worker packet. */
-export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
-export interface CompilePacketInput { node: BlueprintNode; roleId: string; previewRef?: string | PreviewRef; extraNote?: string; }
-export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; }
-export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; }
-export interface TicketMeta { ticketId: string; nodeId: string; title: string; roleId: string; actor: string; createdAt: string; ticketPath: string; quick?: boolean; workDir?: string; isolationDriver?: string; }
-export interface TicketCard { ticketId: string; nodeId: string; title: string; roleId: string; createdAt: string; ticketPath: string; }
-export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
-export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
-export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; }
-
-export const TICKET_COLUMNS = ["backlog", "in-progress", "in-review", "done"] as const;
-export type TicketColumn = (typeof TICKET_COLUMNS)[number];
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-function assertTicketId(ticketId: string): string {
-  if (typeof ticketId !== "string" || !SAFE_ID.test(ticketId)) throw new Error(`Invalid ticketId: ${String(ticketId)}`);
-  return ticketId;
-}
-
-/** Zero-translation assembly: confirmed three faces, approved prototype link, optional premise. */
-export function compileWorkerPacket(input: CompilePacketInput): string {
-  const roleId = typeof input?.roleId === "string" ? input.roleId.trim() : "";
-  if (!roleId) throw new Error("compileWorkerPacket requires a non-empty roleId");
-  const node = validateNode(input.node);
-  const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "（无额外前提）";
-  const ref = input.previewRef;
-  const preview = !ref
-    ? "- 状态：未定稿（暂无原型直链）"
-    : typeof ref === "string"
-      ? `- 直链：${ref}`
-      : [`- 版本：${ref.versionId}`, `- 直链：${ref.filePath}`, ...(ref.label ? [`- 标签：${ref.label}`] : []), `- 状态：${ref.approved ? "已定稿" : "当前版本（未定稿）"}`].join("\n");
-  const section = (title: string, body: string) => `## ${title}\n\n${body}`;
-  return [
-    `# Worker Packet · ${node.title}`,
-    `- 节点：\`${node.id}\``,
-    `- 角色：\`${roleId}\``,
-    section("形状 · Form", node.form),
-    section("图景 · Scenario", node.scenario),
-    section("功能 · Capability", node.capability),
-    section("原型直链", preview),
-    section("前提", note),
-    "",
-  ].join("\n\n");
-}
+export { compileWorkerPacket, TICKET_COLUMNS };
+export type {
+  CompilePacketInput,
+  DispatchInput,
+  InterveneDelivery,
+  InterveneResult,
+  NodeProgress,
+  PreviewRef,
+  QuickDispatchInput,
+  TicketBoardOptions,
+  TicketCard,
+  TicketColumn,
+  TicketMeta,
+  TicketSnapshot,
+} from "./ticket-packet.ts";
 
 /** Four-directory task board. A ticket's location is its status; no field duplicates it. */
 export class TicketBoard {
@@ -71,7 +60,7 @@ export class TicketBoard {
     this.workspaceDir = resolve(workspace);
     this.ticketsRoot = opts.ticketsRoot ? resolve(opts.ticketsRoot) : join(this.workspaceDir, "tickets");
     this.blueprint = opts.blueprint ?? new BlueprintStore(this.workspaceDir);
-    if (!opts.timeline) throw new Error("TicketBoard requires a timeline");
+    if (!opts.timeline) throw new Error("TicketBoard 需要 timeline 实例");
     this.timeline = opts.timeline;
     this.emit = opts.emit ?? (() => {});
   }
@@ -81,12 +70,7 @@ export class TicketBoard {
   }
 
   private readMeta(dir: string, ticketId: string): TicketMeta {
-    const fallback: TicketMeta = { ticketId, nodeId: "", title: ticketId, roleId: "", actor: "", createdAt: "", ticketPath: this.rel(join(dir, "ticket.md")) };
-    try {
-      return { ...fallback, ...(JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as Partial<TicketMeta>) };
-    } catch {
-      return fallback;
-    }
+    return readTicketMeta(dir, ticketId, this.rel(join(dir, "ticket.md")));
   }
 
   private locate(ticketId: string): { column: TicketColumn; dir: string } | undefined {
@@ -98,18 +82,18 @@ export class TicketBoard {
 
   private mustFind(ticketId: string): { column: TicketColumn; dir: string } {
     const found = this.locate(assertTicketId(ticketId));
-    if (!found) throw new Error(`Unknown ticket: ${ticketId}`);
+    if (!found) throw new Error(`未知工单：${ticketId}`);
     return found;
   }
 
   private move(ticketId: string, from: string, to: TicketColumn): string {
     const target = join(this.ticketsRoot, to, ticketId);
-    if (existsSync(target)) throw new Error(`Ticket already exists in ${to}: ${ticketId}`);
+    if (existsSync(target)) throw new Error(`工单 ${ticketId} 已存在于 ${to} 列中`);
     mkdirSync(dirname(target), { recursive: true });
     renameSync(from, target);
     const meta = this.readMeta(target, ticketId);
     meta.ticketPath = this.rel(join(target, "ticket.md"));
-    writeFileSync(join(target, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    writeMetaAtomic(join(target, "meta.json"), meta);
     return target;
   }
 
@@ -134,14 +118,29 @@ export class TicketBoard {
     this.timeline.append({ kind: "ticket", topic: ticketId, actor, ...(to ? { to } : {}), summary, data: { action, ticketId, ...data } });
   }
 
+  /** Update non-status execution metadata on disk (`meta.json`). */
+  updateMeta(ticketId: string, patch: Partial<Omit<TicketMeta, "ticketId">>): TicketMeta {
+    const id = assertTicketId(ticketId);
+    const found = this.mustFind(id);
+    const current = this.readMeta(found.dir, id);
+    const next: TicketMeta = {
+      ...current,
+      ...patch,
+      ticketId: id,
+      ticketPath: this.rel(join(found.dir, "ticket.md")),
+    };
+    writeMetaAtomic(join(found.dir, "meta.json"), next);
+    return next;
+  }
+
   /** Read the confirmed node from disk and mechanically write the backlog ticket. */
   dispatch(input: DispatchInput): TicketMeta & { dir: string } {
     const nodeId = typeof input?.nodeId === "string" ? input.nodeId.trim() : "";
     const roleId = typeof input?.roleId === "string" ? input.roleId.trim() : "";
-    if (!nodeId) throw new Error("dispatch requires a non-empty nodeId");
-    if (!roleId) throw new Error("dispatch requires a non-empty roleId");
+    if (!nodeId) throw new Error("dispatch 需要非空的 nodeId");
+    if (!roleId) throw new Error("dispatch 需要非空的 roleId");
     const node = this.blueprint.getNode(nodeId);
-    if (!node) throw new Error(`Unknown blueprint node: ${nodeId}`);
+    if (!node) throw new Error(`未知的蓝图节点：${nodeId}`);
     const ticketId = this.nextId();
     const dir = join(this.ticketsRoot, "backlog", ticketId);
     mkdirSync(dir, { recursive: true });
@@ -154,15 +153,22 @@ export class TicketBoard {
     });
     writeFileSync(join(dir, "ticket.md"), packet, "utf8");
     const actor = input.actor?.trim() || "coordinator";
-    const meta: TicketMeta = { ticketId, nodeId, title: node.title, roleId, actor, createdAt: new Date().toISOString(), ticketPath };
-    writeFileSync(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
-    const fields = { ticketId, nodeId, title: node.title, roleId, form: node.form, scenario: node.scenario, capability: node.capability };
-    for (const [field, value] of Object.entries(fields)) {
-      this.emit("ticket.draft.field", { event: "ticket.draft.field", ticketId, nodeId, roleId, field, value, fields, ticketPath, at: meta.createdAt });
-    }
-    this.emit("agent.cursor", { event: "agent.cursor", ticketId, nodeId, roleId, agent: roleId, anchor: "ticket.md", ticketPath, at: meta.createdAt });
-    this.log("dispatch", ticketId, actor, `Dispatched "${node.title}" to ${roleId}`, roleId, { nodeId, roleId });
-    return { ...meta, dir };
+    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const meta: TicketMeta = {
+      ticketId,
+      nodeId,
+      title: node.title,
+      roleId,
+      actor,
+      createdAt: new Date().toISOString(),
+      ticketPath,
+      ...(reuseFrom ? { reuseFrom } : {}),
+    };
+    writeMetaAtomic(join(dir, "meta.json"), meta);
+    this.log("dispatch", ticketId, actor, `派发蓝图节点「${node.title}」至 ${roleId}`, roleId, { nodeId, roleId, ...(reuseFrom ? { reuseFrom } : {}) });
+    const payload = { ...meta, dir };
+    this.emit("ticket.dispatched", payload);
+    return payload;
   }
 
   /** Lightweight 1-step ticket for quick fixes/tasks without pre-committing a blueprint node. */
@@ -170,16 +176,16 @@ export class TicketBoard {
     const title = typeof input?.title === "string" ? input.title.trim() : "";
     const goal = typeof input?.goal === "string" ? input.goal.trim() : "";
     const roleId = typeof input?.roleId === "string" && input.roleId.trim() ? input.roleId.trim() : "worker.dev";
-    if (!title) throw new Error("quick ticket requires a non-empty title");
-    if (!goal) throw new Error("quick ticket requires a non-empty goal");
+    if (!title) throw new Error("quick 工单需要非空的 title");
+    if (!goal) throw new Error("quick 工单需要非空的 goal");
     const ticketId = this.nextId();
     const dir = join(this.ticketsRoot, "backlog", ticketId);
     mkdirSync(dir, { recursive: true });
     const ticketPath = this.rel(join(dir, "ticket.md"));
     const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "完成修改后运行真实校验并调 wb_submit 交卷。";
-    const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote.trim() : "";
+    const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "";
     const lines = [
-      `# Quick Ticket · ${title}`,
+      `# 快速工单 · ${title}`,
       `- 角色：\`${roleId}\``,
       `- 模式：\`quick\`（一步轻量直派）`,
       `## 目标\n\n${goal}`,
@@ -189,41 +195,51 @@ export class TicketBoard {
     ];
     writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
     const actor = input.actor?.trim() || "coordinator";
-    const meta: TicketMeta = { ticketId, nodeId: "", title, roleId, actor, createdAt: new Date().toISOString(), ticketPath, quick: true };
-    writeFileSync(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
-    const fields = { ticketId, title, roleId, goal, verifyHint: verify };
-    for (const [field, value] of Object.entries(fields)) {
-      this.emit("ticket.draft.field", { event: "ticket.draft.field", ticketId, roleId, field, value, fields, ticketPath, at: meta.createdAt });
-    }
-    this.emit("agent.cursor", { event: "agent.cursor", ticketId, roleId, agent: roleId, anchor: "ticket.md", ticketPath, at: meta.createdAt });
-    this.log("quick", ticketId, actor, `Quick-dispatched "${title}" to ${roleId}`, roleId, { quick: true, roleId });
-    return { ...meta, dir };
+    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const meta: TicketMeta = {
+      ticketId,
+      nodeId: "",
+      title,
+      roleId,
+      actor,
+      createdAt: new Date().toISOString(),
+      ticketPath,
+      quick: true,
+      ...(reuseFrom ? { reuseFrom } : {}),
+    };
+    writeMetaAtomic(join(dir, "meta.json"), meta);
+    this.log("quick", ticketId, actor, `轻量直派「${title}」至 ${roleId}`, roleId, { quick: true, roleId, ...(reuseFrom ? { reuseFrom } : {}) });
+    const payload = { ...meta, dir };
+    this.emit("ticket.dispatched", payload);
+    return payload;
   }
 
   start(ticketId: string, actor = "worker"): TicketMeta & { column: "in-progress"; dir: string } {
     const id = assertTicketId(ticketId), found = this.mustFind(id);
     if (found.column === "in-progress") return { ...this.readMeta(found.dir, id), column: "in-progress", dir: found.dir };
-    if (found.column !== "backlog") throw new Error(`Cannot start a ticket in ${found.column}: ${id}`);
+    if (found.column !== "backlog") throw new Error(`工单 ${id} 当前位于 ${found.column}，无法开始施工`);
     const dir = this.move(id, found.dir, "in-progress"), meta = this.readMeta(dir, id);
-    this.log("start", id, actor, `Started ${id}`, meta.roleId);
+    this.log("start", id, actor, `开始施工 ${id}`, meta.roleId);
     return { ...meta, column: "in-progress", dir };
   }
 
   submit(ticketId: string, usageGuide: string, actor = "worker"): TicketMeta & { column: "in-review"; dir: string; usageGuidePath: string } {
     const id = assertTicketId(ticketId);
-    if (typeof usageGuide !== "string" || !usageGuide.trim()) throw new Error("submit requires a non-empty usageGuide");
+    if (typeof usageGuide !== "string" || !usageGuide.trim()) throw new Error("wb_submit 需要非空的 usageGuide");
     const found = this.mustFind(id);
-    if (found.column === "done") throw new Error(`Cannot submit a completed ticket: ${id}`);
+    if (found.column === "done") throw new Error(`工单 ${id} 已完成，无法重复交卷`);
     writeFileSync(join(found.dir, "usage-guide.md"), usageGuide, "utf8");
     const dir = found.column === "in-review" ? found.dir : this.move(id, found.dir, "in-review"), meta = this.readMeta(dir, id);
-    this.log("submit", id, actor, `Submitted ${id} for review`, meta.roleId);
-    return { ...meta, column: "in-review", dir, usageGuidePath: this.rel(join(dir, "usage-guide.md")) };
+    this.log("submit", id, actor, `提交工单 ${id} 进入黑盒待验`, meta.roleId);
+    const submitted = { ...meta, column: "in-review" as const, dir, usageGuidePath: this.rel(join(dir, "usage-guide.md")) };
+    this.emit("ticket.submitted", { ...submitted });
+    return submitted;
   }
 
   /** Rework keeps the existing primary key and only moves it back to in-progress. */
   rework(ticketId: string, reason: string, actor = "coordinator"): TicketMeta & { column: "in-progress"; dir: string; reason: string } {
     const id = assertTicketId(ticketId);
-    if (typeof reason !== "string" || !reason.trim()) throw new Error("rework requires a non-empty reason");
+    if (typeof reason !== "string" || !reason.trim()) throw new Error("rework 需要非空的返工原因 reason");
     const found = this.mustFind(id);
     const dir = found.column === "in-progress" ? found.dir : this.move(id, found.dir, "in-progress");
     const file = join(dir, "ticket.md");
@@ -233,14 +249,16 @@ export class TicketBoard {
     const entry = `- [${new Date().toISOString()}] ${reason}\n`;
     appendFileSync(file, existing.includes(marker) ? `${lead}${entry}` : `${lead}\n${marker}\n\n${entry}`, "utf8");
     const meta = this.readMeta(dir, id);
-    this.log("rework", id, actor, `Rework requested for ${id}: ${reason.trim()}`, meta.roleId);
-    return { ...meta, column: "in-progress", dir, reason: reason.trim() };
+    this.log("rework", id, actor, `退回返工 ${id}：${reason.trim()}`, meta.roleId);
+    const reworked = { ...meta, column: "in-progress" as const, dir, reason: reason.trim() };
+    this.emit("ticket.reworked", { ...reworked });
+    return reworked;
   }
 
-  /** Mechanically append the user's exact words; no paraphrase, no overwrite. */
-  intervene(ticketId: string, text: string): { ticketId: string; at: string; line: string; ticketPath: string } {
+  /** Mechanically append the user's exact words and report honest live delivery status. */
+  async intervene(ticketId: string, text: string): Promise<InterveneResult> {
     const id = assertTicketId(ticketId);
-    if (typeof text !== "string" || !text.trim()) throw new Error("intervene requires a non-empty text");
+    if (typeof text !== "string" || !text.trim()) throw new Error("intervene 需要非空的干预内容 text");
     const found = this.mustFind(id);
     const at = new Date().toISOString();
     const line = `[用户追加 | ${at}] ${text}`;
@@ -248,8 +266,35 @@ export class TicketBoard {
     const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
     appendFileSync(file, `${existing.length > 0 && !existing.endsWith("\n") ? "\n" : ""}${line}\n`, "utf8");
     const meta = this.readMeta(found.dir, id);
-    this.emit("ticket.intervene", { event: "ticket.intervene", ticketId: id, nodeId: meta.nodeId, roleId: meta.roleId, text, at, line, ticketPath: meta.ticketPath });
-    return { ticketId: id, at, line, ticketPath: meta.ticketPath };
+
+    const pending: Array<Promise<InterveneDelivery>> = [];
+    this.emit("ticket.intervene", {
+      event: "ticket.intervene",
+      ticketId: id,
+      nodeId: meta.nodeId,
+      roleId: meta.roleId,
+      text,
+      at,
+      line,
+      ticketPath: meta.ticketPath,
+      ack: (receipt: InterveneDelivery | Promise<InterveneDelivery>) => { pending.push(Promise.resolve(receipt)); },
+    });
+
+    if (pending.length === 0) {
+      return { ticketId: id, at, line, ticketPath: meta.ticketPath, delivered: false, reason: "已写入工单文件，当前无运行中执行代理可实时推送" };
+    }
+    const settled = await Promise.all(
+      pending.map((p) => p.catch((err) => ({ delivered: false, reason: err instanceof Error ? err.message : String(err) } as InterveneDelivery))),
+    );
+    const delivered = settled.find((item) => item.delivered);
+    if (delivered) {
+      return { ticketId: id, at, line, ticketPath: meta.ticketPath, delivered: true, ...(delivered.sessionId ? { sessionId: delivered.sessionId } : {}) };
+    }
+    const first = settled[0];
+    const reason = first?.reason === "no-active-worker" || !first?.reason
+      ? "已写入工单文件，当前无运行中执行代理可实时推送"
+      : `已写入工单文件，实时推送未送达（${first.reason}）`;
+    return { ticketId: id, at, line, ticketPath: meta.ticketPath, delivered: false, ...(first?.sessionId ? { sessionId: first.sessionId } : {}), reason };
   }
 
   /** Scan the four directories live; columns are status, nodeProgress is derived. */

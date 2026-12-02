@@ -6,16 +6,16 @@ import type {
   PartDefinition,
   RegisteredRoute,
   RoleProvider,
+  ToolGuardContext,
   ToolResultContext,
 } from "./contracts.ts";
 import { worktreeIsolationPart } from "../parts/worktree-isolation/index.ts";
 import { pythonRuntimePart } from "../parts/python-runtime/index.ts";
 import { knowledgeVaultPart } from "../parts/knowledge-vault/index.ts";
-import { temporalPulsePart, TemporalPulseTracker } from "../parts/temporal-pulse/index.ts";
+import { temporalPulsePart } from "../parts/temporal-pulse/index.ts";
 import { roleConfinementPart, resolveRole, applyRoleConfinement } from "../parts/role-confinement/index.ts";
 import { blueprintBoardPart } from "../parts/blueprint-board/index.ts";
 import { blackboxQaPart } from "../parts/blackbox-qa/index.ts";
-import { sessionRotationPart } from "../parts/session-rotation/index.ts";
 import {
   getSessionOrchestrator,
   injectedSessionId,
@@ -29,7 +29,7 @@ import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
 import { externalRouterPart, getExternalRouterHub } from "../parts/external-router/index.ts";
 import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
 
-/** Canonical 14 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 13 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -38,7 +38,6 @@ export const ALL_PARTS: PartDefinition[] = [
   roleConfinementPart,
   blueprintBoardPart,
   blackboxQaPart,
-  sessionRotationPart,
   sessionOrchestratorPart,
   dropinPartsPart,
   executionGuardPart,
@@ -52,14 +51,18 @@ const BRIDGE_EVENTS = [
   "surface.cursor",
   "surface.draft",
   "agent.cursor",
-  "ticket.draft.field",
   "agent.sync",
+  "ticket.dispatched",
+  "ticket.submitted",
+  "ticket.reworked",
   "ticket.intervene",
+  "worktree.merged",
+  "worktree.conflict",
   "qa.reviewed",
-  "session.rotated",
   "session.bound",
   "session.spawned",
   "session.failed",
+  "dropin.changed",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -88,12 +91,17 @@ export interface WorkbenchKernel extends KernelRuntime {
   ) => { paths: string[]; dispose: () => void };
   confineAgent: (agent: Parameters<typeof applyRoleConfinement>[0], roleId: string) => ReturnType<typeof applyRoleConfinement>;
   resolveRoleForSession: (sessionId: string) => RoleProvider | undefined;
-  checkToolCall: (sessionId: string, toolName: string, args?: Record<string, unknown>) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
+  checkToolCall: (
+    sessionId: string,
+    toolName: string,
+    args?: Record<string, unknown>,
+    guardCtx?: ToolGuardContext,
+  ) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
   collectToolResultContexts: (ctx: ToolResultContext) => Promise<string[]>;
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
+  refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
-  buildPulse: (actor: string, now?: Date) => string;
 }
 
 export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKernel> {
@@ -135,7 +143,6 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       // Best-effort at boot; failures are recorded by orchestrator.
     }
   }
-  const pulseTracker = new TemporalPulseTracker(chassis.timeline);
 
   const listAllParts = () => {
     const builtIn = kernel.listParts();
@@ -236,10 +243,19 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         return undefined;
       }
     },
-    async checkToolCall(sid, toolName, args = {}) {
-      const guard = getExecutionGuard(chassis);
+    async checkToolCall(sid, toolName, args = {}, guardCtx) {
+      const guard = getExecutionGuard(chassis) as
+        | {
+            checkToolCall: (
+              sid: string,
+              toolName: string,
+              args?: Record<string, unknown>,
+              ctx?: ToolGuardContext,
+            ) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
+          }
+        | undefined;
       if (!guard) return { allow: true };
-      return guard.checkToolCall(sid, toolName, args);
+      return guard.checkToolCall(sid, toolName, args, guardCtx);
     },
     async collectToolResultContexts(ctx) {
       const out: string[] = [];
@@ -255,9 +271,10 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     },
     getOrchestrator: () => orchestrator,
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
-    seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),
-    buildPulse(actor, now) {
-      return pulseTracker.buildPulse(actor, now);
+    async refreshExternalModels(profileId) {
+      const hub = getExternalRouterHub(chassis) as { refreshModels?: (id?: string) => Promise<Record<string, number>> } | undefined;
+      return hub?.refreshModels ? hub.refreshModels(profileId) : {};
     },
+    seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),
   };
 }

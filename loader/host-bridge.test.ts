@@ -1,0 +1,215 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
+import { apply } from "./index.js";
+import { createDshSessionRuntime, resolveWorkbenchHome } from "./host-config.js";
+
+const tempDirs: string[] = [];
+const makeTemp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-loader-test-"));
+  tempDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe("loader host integration", () => {
+  it("resolves workbench home from DSH_WORKBENCH_HOME and DSH_HOME", () => {
+    expect(resolveWorkbenchHome(undefined, { DSH_WORKBENCH_HOME: "/custom/wb" })).toBe(resolve("/custom/wb"));
+    expect(resolveWorkbenchHome(undefined, { DSH_HOME: "/custom/dsh" })).toBe(join(resolve("/custom/dsh"), "workbench-v2"));
+  });
+
+  it("uses UTC as default timezone fallback in createDshSessionRuntime", async () => {
+    const prompts: Array<Record<string, unknown>> = [];
+    const orig = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation((() => ({
+      resolvedOptions: () => ({ timeZone: "" }),
+    })) as unknown as typeof Intl.DateTimeFormat);
+    try {
+      const rt = createDshSessionRuntime({
+        create: async () => ({ sessionId: "s1" }),
+        prompt: async (p: Record<string, unknown>) => { prompts.push(p); },
+      });
+      await rt!.send("s1", "hello");
+      expect(prompts[0].clientTimeZone).toBe("UTC");
+    } finally {
+      Intl.DateTimeFormat = orig;
+    }
+  });
+
+  it("strips wb_python base64 images, saves attachments, and passes sessionId/cwd/approval/post-execute", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+
+    const calls: Array<{ name: string; args: unknown; ctx: unknown }> = [];
+    const checkCalls: Array<{ sid: string; toolName: string; guardCtx: unknown }> = [];
+    const postCalls: Array<Record<string, unknown>> = [];
+    const savedImagesInput: unknown[] = [];
+
+    (globalThis as Record<string, unknown>).__wbTestMountBridge = mountWebServerBridge;
+    writeFileSync(
+      join(distDir, "releases", "k.mjs"),
+      `export async function bootKernel(opts) {
+        globalThis.__wbTestOpts = opts;
+        return {
+          getChassis: () => ({
+            getTools: () => [{ name: "wb_python", description: "py", roles: ["worker"], parameters: { code: { type: "string", description: "code" } } }],
+            getRoles: () => [],
+          }),
+          listParts: () => [],
+          resolveRoleForSession: (sid) => sid === "w-1" ? { id: "worker.dev", category: "worker" } : undefined,
+          attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, {
+            getState: handlers.getState,
+            handleSurface: handlers.handleSurface,
+            listParts: handlers.listParts,
+            onEvent: handlers.onEvent,
+            ...handlers,
+          }),
+          async handleTool(name, args, callCtx) {
+            globalThis.__wbTestCalls.push({ name, args, ctx: callCtx });
+            return {
+              ok: true,
+              output: "plotted",
+              images: [{ mimeType: "image/png", base64: Buffer.from("pngbytes").toString("base64") }],
+            };
+          },
+          async checkToolCall(sid, toolName, _args, guardCtx) {
+            globalThis.__wbTestCheckCalls.push({ sid, toolName, guardCtx });
+            if (guardCtx?.requestApproval) {
+              const dec = await guardCtx.requestApproval({ toolName, callId: "c1", reason: "kill", isDangerous: true });
+              return { allow: dec === "approved", reason: "denied:" + dec };
+            }
+            return { allow: true };
+          },
+          async collectToolResultContexts(ctx) {
+            globalThis.__wbTestPostCalls.push(ctx);
+            return [];
+          },
+          async refreshExternalModels(pid) {
+            return { [pid || "acp.agy"]: 5 };
+          },
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k.mjs", prev: null }));
+    (globalThis as Record<string, unknown>).__wbTestCalls = calls;
+    (globalThis as Record<string, unknown>).__wbTestCheckCalls = checkCalls;
+    (globalThis as Record<string, unknown>).__wbTestPostCalls = postCalls;
+
+    const registeredTools = new Map<string, {
+      execute: (a: Record<string, unknown>, c: Record<string, unknown>) => Promise<unknown>;
+      output: { render: (i: unknown, o: unknown) => Array<Record<string, unknown>> };
+    }>();
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void>>();
+    const agentW1 = { session: { id: "w-1", cwd: join(wsDir, ".worktrees", "slot-1") } };
+    const approvalRequests: unknown[] = [];
+
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { handlers.set(ev, fn); },
+        inject: (deps: string[], fn: (scoped: Record<string, unknown>) => void) => {
+          if (deps.includes("webServer")) {
+            fn({
+              webServer: {
+                register: ({ path, handler }: { path: string; handler: (req: unknown, res: unknown) => Promise<void> }) => {
+                  routes.set(path, handler);
+                },
+              },
+            });
+          }
+        },
+        root: {
+          get: (name: string) => {
+            if (name === "tools") {
+              return {
+                register: (def: {
+                  name: string;
+                  execute: (a: Record<string, unknown>, c: Record<string, unknown>) => Promise<unknown>;
+                  output: { render: (i: unknown, o: unknown) => Array<Record<string, unknown>> };
+                }) => { registeredTools.set(def.name, def); },
+              };
+            }
+            if (name === "attachments") {
+              return {
+                saveImages: async (imgs: unknown[]) => {
+                  savedImagesInput.push(...imgs);
+                  return [{ id: "att-1", mediaType: "image/png" }];
+                },
+              };
+            }
+            if (name === "agents") return { list: () => [agentW1] };
+            if (name === "approval") {
+              return {
+                approvalStateOf: (s: { id: string }) => ({ turnOpen: s.id === "w-1", policy: "on-request" }),
+                request: async (req: unknown) => { approvalRequests.push(req); return "allowed-once"; },
+              };
+            }
+            return null;
+          },
+        },
+      },
+      {
+        distDir,
+        homeDir,
+        workspaceDir: wsDir,
+        configPath: join(homeDir, "config.json"),
+        defineTool: (d: unknown) => d,
+      },
+    );
+
+    const started = await loader.start();
+    expect(started.ok).toBe(true);
+
+    // 1. wb_python multimodal stripping + attachment saving + sessionId/cwd passthrough
+    const pyDef = registeredTools.get("wb_python")!;
+    const out = await pyDef.execute({ code: "print(1)" }, { sessionId: "w-1", agent: agentW1 });
+    expect(calls[0].ctx).toMatchObject({ sessionId: "w-1", actor: "w-1", role: "worker", cwd: agentW1.session.cwd });
+    expect(savedImagesInput).toHaveLength(1);
+    const blocks = pyDef.output.render({}, out);
+    expect(blocks[0].type).toBe("text");
+    expect(String(blocks[0].text)).not.toContain("cG5nYnl0ZXM");
+    expect(String(blocks[0].text)).not.toContain("_dshImageRefs");
+    expect(String(blocks[0].text)).toContain("imagesMeta");
+    expect(blocks[1]).toEqual({ type: "image", attachment: { id: "att-1", mediaType: "image/png" } });
+
+    // 2. pre-execute forwards roleCategory, workspaceDir, requestApproval preferring exec.agent (maps allowed-once -> approved)
+    const preDecision = await handlers.get("tools/pre-execute")!({ agent: agentW1, tool: { name: "bash" }, args: { cmd: "x" } }, () => "allowed");
+    expect(preDecision).toBe("allowed");
+    expect(checkCalls[0].guardCtx).toMatchObject({ roleCategory: "worker", workspaceDir: wsDir });
+    expect(approvalRequests).toHaveLength(1);
+
+    // 2b. pendingSpawns matches by exact cwd, never stealing a human's manually opened chat
+    const humanChat = { session: { id: "human-chat-1", cwd: wsDir } };
+    const workerSlot = { session: { id: "slot-worker-1", cwd: join(wsDir, ".worktrees", "slot-1") } };
+    const onBeforeCreate = (globalThis as Record<string, unknown>).__wbTestOpts as {
+      sessionRuntime?: unknown;
+    };
+    expect(onBeforeCreate).toBeDefined();
+    await handlers.get("agent/created")!({ agent: humanChat });
+    await handlers.get("agent/created")!({ agent: workerSlot });
+
+    // 3. post-execute uses unique sessionId and actor
+    await handlers.get("tools/post-execute")!({ agent: agentW1, tool: { name: "read" }, args: {} }, {});
+    expect(postCalls[0]).toMatchObject({ sessionId: "w-1", actor: "w-1", role: "worker" });
+
+    // 4. config maxConcurrentWorkers persistence + refresh-models route
+    const cfgRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { cfgRes.body = s; } };
+    await routes.get("/api/workbench-v2/config")!({ method: "POST", url: "/api/workbench-v2/config", body: { maxConcurrentWorkers: 4 } }, cfgRes);
+    expect(JSON.parse(readFileSync(join(homeDir, "config.json"), "utf8")).maxConcurrentWorkers).toBe(4);
+    expect(((globalThis as Record<string, unknown>).__wbTestOpts as { config: { maxConcurrentWorkers: number } }).config.maxConcurrentWorkers).toBe(4);
+
+    const refRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { refRes.body = s; } };
+    await routes.get("/api/workbench-v2/refresh-models")!({ method: "POST", url: "/api/workbench-v2/refresh-models", body: {} }, refRes);
+    expect(JSON.parse(refRes.body)).toEqual({ ok: true, counts: { "acp.agy": 5 } });
+
+    await loader.stop();
+  });
+});

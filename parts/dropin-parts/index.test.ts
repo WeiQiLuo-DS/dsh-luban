@@ -100,6 +100,74 @@ describe("dropin-parts", () => {
     }
   });
 
+  it("transfers large >64 KiB payloads to Python drop-ins over stdin without argv truncation", async () => {
+    const ws = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    seedDropinExamples(slotDir);
+    const pyFile = join(slotDir, "big-echo.py");
+    writeFileSync(
+      pyFile,
+      [
+        "# @wb-part id: py-big-echo",
+        "# @wb-part name: 大载荷回显",
+        "# @wb-part summary: 验证 stdin 传参突破 Windows argv 长度限制",
+        "# @wb-part tool: wb_py_big_echo",
+        "# @wb-part roles: coordinator, worker",
+        "# @wb-part param: blob (string, required) - 超长文本",
+        "",
+        "def run(args, ctx):",
+        "    return {'length': len(args['blob']), 'head': args['blob'][:8]}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
+    try {
+      const big = "X".repeat(70_000);
+      const res = await kernel.handleTool("wb_py_big_echo", { blob: big }, { role: "worker" });
+      expect(res).toEqual({ length: 70_000, head: "XXXXXXXX" });
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("supports runtime rescan() to activate newly added drop-in parts dynamically", async () => {
+    const ws = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    seedDropinExamples(slotDir);
+
+    const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
+    try {
+      const reg = getDropinRegistry(kernel.getChassis());
+      expect(reg?.list()).toEqual([]);
+
+      writeFileSync(
+        join(slotDir, "hot.mjs"),
+        `export default {
+          id: "hot-added",
+          name: "热添加零件",
+          summary: "运行时重扫激活",
+          tool: {
+            name: "wb_hot_added",
+            description: "热激活测试",
+            roles: ["coordinator", "worker"],
+            parameters: { msg: { type: "string", description: "消息", required: true } },
+            async execute(args) { return { ok: true, msg: args.msg }; },
+          },
+        };\n`,
+        "utf8",
+      );
+
+      const reports = await reg!.rescan();
+      expect(reports.map((r) => [r.id, r.status])).toEqual([["hot-added", "active"]]);
+      const out = await kernel.handleTool("wb_hot_added", { msg: "live" }, { role: "coordinator" });
+      expect(out).toEqual({ ok: true, msg: "live" });
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
   it("isolates malformed drop-in files without crashing the kernel", async () => {
     const ws = makeTemp();
     const slotDir = join(ws, ".workbench", "parts");
@@ -110,6 +178,34 @@ describe("dropin-parts", () => {
     const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
     kernel.getChassis().on("dropin.error", (e) => errors.push(e));
     expect(kernel.listParts()[0]?.status).toBe("active");
+    await kernel.dispose();
+  });
+
+  it("watches delayed .workbench/parts creation, emits dropin.changed, and unregisters on deletion", async () => {
+    const ws = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    const changed: unknown[] = [];
+    const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
+    kernel.getChassis().on("dropin.changed", (p) => changed.push(p));
+
+    const reg = getDropinRegistry(kernel.getChassis())!;
+    reg.seedExamples();
+    const file = join(slotDir, "late.mjs");
+    writeFileSync(
+      file,
+      `export default {
+        id: "late-part",
+        tool: { name: "wb_late_tool", description: "late", roles: ["coordinator"], parameters: {}, async execute() { return { ok: true }; } },
+      };\n`,
+      "utf8",
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await kernel.handleTool("wb_late_tool", {}, { role: "coordinator" })).toEqual({ ok: true });
+    expect(changed.length).toBeGreaterThanOrEqual(1);
+
+    rmSync(file);
+    await reg.rescan();
+    await expect(kernel.handleTool("wb_late_tool", {}, { role: "coordinator" })).rejects.toThrow(/Unknown workbench tool/);
     await kernel.dispose();
   });
 });

@@ -1,15 +1,25 @@
 {
   "name": "dsh-workbench-v2",
   "version": "0.2.0",
-  "private": true,
   "type": "module",
-  "description": "面向中文开源社区的可拆装多代理工作台（DSH 原生底板 + 14 个零耦合零件 + 单文件热收录 + 免海外 API 外部 CLI 路由 + 原生设置页人类开关）。",
+  "description": "面向中文开源社区的可拆装多代理工作台（DSH 原生底板 + 13 个零耦合零件 + 单文件热收录 + 免海外 API 外部 CLI 路由 + 原生设置页人类开关）。",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "workbench",
+    "multi-agent",
+    "acp",
+    "worktree"
+  ],
   "license": "MIT",
   "main": "loader/index.js",
   "exports": {
     ".": "./loader/index.js",
     "./client": "./client/index.js",
-    "./contracts": "./core/contracts.ts",
+    "./contracts": {
+      "types": "./core/contracts.ts",
+      "default": "./dist/contracts.js"
+    },
     "./parts-manifest.json": "./parts-manifest.json",
     "./package.json": "./package.json"
   },
@@ -18,12 +28,15 @@
     "core",
     "parts",
     "client",
+    "scripts/mcp-bridge.mjs",
     "dist/releases",
     "dist/active.json",
+    "dist/contracts.js",
     "cordis.patch.yml",
     "parts-manifest.json",
     "README.md",
-    "README.zh-CN.md",
+    "README.en.md",
+    "LICENSE",
     "!**/*.test.*"
   ],
   "scripts": {

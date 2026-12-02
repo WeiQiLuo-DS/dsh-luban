@@ -1,13 +1,14 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = process.cwd();
 const distDir = join(root, "dist");
+const releasesDir = join(distDir, "releases");
 const releaseId = `v${Date.now()}`;
-const releaseDir = join(distDir, "releases", releaseId);
+const releaseDir = join(releasesDir, releaseId);
 const outfile = join(releaseDir, "kernel.mjs");
 mkdirSync(releaseDir, { recursive: true });
 
@@ -18,6 +19,16 @@ await build({
   format: "esm",
   target: "node24",
   outfile,
+  external: ["node:*"],
+});
+
+await build({
+  entryPoints: [join(root, "core", "contracts.ts")],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node24",
+  outfile: join(distDir, "contracts.js"),
   external: ["node:*"],
 });
 
@@ -76,4 +87,18 @@ const tmp = `${activeFile}.tmp`;
 writeFileSync(tmp, JSON.stringify(nextPtr, null, 2) + "\n", "utf8");
 renameSync(tmp, activeFile);
 
-console.log(`Built kernel release: ${nextPtr.current} (prev: ${nextPtr.prev ?? "none"}) + client/index.js + parts-manifest.json`);
+// Prune older release directories so dist/releases only keeps current and prev.
+const keepDirs = new Set(
+  [nextPtr.current, nextPtr.prev]
+    .filter((p) => typeof p === "string" && p.trim())
+    .map((p) => basename(dirname(p))),
+);
+if (existsSync(releasesDir)) {
+  for (const entry of readdirSync(releasesDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && !keepDirs.has(entry.name)) {
+      rmSync(join(releasesDir, entry.name), { recursive: true, force: true });
+    }
+  }
+}
+
+console.log(`Built kernel release: ${nextPtr.current} (prev: ${nextPtr.prev ?? "none"}) + dist/contracts.js + client/index.js + parts-manifest.json`);

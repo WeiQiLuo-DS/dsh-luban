@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 的单体 client.js 与其 patch 脚本无关；本文件是 dsh-workbench-v2 客户端源片的拼装真值（同目录源片 → 零 ESM 单文件），供 scripts/build.mjs 与本零件测试共用，避免 parts 反向 import scripts。
 /**
  * Single source of truth for the browser plugin bundle — lives next to the fragments.
  *
@@ -44,14 +43,10 @@ export function fragmentFiles() {
     .map((name) => join(fragmentDir, name));
 }
 
-/** Drop repo-process comments (REUSE-JUSTIFICATION) from the shipped artifact. */
-const stripProcessComments = (text) =>
-  text.split("\n").filter((line) => !line.startsWith("// REUSE-JUSTIFICATION")).join("\n");
-
 /** The exact text written to client/index.js. */
 export function bundleClientSource() {
-  const fragments = fragmentFiles().map((file) => stripProcessComments(readFileSync(file, "utf8")).replace(/\s+$/, ""));
-  fragments.push(stripProcessComments(readFileSync(entryFile, "utf8")).replace(/\s+$/, ""));
+  const fragments = fragmentFiles().map((file) => readFileSync(file, "utf8").replace(/\s+$/, ""));
+  fragments.push(readFileSync(entryFile, "utf8").replace(/\s+$/, ""));
   return `${HEAD}${fragments.join("\n\n")}${TAIL}`;
 }
 

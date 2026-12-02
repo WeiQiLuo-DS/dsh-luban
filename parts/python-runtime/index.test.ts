@@ -163,11 +163,30 @@ describeWithPython("PersistentPythonSession (real Python subprocess)", () => {
     },
     20_000,
   );
+  it(
+    "auto-recovers after a single call times out without marking the session disposed",
+    async () => {
+      const session = new PersistentPythonSession({
+        pythonPath: pythonPath ?? undefined,
+        captureDir: makeTemp(),
+        timeoutMs: 800,
+      });
+      sessions.push(session);
+
+      await expect(session.exec("import time; time.sleep(5)")).rejects.toThrow(/超时/);
+      expect(session.isDisposed).toBe(false);
+
+      const recovered = await session.exec("print('recovered')");
+      expect(recovered.ok).toBe(true);
+      expect(recovered.output.trim()).toBe("recovered");
+    },
+    20_000,
+  );
 });
 
 describeWithPython("pythonRuntimePart", () => {
   it(
-    "mounts wb_python for worker/coordinator roles and disposes on abort",
+    "mounts wb_python for worker/coordinator/qa roles, isolates sessions by sessionId+cwd, and disposes on abort",
     async () => {
       const controller = new AbortController();
       const tools = new Map<string, WorkbenchToolDef>();
@@ -176,21 +195,32 @@ describeWithPython("pythonRuntimePart", () => {
         registerTool: (tool: WorkbenchToolDef) => tools.set(tool.name, tool),
       } as unknown as WorkbenchChassis;
       const workspaceDir = makeTemp();
+      const altDir = makeTemp();
 
       await pythonRuntimePart.mount(chassis, { workspaceDir, homeDir: workspaceDir, config: {} });
       const tool = tools.get("wb_python");
       expect(tool).toBeDefined();
-      expect(tool!.roles).toEqual(["worker", "coordinator"]);
+      expect(tool!.roles).toEqual(["worker", "coordinator", "qa"]);
 
-      const result = (await tool!.execute(
-        { code: "print('mounted')" },
-        { workspaceDir },
+      await tool!.execute({ code: "isolated_var = 'sess-a'" }, { workspaceDir, sessionId: "s-a", cwd: workspaceDir });
+      await tool!.execute({ code: "isolated_var = 'sess-b'" }, { workspaceDir, sessionId: "s-b", cwd: altDir });
+
+      const resA = (await tool!.execute(
+        { code: "import os; print(isolated_var, os.getcwd())" },
+        { workspaceDir, sessionId: "s-a", cwd: workspaceDir },
       )) as PythonExecResult;
-      expect(result.ok).toBe(true);
-      expect(result.output.trim()).toBe("mounted");
+      const resB = (await tool!.execute(
+        { code: "import os; print(isolated_var, os.getcwd())" },
+        { workspaceDir, sessionId: "s-b", cwd: altDir },
+      )) as PythonExecResult;
+
+      expect(resA.ok).toBe(true);
+      expect(resA.output).toContain("sess-a");
+      expect(resB.ok).toBe(true);
+      expect(resB.output).toContain("sess-b");
 
       controller.abort();
-      await expect(tool!.execute({ code: "print('after abort')" }, { workspaceDir })).rejects.toThrow(
+      await expect(tool!.execute({ code: "print('after abort')" }, { workspaceDir, sessionId: "s-a" })).rejects.toThrow(
         /disposed/i,
       );
     },

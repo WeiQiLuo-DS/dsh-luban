@@ -26,9 +26,15 @@ export interface SessionRecord {
   sessionId: string;
   driverId?: string;
   model: RoleModel | null;
+  slotId?: string;
+  slotDir?: string;
+  status?: "busy" | "idle";
+  activeTicketId?: string;
+  completedTickets?: string[];
+  pendingQueue?: string[];
 }
 
-export type FailurePhase = "bind" | "state" | "role" | "driver" | "available" | "spawn" | "notify";
+export type FailurePhase = "bind" | "state" | "role" | "driver" | "available" | "spawn" | "notify" | "isolation";
 
 export interface SessionFailure {
   roleId: string;
@@ -36,6 +42,7 @@ export interface SessionFailure {
   message: string;
   driverId?: string;
   sessionId?: string;
+  ticketId?: string;
 }
 
 export interface EnsureResult {
@@ -46,12 +53,14 @@ export interface EnsureResult {
   spawned: SessionRecord[];
   reused: SessionRecord[];
   failed: SessionFailure[];
+  recoverySummary?: string;
 }
 
 export interface SyncResult {
   qaSessionId?: string;
   spawned: SessionRecord[];
   notified: string[];
+  queued?: string[];
   failed: SessionFailure[];
 }
 
@@ -59,6 +68,12 @@ export interface ReviewTicket {
   ticketId: string;
   ticketPath: string;
   usageGuidePath: string;
+  roleId?: string;
+  title?: string;
+  reuseFrom?: string;
+  slotId?: string;
+  branch?: string;
+  isolationDriver?: string;
   /** Optional isolated worktree directory where worker builds and QA verifies before merge. */
   workDir?: string;
   /** File mtimes: a reworked or re-submitted ticket looks new again. */
@@ -67,6 +82,7 @@ export interface ReviewTicket {
 
 export interface OrchestratorSnapshot {
   hostAttached: boolean;
+  hostSessionId?: string;
   statePath: string;
   sessions: Record<string, SessionBinding>;
 }

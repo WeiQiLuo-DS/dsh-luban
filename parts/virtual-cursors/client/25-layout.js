@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 的固定 dock 不同；本片实现本仓库浮窗布局引擎（错开分配/拖拽/缩放/存布局），对齐 sandbox/tabletop-v2-sandbox.html 与后端 SurfaceController 的语义。
 /* Floating-panel layout engine: stagger allocation, open/close/pin/focus, drag, resize, persisted layout. */
 function allocateRect(id) {
   var spec = panelSpec(id);
@@ -53,6 +52,7 @@ function closePanel(id) {
   delete next[id];
   store.set({ panels: next });
   flash("已收回「" + ((spec && spec.title) || id) + "」");
+  if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "dismiss", panelId: id, force: true }).catch(function () {});
 }
 
 function togglePanel(id) {
@@ -63,10 +63,12 @@ function togglePanel(id) {
 function pinPanel(id) {
   var panel = store.get().panels[id];
   if (!panel) return;
+  var nextPinned = !panel.pinned;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: !panel.pinned, z: panel.z, auto: !panel.pinned, origin: panel.origin };
+  next[id] = { rect: panel.rect, pinned: nextPinned, z: panel.z, auto: !nextPinned, origin: panel.origin };
   store.set({ panels: next });
-  flash(next[id].pinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
+  flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
+  if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
 }
 
 function focusPanel(id) {
@@ -81,6 +83,7 @@ function focusPanel(id) {
 function closeAllPanels() {
   store.set({ panels: {}, dragging: null, resizing: null });
   flash("已收起全部浮窗（布局仍可用「还原」找回）");
+  api.postSurface({ action: "dismiss", force: true }).catch(function () {});
 }
 
 /** Prefer the host's rect, but never drop a presented window on top of an already-open one. */

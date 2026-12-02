@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 
 /**
@@ -21,14 +21,14 @@ export const NODE_FIELDS = ["id", "title", "form", "scenario", "capability"] as 
 /** Validate the three faces; unknown keys (including `status`) are dropped. */
 export function validateNode(value: unknown): BlueprintNode {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("Blueprint node must be an object");
+    throw new TypeError("蓝图节点必须是 JSON 对象");
   }
   const raw = value as Record<string, unknown>;
   const node = {} as BlueprintNode;
   for (const field of NODE_FIELDS) {
     const text = raw[field];
     if (typeof text !== "string" || text.trim().length === 0) {
-      throw new Error(`Blueprint node requires a non-empty "${field}" string`);
+      throw new Error(`蓝图节点缺少非空字段 "${field}"`);
     }
     node[field] = text;
   }
@@ -111,8 +111,8 @@ export class BlueprintStore {
       topic: node.id,
       actor: input.actor?.trim() || "coordinator",
       summary: whyChanged
-        ? `Committed blueprint node "${node.title}": ${whyChanged}`
-        : `Committed blueprint node "${node.title}"`,
+        ? `定稿蓝图节点「${node.title}」：${whyChanged}`
+        : `定稿蓝图节点「${node.title}」`,
       ...(draftId ? { supersedes: draftId } : {}),
       ...(whyChanged ? { whyChanged } : {}),
       data: { nodeId: node.id, title: node.title, form: node.form, scenario: node.scenario, capability: node.capability },
@@ -134,33 +134,45 @@ export class BlueprintStore {
   /** Register, switch, or approve a prototype preview version. */
   managePreview(input: ManagePreviewInput): PreviewState {
     const versionId = typeof input?.versionId === "string" ? input.versionId.trim() : "";
-    if (!versionId) throw new Error("managePreview requires a non-empty versionId");
+    if (!versionId) throw new Error("managePreview 需要非空的 versionId");
     const state = this.loadPreview();
     const existing = state.versions.find((version) => version.versionId === versionId);
     const now = new Date().toISOString();
 
     if (input.op === "register") {
+      const rawFile = (input.filePath?.trim() || existing?.filePath || "").trim();
+      if (!rawFile) throw new Error("注册原型预览必须提供有效的 filePath");
+      if (!/^https?:\/\//i.test(rawFile)) {
+        const abs = isAbsolute(rawFile) ? resolve(rawFile) : resolve(this.workspaceDir, rawFile);
+        const rel = relative(this.workspaceDir, abs);
+        if (rel.startsWith("..") || isAbsolute(rel)) {
+          throw new Error(`预览文件路径越出工作区边界，无法注册：${rawFile}`);
+        }
+        if (!existsSync(abs)) {
+          throw new Error(`预览文件不存在，无法注册：${rawFile}`);
+        }
+      }
       if (existing) {
-        if (input.filePath?.trim()) existing.filePath = input.filePath;
-        if (input.label?.trim()) existing.label = input.label;
+        existing.filePath = rawFile;
+        if (input.label?.trim()) existing.label = input.label.trim();
       } else {
         state.versions.push({
           versionId,
-          filePath: input.filePath?.trim() || `preview/${versionId}`,
+          filePath: rawFile,
           label: input.label?.trim() || versionId,
           registeredAt: now,
         });
       }
     } else if (input.op === "switch") {
-      if (!existing) throw new Error(`Unknown preview version: ${versionId}`);
+      if (!existing) throw new Error(`未知的预览版本：${versionId}`);
       state.currentVersionId = versionId;
     } else if (input.op === "approve") {
-      if (!existing) throw new Error(`Unknown preview version: ${versionId}`);
+      if (!existing) throw new Error(`未知的预览版本：${versionId}`);
       state.currentVersionId = versionId;
       state.approvedVersionId = versionId;
       existing.approvedAt = now;
     } else {
-      throw new Error(`Unknown preview op: ${String(input.op)}`);
+      throw new Error(`未知的预览操作：${String(input.op)}`);
     }
 
     writeJsonAtomic(this.previewPath, state);

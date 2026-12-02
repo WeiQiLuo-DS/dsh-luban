@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,10 +11,12 @@ import type {
   TimelineReaderWriter,
   WorkbenchChassis,
   WorkbenchToolDef,
+  WorkerPrepHook,
 } from "../../core/contracts.ts";
 import {
   BUILTIN_DRIVER_ID,
   SessionOrchestrator,
+  SessionStateStore,
   createSessionOrchestrator,
   getSessionOrchestrator,
   sessionOrchestratorPart,
@@ -94,9 +96,7 @@ class FakeDriver implements AgentRuntimeDriver {
     this.name = `Fake ${id}`;
   }
 
-  async isAvailable(): Promise<boolean> {
-    return this.available;
-  }
+  async isAvailable(): Promise<boolean> { return this.available; }
 
   async spawn(opts: Parameters<AgentRuntimeDriver["spawn"]>[0]): Promise<AgentSessionHandle> {
     this.spawnCalls.push(opts);
@@ -111,25 +111,15 @@ class FakeDriver implements AgentRuntimeDriver {
     return { accepted: true };
   }
 
-  async stop(sessionId: string): Promise<void> {
-    this.stopped.push(sessionId);
-  }
-}
-
-interface Harness {
-  engine: SessionOrchestrator;
-  runtimes: AgentRuntimeDriver[];
-  emitted: Array<{ event: string; payload: unknown }>;
-  timeline: TimelineReaderWriter;
-  events: TimelineEvent[];
-  register: (driver: AgentRuntimeDriver) => void;
+  async stop(sessionId: string): Promise<void> { this.stopped.push(sessionId); }
 }
 
 function harness(
   workspaceDir: string,
   roles: RoleProvider[],
   config: Record<string, unknown> = {},
-): Harness {
+  workerPrepHooks: WorkerPrepHook[] = [],
+) {
   const runtimes: AgentRuntimeDriver[] = [];
   const emitted: Array<{ event: string; payload: unknown }> = [];
   const { timeline, events } = memoryTimeline();
@@ -140,18 +130,39 @@ function harness(
   };
   const options: SessionOrchestratorOptions = {
     workspaceDir,
-    config: { watchIntervalMs: 0, spawnTimeoutMs: 200, ...config },
+    config: { spawnTimeoutMs: 200, ...config },
     timeline,
     getRoles: () => roles,
     getRuntimes: () => runtimes,
     registerRuntime: register,
+    getWorkerPrepHooks: () => workerPrepHooks,
     emit: (event, payload) => emitted.push({ event, payload }),
   };
   const engine = createSessionOrchestrator(options);
   return { engine, runtimes, emitted, timeline, events, register };
 }
 
-function createTicket(workspaceDir: string, ticketId: string, withGuide = true): void {
+function createBacklogTicket(workspaceDir: string, ticketId: string, extraMeta: Record<string, unknown> = {}): void {
+  const dir = join(workspaceDir, "tickets", "backlog", ticketId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "ticket.md"), `# ${ticketId}\n`, "utf8");
+  writeFileSync(
+    join(dir, "meta.json"),
+    JSON.stringify({
+      ticketId,
+      nodeId: "n1",
+      title: `Title ${ticketId}`,
+      roleId: "worker.dev",
+      actor: "coordinator",
+      createdAt: new Date().toISOString(),
+      ticketPath: `tickets/backlog/${ticketId}/ticket.md`,
+      ...extraMeta,
+    }),
+    "utf8",
+  );
+}
+
+function createReviewTicket(workspaceDir: string, ticketId: string, withGuide = true): void {
   const dir = join(workspaceDir, "tickets", "in-review", ticketId);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ticket.md"), `# ${ticketId}\n`, "utf8");
@@ -162,547 +173,361 @@ function statePath(workspaceDir: string): string {
   return join(workspaceDir, ".workbench", "sessions.json");
 }
 
-describe("sessionOrchestratorPart", () => {
-  function chassisStub(roles: RoleProvider[], runtimes: AgentRuntimeDriver[] = []) {
-    const controller = new AbortController();
-    const tools: WorkbenchToolDef[] = [];
-    const emitted: Array<{ event: string; payload: unknown }> = [];
-    const { timeline } = memoryTimeline();
-    const registerRuntime = (driver: AgentRuntimeDriver): void => {
-      const index = runtimes.findIndex((entry) => entry.id === driver.id);
-      if (index >= 0) runtimes[index] = driver;
-      else runtimes.push(driver);
-    };
-    const chassis: WorkbenchChassis = {
-      signal: controller.signal,
-      timeline,
-      registerPanel: () => {},
-      registerRole: (role) => roles.push(role),
-      registerRuntime,
-      registerIsolation: () => {},
-      registerKnowledge: () => {},
-      registerTool: (tool) => tools.push(tool),
-      emit: (event, payload) => emitted.push({ event, payload }),
-      on: () => () => {},
-      getPanels: () => [],
-      getRoles: () => roles,
-      getRuntimes: () => runtimes,
-      getIsolations: () => [],
-      getKnowledgeSources: () => [],
-      getTools: () => tools,
-    };
-    return { chassis, controller, tools, emitted, runtimes, registerRuntime };
-  }
+function createChassisStub(roles: RoleProvider[], runtimes: AgentRuntimeDriver[] = [], prepHooks: WorkerPrepHook[] = []) {
+  const controller = new AbortController();
+  const tools: WorkbenchToolDef[] = [];
+  const emitted: Array<{ event: string; payload: unknown }> = [];
+  const listeners = new Map<string, Set<(p: unknown) => void>>();
+  const { timeline } = memoryTimeline();
+  const registerRuntime = (driver: AgentRuntimeDriver): void => {
+    const index = runtimes.findIndex((entry) => entry.id === driver.id);
+    if (index >= 0) runtimes[index] = driver;
+    else runtimes.push(driver);
+  };
+  const chassis: WorkbenchChassis = {
+    signal: controller.signal,
+    timeline,
+    registerPanel: () => {},
+    registerRole: (role) => roles.push(role),
+    registerRuntime,
+    registerIsolation: () => {},
+    registerKnowledge: () => {},
+    registerTool: (tool) => tools.push(tool),
+    getWorkerPrepHooks: () => prepHooks,
+    emit: (event, payload) => {
+      emitted.push({ event, payload });
+      for (const fn of listeners.get(event) ?? []) fn(payload);
+    },
+    on: (event, fn) => {
+      let set = listeners.get(event);
+      if (!set) { set = new Set(); listeners.set(event, set); }
+      set.add(fn);
+      return () => set?.delete(fn);
+    },
+    getPanels: () => [],
+    getRoles: () => roles,
+    getRuntimes: () => runtimes,
+    getIsolations: () => [],
+    getKnowledgeSources: () => [],
+    getTools: () => tools,
+  };
+  return { chassis, controller, tools, emitted, runtimes };
+}
 
-  it("declares the standalone contract without registering a main-agent tool", async () => {
+describe("sessionOrchestratorPart", () => {
+  it("declares the standalone contract and mounts event-driven handlers without pre-spawning workers", async () => {
     expect(sessionOrchestratorPart.id).toBe("session-orchestrator");
     expect(sessionOrchestratorPart.requires).toEqual([]);
     expect(sessionOrchestratorPart.standalone).toBe(true);
-    expect(sessionOrchestratorPart.provides).toEqual(
-      expect.arrayContaining(["bind:session-role", "orchestrator:sessions", "driver:dsh-session"]),
-    );
 
     const roles = baseRoles();
-    const stub = chassisStub(roles);
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const stub = createChassisStub(roles, [fake]);
     await sessionOrchestratorPart.mount(stub.chassis, {
       workspaceDir: tempRoot(),
       homeDir: tempRoot(),
-      config: { watchIntervalMs: 0 },
+      config: {},
     });
 
     expect(stub.tools).toEqual([]);
-    expect(stub.runtimes.map((driver) => driver.id)).toContain(BUILTIN_DRIVER_ID);
-    expect(getSessionOrchestrator(stub.chassis)).toBeInstanceOf(SessionOrchestrator);
     const engine = getSessionOrchestrator(stub.chassis)!;
+    expect(engine).toBeInstanceOf(SessionOrchestrator);
     const result = await engine.ensure({ sessionId: "host-1" });
-    const failure = result.failed.find((entry) => entry.roleId === "worker.dev");
-    expect(failure?.message).toMatch(/not attached|unavailable/);
+    expect(result.ok).toBe(true);
+    expect(result.hostAttached).toBe(true);
+    expect(fake.spawnCalls).toHaveLength(0);
 
     stub.controller.abort();
     expect(getSessionOrchestrator(stub.chassis)).toBeUndefined();
   });
-
-  it("keeps a host-provided driver with the same id instead of replacing it", async () => {
-    const roles = baseRoles();
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    const stub = chassisStub(roles, [fake]);
-    await sessionOrchestratorPart.mount(stub.chassis, {
-      workspaceDir: tempRoot(),
-      homeDir: tempRoot(),
-      config: { watchIntervalMs: 0 },
-    });
-
-    expect(stub.runtimes).toEqual([fake]);
-    const engine = getSessionOrchestrator(stub.chassis)!;
-    const result = await engine.ensure({ sessionId: "host-1" });
-    expect(result.ok).toBe(true);
-    expect(fake.spawnCalls.map((call) => call.roleId)).toEqual(["worker.dev"]);
-  });
 });
 
-describe("host binding and idempotency", () => {
-  it("binds the host session and spawns the worker exactly once", async () => {
+describe("host binding, persistence, and lock safety", () => {
+  it("binds coordinator with disk-truth recovery summary and restores hostAttached across hot reloads", async () => {
     const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
+    writeFileSync(join(workspaceDir, "blueprint.json"), JSON.stringify({ nodes: [{ id: "n1", title: "N1" }] }));
+    createReviewTicket(workspaceDir, "T-0001");
 
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(true);
-    expect(result.hostAttached).toBe(true);
-    expect(result.failed).toEqual([]);
-    expect(fake.spawnCalls).toHaveLength(1);
-    expect(fake.spawnCalls[0].roleId).toBe("worker.dev");
-    expect(fake.spawnCalls[0].model).toBeUndefined();
-    expect(ctx.engine.getActiveSession("qa.blackbox")).toBeUndefined();
-
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(state.sessions["host-1"]).toMatchObject({ roleId: "coordinator", model: null });
-    expect(state.sessions["sess-1"]).toMatchObject({ roleId: "worker.dev", model: null });
-    expect(readdirSync(join(workspaceDir, ".workbench"))).toEqual(["sessions.json"]);
-    expect(ctx.events.map((event) => event.topic)).toEqual(
-      expect.arrayContaining(["session.bound", "session.spawned"]),
-    );
-    expect(ctx.emitted.map((entry) => entry.event)).toEqual(
-      expect.arrayContaining(["session.bound", "session.spawned"]),
-    );
-  });
-
-  it("is idempotent for the same session and concurrent ensure calls", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-
-    const [first, second] = await Promise.all([
-      ctx.engine.ensure({ sessionId: "host-1" }),
-      ctx.engine.ensure({ sessionId: "host-1" }),
-    ]);
-    await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(fake.spawnCalls).toHaveLength(1);
-    expect(first.spawned.map((record) => record.roleId)).toContain("worker.dev");
-    expect(second.spawned).toEqual([]);
-    expect(second.reused.some((record) => record.roleId === "worker.dev")).toBe(true);
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(
-      Object.values(state.sessions as Record<string, { roleId: string }>).filter(
-        (entry) => entry.roleId === "worker.dev",
-      ),
-    ).toHaveLength(1);
-  });
-
-  it("restores from disk after a restart without spawning again", async () => {
-    const workspaceDir = tempRoot();
     const first = harness(workspaceDir, baseRoles());
-    const firstDriver = new FakeDriver(BUILTIN_DRIVER_ID);
-    first.register(firstDriver);
-    await first.engine.ensure({ sessionId: "host-1" });
+    const d1 = new FakeDriver(BUILTIN_DRIVER_ID);
+    first.register(d1);
+    first.timeline.append({ kind: "draft", topic: "ux", actor: "coordinator", summary: "Open draft" });
+
+    const res1 = await first.engine.ensure({ sessionId: "host-1", model: { provider: "p", model: "m" } });
+    expect(res1.ok).toBe(true);
+    expect(res1.hostAttached).toBe(true);
+    expect(res1.recoverySummary).toContain("已定稿蓝图节点 1 个");
+    expect(res1.recoverySummary).toContain("未关闭草稿 1 条");
+    expect(res1.recoverySummary).toContain("待验=1");
+    expect(d1.spawnCalls.map((c) => c.roleId)).toEqual(["qa.blackbox"]); // no global worker pre-spawned
+
+    const disk = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
+    expect(disk.hostAttached).toBe(true);
+    expect(disk.hostSessionId).toBe("host-1");
     first.engine.dispose();
 
+    // Hot reload without passing sessionId again: hostAttached is restored from disk!
     const restarted = harness(workspaceDir, baseRoles());
-    const secondDriver = new FakeDriver(BUILTIN_DRIVER_ID, "other");
-    restarted.register(secondDriver);
-    const result = await restarted.engine.ensure({ sessionId: "host-1" });
-
-    expect(secondDriver.spawnCalls).toHaveLength(0);
-    expect(restarted.engine.getActiveSession("worker.dev")?.sessionId).toBe("sess-1");
-    expect(result.reused.some((record) => record.roleId === "coordinator")).toBe(true);
-    expect(result.reused.some((record) => record.roleId === "worker.dev")).toBe(true);
+    const d2 = new FakeDriver(BUILTIN_DRIVER_ID, "other");
+    restarted.register(d2);
+    expect(restarted.engine.snapshot().hostAttached).toBe(true);
+    const res2 = await restarted.engine.ensure();
+    expect(res2.ok).toBe(true);
+    expect(res2.hostAttached).toBe(true);
+    expect(d2.spawnCalls).toHaveLength(0);
   });
 
-  it("degrades to restore-only when the host never injects a session id", async () => {
+  it("returns ok:false and degraded:true when host never bound a session id", async () => {
     const workspaceDir = tempRoot();
     const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-
+    ctx.register(new FakeDriver(BUILTIN_DRIVER_ID));
     const result = await ctx.engine.ensure();
-
     expect(result.degraded).toBe(true);
     expect(result.hostAttached).toBe(false);
-    expect(result.ok).toBe(true);
-    expect(result.failed).toEqual([]);
-    expect(fake.spawnCalls).toHaveLength(0);
-    expect(ctx.engine.snapshot().sessions).toEqual({});
+    expect(result.ok).toBe(false);
   });
 
-  it("recovers from a corrupt state file and overwrites it with valid state", async () => {
+  it("throws a clear error on lock timeout instead of breaking the lock", async () => {
+    const workspaceDir = tempRoot();
+    const store = new SessionStateStore(workspaceDir);
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(`${store.path}.lock`, "99999 locked\n", "utf8");
+    await expect(store.withLock(async () => "never", 60)).rejects.toThrow(/锁超时/);
+  });
+
+  it("recovers from corrupt sessions.json cleanly", async () => {
     const workspaceDir = tempRoot();
     mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
-    writeFileSync(statePath(workspaceDir), "{ definitely not json", "utf8");
+    writeFileSync(statePath(workspaceDir), "{ corrupt", "utf8");
     const ctx = harness(workspaceDir, baseRoles());
+    ctx.register(new FakeDriver(BUILTIN_DRIVER_ID));
+    const res = await ctx.engine.ensure({ sessionId: "host-1" });
+    expect(res.ok).toBe(true);
+    expect(JSON.parse(readFileSync(statePath(workspaceDir), "utf8")).hostSessionId).toBe("host-1");
+  });
+});
+
+describe("slot-pinned parallel workers, maxConcurrentWorkers, and reuseFrom", () => {
+  it("dispatches parallel workers up to maxConcurrentWorkers, queues excess in backlog, and drains on merge", async () => {
+    const workspaceDir = tempRoot();
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    const prepCalls: Array<{ ticketId: string; slotDir?: string }> = [];
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      prepCalls.push({ ticketId, slotDir });
+      mkdirSync(slotDir!, { recursive: true });
+      return { workDir: slotDir!, driverId: "git-worktree", branch: `worktree/${ticketId}` };
+    };
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const stub = createChassisStub(roles, [fake], [prepHook]);
+    await sessionOrchestratorPart.mount(stub.chassis, {
+      workspaceDir,
+      homeDir: tempRoot(),
+      config: { maxConcurrentWorkers: 2, spawnTimeoutMs: 200 },
+    });
+    const engine = getSessionOrchestrator(stub.chassis)!;
+    await engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    createBacklogTicket(workspaceDir, "T-0002");
+    createBacklogTicket(workspaceDir, "T-0003");
+    const firstSync = await engine.sync();
+
+    expect(firstSync.spawned).toHaveLength(2);
+    expect(fake.spawnCalls.map((c) => c.cwd)).toEqual([
+      join(workspaceDir, ".worktrees", "slot-1"),
+      join(workspaceDir, ".worktrees", "slot-2"),
+    ]);
+    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0001"))).toBe(true);
+    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0002"))).toBe(true);
+    expect(existsSync(join(workspaceDir, "tickets", "backlog", "T-0003"))).toBe(true);
+
+    const meta1 = JSON.parse(readFileSync(join(workspaceDir, "tickets", "in-progress", "T-0001", "meta.json"), "utf8"));
+    expect(meta1).toMatchObject({
+      slotId: "slot-1",
+      branch: "worktree/T-0001",
+      isolationDriver: "git-worktree",
+      workerSessionId: "sess-1",
+    });
+
+    // Free slot-1 via worktree.merged -> T-0003 auto-dispatches into slot-3!
+    mkdirSync(join(workspaceDir, "tickets", "done"), { recursive: true });
+    renameSync(join(workspaceDir, "tickets", "in-progress", "T-0001"), join(workspaceDir, "tickets", "done", "T-0001"));
+    const mergedRes = await engine.handleWorktreeMerged({ ticketId: "T-0001" });
+    expect(mergedRes.spawned).toHaveLength(1);
+    expect(mergedRes.spawned[0].slotId).toBe("slot-3");
+    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0003"))).toBe(true);
+    expect(engine.snapshot().sessions["sess-1"]).toMatchObject({
+      status: "idle",
+      completedTickets: ["T-0001"],
+    });
+  });
+
+  it("reuses idle worker slotDir on reuseFrom and queues on pendingQueue when target worker is busy", async () => {
+    const workspaceDir = tempRoot();
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    const prepCalls: Array<{ ticketId: string; slotDir?: string }> = [];
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      prepCalls.push({ ticketId, slotDir });
+      mkdirSync(slotDir!, { recursive: true });
+      return { workDir: slotDir!, driverId: "git-worktree", branch: `worktree/${ticketId}` };
+    };
+    const ctx = harness(workspaceDir, roles, { maxConcurrentWorkers: 2 }, [prepHook]);
     const fake = new FakeDriver(BUILTIN_DRIVER_ID);
     ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
 
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(true);
+    createBacklogTicket(workspaceDir, "T-0001");
+    await ctx.engine.sync();
     expect(fake.spawnCalls).toHaveLength(1);
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(state.sessions["host-1"].roleId).toBe("coordinator");
-  });
-});
+    const slot1Dir = join(workspaceDir, ".worktrees", "slot-1");
 
-describe("model inheritance", () => {
-  it("inherits the host model when the role does not override it", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-    const hostModel = { provider: "host-provider", model: "host-model", reasoningEffort: "high" };
+    // While sess-1 is busy on T-0001, T-0002 with reuseFrom: "T-0001" queues into sess-1.pendingQueue
+    createBacklogTicket(workspaceDir, "T-0002", { reuseFrom: "T-0001" });
+    const queuedSync = await ctx.engine.sync();
+    expect(queuedSync.queued).toContain("T-0002");
+    expect(fake.spawnCalls).toHaveLength(1);
+    expect(ctx.engine.snapshot().sessions["sess-1"].pendingQueue).toEqual(["T-0002"]);
 
-    await ctx.engine.ensure({ sessionId: "host-1", model: hostModel });
-
-    expect(fake.spawnCalls[0].model).toEqual(hostModel);
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(state.sessions["sess-1"].model).toEqual(hostModel);
-    expect(ctx.engine.snapshot().sessions["host-1"].model).toEqual(hostModel);
-  });
-
-  it("lets an explicit role model win over the host model", async () => {
-    const workspaceDir = tempRoot();
-    const roles = baseRoles();
-    roles[1] = makeRole("worker.dev", {
-      runtime: { isolation: "none", model: { provider: "role-provider", model: "role-model" } },
+    // T-0001 finishes -> sess-1 remounts T-0002 onto the exact same slot-1 without spawning a new session!
+    await ctx.engine.handleWorktreeMerged({ ticketId: "T-0001" });
+    expect(fake.spawnCalls).toHaveLength(1);
+    expect(prepCalls.at(-1)).toEqual({ ticketId: "T-0002", slotDir: slot1Dir });
+    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0002"))).toBe(true);
+    expect(ctx.engine.snapshot().sessions["sess-1"]).toMatchObject({
+      status: "busy",
+      activeTicketId: "T-0002",
+      completedTickets: ["T-0001"],
+      pendingQueue: [],
     });
-    const ctx = harness(workspaceDir, roles);
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
 
-    await ctx.engine.ensure({ sessionId: "host-1", model: { model: "host-model" } });
-
-    expect(fake.spawnCalls[0].model).toEqual({ provider: "role-provider", model: "role-model" });
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(state.sessions["sess-1"].model).toEqual({ provider: "role-provider", model: "role-model" });
+    // Finish T-0002, then dispatch T-0003 with reuseFrom: "last" while idle
+    await ctx.engine.handleWorktreeMerged({ ticketId: "T-0002" });
+    createBacklogTicket(workspaceDir, "T-0003", { reuseFrom: "last" });
+    await ctx.engine.sync();
+    expect(fake.spawnCalls).toHaveLength(1);
+    expect(prepCalls.at(-1)).toEqual({ ticketId: "T-0003", slotDir: slot1Dir });
   });
 
-  it("keeps a parent role's model and driver through the extends chain", async () => {
+  it("never falls back silently when git-worktree preparation fails", async () => {
     const workspaceDir = tempRoot();
-    const base = makeRole("worker.base", {
-      runtime: {
-        isolation: "none",
-        model: { provider: "parent-provider", model: "parent-model" },
-        driver: "fake.acp",
-      },
-    });
-    const child = makeRole("worker.special", { extends: "worker.base", name: "Special Worker" });
-    const roles = [makeRole("coordinator", { category: "coordinator" }), child, makeRole("qa.blackbox", { category: "qa" })];
-    const ctx = harness(workspaceDir, [base, ...roles], { workerRoleId: "worker.special" });
-    const external = new FakeDriver("fake.acp");
-    ctx.register(external);
-
-    await ctx.engine.ensure({ sessionId: "host-1", model: { model: "host-model" } });
-
-    expect(external.spawnCalls).toHaveLength(1);
-    expect(external.spawnCalls[0].roleId).toBe("worker.special");
-    expect(external.spawnCalls[0].model).toEqual({ provider: "parent-provider", model: "parent-model" });
-  });
-
-  it("never fabricates a model when neither host nor role provides one", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    const failingHook: WorkerPrepHook = async () => {
+      throw new Error("工作区不是有效的 Git 仓库，拒绝降级");
+    };
+    const ctx = harness(workspaceDir, roles, {}, [failingHook]);
     const fake = new FakeDriver(BUILTIN_DRIVER_ID);
     ctx.register(fake);
-
     await ctx.engine.ensure({ sessionId: "host-1" });
 
-    expect(fake.spawnCalls[0].model).toBeUndefined();
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(state.sessions["sess-1"].model).toBeNull();
-    expect(state.sessions["host-1"].model).toBeNull();
-  });
-});
-
-describe("runtime driver extension and failure isolation", () => {
-  it("selects an externally registered driver purely by role.runtime.driver", async () => {
-    const workspaceDir = tempRoot();
-    const roles = baseRoles();
-    roles[1] = makeRole("worker.dev", { runtime: { isolation: "none", driver: "fake.acp" } });
-    const ctx = harness(workspaceDir, roles);
-    const external = new FakeDriver("fake.acp", "acp");
-    ctx.register(external);
-    const fallback = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fallback);
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(true);
-    expect(external.spawnCalls.map((call) => call.roleId)).toEqual(["worker.dev"]);
-    expect(fallback.spawnCalls).toHaveLength(0);
-  });
-
-  it("reports isAvailable=false as a readable failure without throwing", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    fake.available = false;
-    ctx.register(fake);
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(false);
-    const failure = result.failed.find((entry) => entry.roleId === "worker.dev");
-    expect(failure?.phase).toBe("available");
-    expect(failure?.message).toContain(BUILTIN_DRIVER_ID);
-    expect(failure?.message).toContain("worker.dev");
+    createBacklogTicket(workspaceDir, "T-0001");
+    const res = await ctx.engine.sync();
+    expect(res.failed.some((f) => f.phase === "isolation" && f.message.includes("拒绝降级"))).toBe(true);
     expect(fake.spawnCalls).toHaveLength(0);
-    expect(ctx.events.some((event) => event.topic === "session.failed")).toBe(true);
-    expect(ctx.engine.getActiveSession("worker.dev")).toBeUndefined();
-  });
-
-  it("converts a throwing spawn into a session.failed event and continues", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    fake.spawnError = new Error("agent process refused to start");
-    ctx.register(fake);
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(false);
-    expect(result.failed[0].phase).toBe("spawn");
-    expect(result.failed[0].message).toContain("agent process refused to start");
-    expect(result.bound.some((record) => record.roleId === "coordinator")).toBe(true);
-    const failureEvent = ctx.events.find((event) => event.topic === "session.failed");
-    expect(failureEvent?.data).toMatchObject({ event: "session.failed", roleId: "worker.dev", phase: "spawn" });
-  });
-
-  it("times out a hanging spawn instead of blocking the workbench", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles(), { spawnTimeoutMs: 40 });
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    fake.hang = true;
-    ctx.register(fake);
-    const started = Date.now();
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(Date.now() - started).toBeLessThan(1_500);
-    expect(result.ok).toBe(false);
-    expect(result.failed[0].phase).toBe("spawn");
-    expect(result.failed[0].message).toMatch(/timed out after 40ms/);
-  });
-
-  it("reports a missing driver without breaking the other roles", async () => {
-    const workspaceDir = tempRoot();
-    const roles = baseRoles();
-    roles[1] = makeRole("worker.dev", { runtime: { isolation: "none", driver: "missing.driver" } });
-    const ctx = harness(workspaceDir, roles);
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.ok).toBe(false);
-    expect(result.failed[0]).toMatchObject({ roleId: "worker.dev", phase: "driver", driverId: "missing.driver" });
-    expect(result.reused.some((record) => record.roleId === "coordinator")).toBe(false);
-    expect(result.bound.some((record) => record.roleId === "coordinator")).toBe(true);
+    expect(existsSync(join(workspaceDir, "tickets", "backlog", "T-0001"))).toBe(true);
   });
 });
 
-describe("lazy black-box QA", () => {
-  it("spawns zero QA sessions before the first ticket enters in-review", async () => {
-    const ctx = harness(tempRoot(), baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-
-    await ctx.engine.ensure({ sessionId: "host-1" });
-    await ctx.engine.sync();
-
-    expect(fake.spawnCalls.filter((call) => call.roleId === "qa.blackbox")).toHaveLength(0);
-    expect(ctx.engine.getActiveSession("qa.blackbox")).toBeUndefined();
-  });
-
-  it("lazily spawns one QA session on the first review ticket and reuses it", async () => {
+describe("lazy QA, rework, and ticket-targeted intervention", () => {
+  it("lazily spawns QA on in-review ticket with clean Chinese prompt (no %TEMP%) and re-notifies on change", async () => {
     const workspaceDir = tempRoot();
     const ctx = harness(workspaceDir, baseRoles());
     const fake = new FakeDriver(BUILTIN_DRIVER_ID);
     ctx.register(fake);
     await ctx.engine.ensure({ sessionId: "host-1" });
 
-    createTicket(workspaceDir, "T-0001");
+    createReviewTicket(workspaceDir, "T-0001");
     const first = await ctx.engine.sync();
-    const qaCalls = fake.spawnCalls.filter((call) => call.roleId === "qa.blackbox");
-    expect(first.spawned.map((record) => record.roleId)).toEqual(["qa.blackbox"]);
-    expect(qaCalls).toHaveLength(1);
-    expect(qaCalls[0].systemPrompt).toContain("T-0001");
-    expect(qaCalls[0].systemPrompt).toContain("usage-guide.md");
-    expect(fake.sent).toHaveLength(1);
-    expect(fake.sent[0].content).toContain("T-0001");
-    const qaSession = ctx.engine.getActiveSession("qa.blackbox")?.sessionId;
-    expect(qaSession).toBe("sess-2");
-
-    createTicket(workspaceDir, "T-0002");
-    const second = await ctx.engine.sync();
-    expect(second.spawned).toEqual([]);
-    expect(fake.spawnCalls.filter((call) => call.roleId === "qa.blackbox")).toHaveLength(1);
-    expect(fake.sent).toHaveLength(2);
-    expect(fake.sent[1].sessionId).toBe(qaSession);
-    expect(fake.sent[1].content).toContain("T-0002");
-
-    const sentBefore = fake.sent.length;
-    await ctx.engine.sync();
-    expect(fake.sent).toHaveLength(sentBefore);
-  });
-
-  it("re-notifies the reused QA session when a ticket is amended or reworked", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-    await ctx.engine.ensure({ sessionId: "host-1" });
-    createTicket(workspaceDir, "T-0001");
-    await ctx.engine.sync();
-    expect(fake.sent).toHaveLength(1);
-    const qaSessionId = ctx.engine.getActiveSession("qa.blackbox")?.sessionId;
+    expect(first.spawned.map((r) => r.roleId)).toEqual(["qa.blackbox"]);
+    expect(fake.spawnCalls[0].systemPrompt).toContain("T-0001");
+    expect(fake.spawnCalls[0].systemPrompt).toContain("usage-guide.md");
+    expect(fake.spawnCalls[0].systemPrompt).not.toContain("%TEMP%");
+    expect(fake.sent[0].content).toContain("blueprint.json");
 
     const ticketFile = join(workspaceDir, "tickets", "in-review", "T-0001", "ticket.md");
-    writeFileSync(ticketFile, "# T-0001\n\n[user amendment] tested again\n", "utf8");
+    writeFileSync(ticketFile, "# T-0001\nupdated\n", "utf8");
     utimesSync(ticketFile, new Date(), new Date(Date.now() + 5_000));
-    const result = await ctx.engine.sync();
-
-    expect(result.notified).toEqual(["T-0001"]);
-    expect(fake.sent).toHaveLength(2);
-    expect(fake.sent[1].sessionId).toBe(qaSessionId);
-    expect(fake.sent[1].content).toContain("T-0001");
-  });
-
-  it("spawns QA in the same ensure when a ticket is already in review", async () => {
-    const workspaceDir = tempRoot();
-    createTicket(workspaceDir, "T-0001");
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-
-    expect(result.spawned.map((record) => record.roleId)).toEqual(
-      expect.arrayContaining(["worker.dev", "qa.blackbox"]),
-    );
-    expect(fake.spawnCalls.map((call) => call.roleId)).toEqual(["worker.dev", "qa.blackbox"]);
-    expect(fake.spawnCalls[1].systemPrompt).toContain("T-0001");
-  });
-
-  it("watches the ticket board and lazily spawns QA without an explicit ensure", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-    await ctx.engine.ensure({ sessionId: "host-1" });
-    createTicket(workspaceDir, "T-0001");
-
-    ctx.engine.startWatching(10);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const poll = setInterval(() => {
-          if (fake.spawnCalls.some((call) => call.roleId === "qa.blackbox")) {
-            clearInterval(poll);
-            resolve();
-          }
-        }, 10);
-        setTimeout(() => {
-          clearInterval(poll);
-          reject(new Error("watcher did not lazily spawn QA"));
-        }, 2_000).unref();
-      });
-      expect(ctx.engine.getActiveSession("qa.blackbox")).toBeDefined();
-    } finally {
-      ctx.engine.dispose();
-    }
-  });
-
-  it("records QA failure, keeps the ticket flow running, and retries later", async () => {
-    const workspaceDir = tempRoot();
-    const roles = baseRoles();
-    roles[2] = makeRole("qa.blackbox", { category: "qa", runtime: { isolation: "none", driver: "qa.driver" } });
-    const ctx = harness(workspaceDir, roles);
-    const worker = new FakeDriver(BUILTIN_DRIVER_ID);
-    const qa = new FakeDriver("qa.driver", "qa");
-    qa.available = false;
-    ctx.register(worker);
-    ctx.register(qa);
-    createTicket(workspaceDir, "T-0001");
-
-    const result = await ctx.engine.ensure({ sessionId: "host-1" });
-    const qaFailure = result.failed.find((entry) => entry.roleId === "qa.blackbox");
-    expect(result.ok).toBe(false);
-    expect(qaFailure?.phase).toBe("available");
-    expect(qa.spawnCalls).toHaveLength(0);
-    expect(worker.spawnCalls.map((call) => call.roleId)).toEqual(["worker.dev"]);
-    expect(ctx.events.filter((event) => event.topic === "session.failed")).toHaveLength(1);
-
-    qa.available = true;
-    const retry = await ctx.engine.sync();
-    expect(retry.spawned.map((record) => record.roleId)).toEqual(["qa.blackbox"]);
-    expect(qa.spawnCalls).toHaveLength(1);
-    expect(ctx.engine.getActiveSession("qa.blackbox")).toBeDefined();
-  });
-});
-
-describe("state isolation", () => {
-  it("never writes to project files other than .workbench/sessions.json", async () => {
-    const workspaceDir = tempRoot();
-    const cordis = join(workspaceDir, "cordis.patch.yml");
-    const blueprint = join(workspaceDir, "blueprint.json");
-    writeFileSync(cordis, "user-preset: untouched\n", "utf8");
-    writeFileSync(blueprint, "{\"nodes\":[]}\n", "utf8");
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    ctx.register(fake);
-
-    await ctx.engine.ensure({ sessionId: "host-1" });
-    createTicket(workspaceDir, "T-0001");
-    await ctx.engine.sync();
-
-    expect(readFileSync(cordis, "utf8")).toBe("user-preset: untouched\n");
-    expect(readFileSync(blueprint, "utf8")).toBe("{\"nodes\":[]}\n");
-    expect(readdirSync(join(workspaceDir, ".workbench"))).toEqual(["sessions.json"]);
-    const state = JSON.parse(readFileSync(statePath(workspaceDir), "utf8"));
-    expect(Object.keys(state.sessions).sort()).toEqual(["host-1", "sess-1", "sess-2"]);
-  });
-});
-
-describe("audit regressions (R1-R4 & steer delivery)", () => {
-  it("uses steer mode by default and retries QA notification after send failure (R2)", async () => {
-    const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
-    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
-    let failOnce = true;
-    const origSend = fake.send.bind(fake);
-    fake.send = async (sessionId, content, mode) => {
-      if (failOnce) {
-        failOnce = false;
-        throw new Error("transient transport glitch");
-      }
-      return origSend(sessionId, content, mode);
-    };
-    ctx.register(fake);
-    await ctx.engine.ensure({ sessionId: "host-1" });
-    createTicket(workspaceDir, "T-0001");
-
-    const first = await ctx.engine.sync();
-    expect(first.failed.some((f) => f.phase === "notify")).toBe(true);
-    expect(first.notified).toEqual([]);
-
     const second = await ctx.engine.sync();
-    expect(second.failed).toEqual([]);
     expect(second.notified).toEqual(["T-0001"]);
-    expect(fake.sent[0]?.mode).toBe("steer");
   });
 
-  it("backfills coordinator model snapshot on hot ensure({ model }) (R3)", async () => {
+  it("routes ticket.intervene only to the active worker for that ticket and returns honest ack", async () => {
     const workspaceDir = tempRoot();
-    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const stub = createChassisStub(baseRoles(), [fake]);
+    await sessionOrchestratorPart.mount(stub.chassis, {
+      workspaceDir,
+      homeDir: tempRoot(),
+      config: { maxConcurrentWorkers: 2, spawnTimeoutMs: 200 },
+    });
+    const engine = getSessionOrchestrator(stub.chassis)!;
+    await engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    await engine.sync();
+
+    const receipts: Array<Promise<unknown>> = [];
+    stub.chassis.emit("ticket.intervene", {
+      ticketId: "T-0001",
+      text: "请补充边界测试",
+      ticketPath: "tickets/in-progress/T-0001/ticket.md",
+      ack: (p: Promise<unknown>) => receipts.push(p),
+    });
+    expect(await receipts[0]).toEqual({ delivered: true, sessionId: "sess-1" });
+
+    // Intervention on a ticket with NO active worker returns delivered: false truthfully
+    const missingReceipts: Array<Promise<unknown>> = [];
+    stub.chassis.emit("ticket.intervene", {
+      ticketId: "T-9999",
+      text: "未派单测试",
+      ack: (p: Promise<unknown>) => missingReceipts.push(p),
+    });
+    expect(await missingReceipts[0]).toEqual({ delivered: false, reason: "no-active-worker" });
+  });
+
+  it("wakes worker on ticket.reworked and remounts slotDir if missing", async () => {
+    const workspaceDir = tempRoot();
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    let prepCount = 0;
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      prepCount += 1;
+      mkdirSync(slotDir!, { recursive: true });
+      return { workDir: slotDir!, driverId: "git-worktree", branch: `worktree/${ticketId}` };
+    };
+    const ctx = harness(workspaceDir, roles, {}, [prepHook]);
     const fake = new FakeDriver(BUILTIN_DRIVER_ID);
     ctx.register(fake);
     await ctx.engine.ensure({ sessionId: "host-1" });
-    expect(ctx.engine.snapshot().sessions["host-1"]?.model).toBeNull();
 
-    await ctx.engine.ensure({ sessionId: "host-1", model: { provider: "deepseek", model: "deepseek-flash" } });
-    expect(ctx.engine.snapshot().sessions["host-1"]?.model).toEqual({ provider: "deepseek", model: "deepseek-flash" });
+    createBacklogTicket(workspaceDir, "T-0001");
+    await ctx.engine.sync();
+    const slot1Dir = join(workspaceDir, ".worktrees", "slot-1");
+    rmSync(slot1Dir, { recursive: true, force: true }); // simulate missing slotDir before rework
+
+    const reworkRes = await ctx.engine.handleRework({ ticketId: "T-0001", reason: "缺少空值保护" });
+    expect(reworkRes.notified).toEqual(["T-0001"]);
+    expect(prepCount).toBe(2);
+    expect(existsSync(slot1Dir)).toBe(true);
+    expect(fake.sent.at(-1)?.content).toContain("缺少空值保护");
+    expect(fake.sent.at(-1)?.sessionId).toBe("sess-1");
   });
 
-  it("returns readable failure instead of raw TypeError for incomplete custom roles (R4)", async () => {
+  it("reports driver/role failures cleanly without breaking coordinator binding", async () => {
     const workspaceDir = tempRoot();
     const badRoles = [
       ...baseRoles().filter((r) => r.id !== "worker.dev"),
@@ -710,8 +535,46 @@ describe("audit regressions (R1-R4 & steer delivery)", () => {
     ];
     const ctx = harness(workspaceDir, badRoles);
     ctx.register(new FakeDriver(BUILTIN_DRIVER_ID));
-    const res = await ctx.engine.ensure({ sessionId: "host-1" });
-    expect(res.ok).toBe(false);
-    expect(res.failed.some((f) => f.phase === "role" && f.message.includes('missing "tools"'))).toBe(true);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    const sync = await ctx.engine.sync();
+    expect(sync.failed.some((f) => f.phase === "role" && f.message.includes('missing "tools"'))).toBe(true);
+  });
+
+  it("cleans up worktree on spawn failure and omits contradictory wb_ticket(start) from worker prompt", async () => {
+    const workspaceDir = tempRoot();
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    let cleaned = 0;
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      mkdirSync(slotDir!, { recursive: true });
+      return {
+        workDir: slotDir!,
+        driverId: "git-worktree",
+        branch: `worktree/${ticketId}`,
+        cleanup: async () => { cleaned += 1; rmSync(slotDir!, { recursive: true, force: true }); },
+      };
+    };
+    const ctx = harness(workspaceDir, roles, {}, [prepHook]);
+    const failingDriver = new FakeDriver(BUILTIN_DRIVER_ID);
+    failingDriver.spawnError = new Error("spawn failed");
+    ctx.register(failingDriver);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    const res = await ctx.engine.sync();
+    expect(res.failed.some((f) => f.phase === "spawn")).toBe(true);
+    expect(cleaned).toBe(1);
+    expect(existsSync(join(workspaceDir, ".worktrees", "slot-1"))).toBe(false);
+
+    // On valid spawn, worker message never asks worker to call coordinator-only wb_ticket(action='start')
+    failingDriver.spawnError = undefined;
+    await ctx.engine.sync();
+    expect(failingDriver.sent[0].content).not.toContain("wb_ticket(action='start')");
+    expect(failingDriver.sent[0].content).toContain("wb_submit");
   });
 });

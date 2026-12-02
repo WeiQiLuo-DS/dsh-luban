@@ -1,10 +1,10 @@
-/** Push human live interventions directly into the active worker session via steer. */
+/** Push human live interventions directly into the worker session actively handling that ticket. */
 import type { AgentRuntimeDriver, RoleProvider } from "../../core/contracts.ts";
 import { resolveDriverTarget } from "./spawn.ts";
 
 export interface SteerInterventionDeps {
   workerRoleId: string;
-  getActiveSession: (roleId: string) => { sessionId: string } | undefined;
+  getSessionForTicket: (ticketId: string) => { sessionId: string; roleId: string } | undefined;
   getRoles: () => RoleProvider[];
   getRuntimes: () => AgentRuntimeDriver[];
   timeoutMs: number;
@@ -20,22 +20,24 @@ export async function steerTicketIntervention(
   const text = typeof rec.text === "string" ? rec.text.trim() : "";
   if (!ticketId || !text) return { delivered: false, reason: "missing-fields" };
 
-  const targetRoleId =
-    typeof rec.roleId === "string" && rec.roleId.trim() ? rec.roleId.trim() : deps.workerRoleId;
-  const worker = deps.getActiveSession(targetRoleId) ?? deps.getActiveSession(deps.workerRoleId);
+  const worker = deps.getSessionForTicket(ticketId);
   if (!worker) return { delivered: false, reason: "no-active-worker" };
 
+  const targetRoleId = worker.roleId || (typeof rec.roleId === "string" && rec.roleId.trim()) || deps.workerRoleId;
   const target = resolveDriverTarget(targetRoleId, {
     getRoles: deps.getRoles,
     getRuntimes: deps.getRuntimes,
   });
-  if ("failure" in target) return { delivered: false, reason: target.failure.message };
+  if ("failure" in target) return { delivered: false, sessionId: worker.sessionId, reason: target.failure.message };
 
   const at = typeof rec.at === "string" && rec.at ? rec.at : new Date().toISOString();
   const msg = `[用户实时干预 | ${ticketId} | ${at}]\n${text}\n（已原文追加到 ${String(rec.ticketPath ?? "ticket.md")}，请立即按此最新要求调整当前施工。）`;
   try {
     const res = await target.driver.send(worker.sessionId, msg, "steer");
-    return { delivered: res?.accepted !== false, sessionId: worker.sessionId };
+    if (res?.accepted === false) {
+      return { delivered: false, sessionId: worker.sessionId, reason: "执行代理拒绝接收实时干预" };
+    }
+    return { delivered: true, sessionId: worker.sessionId };
   } catch (err) {
     return {
       delivered: false,

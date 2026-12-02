@@ -1,0 +1,248 @@
+/** Slot-pinned parallel worker dispatch and warm reuseFrom continuation. */
+import { join } from "node:path";
+import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
+import { prepareTicketWorkdir } from "./isolation.ts";
+import type { SessionStateStore } from "./state.ts";
+import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
+import { moveTicketToInProgress, updateTicketMeta } from "./tickets.ts";
+import { messageOf } from "./util.ts";
+import type { ReviewTicket, SessionFailure, SessionRecord, SyncResult } from "./types.ts";
+
+export interface DispatchContext {
+  workspaceDir: string;
+  ticketsRoot: string;
+  cwd: string;
+  workerRoleId: string;
+  maxConcurrentWorkers: number;
+  spawnTimeoutMs: number;
+  store: SessionStateStore;
+  timeline: TimelineReaderWriter;
+  getRoles: () => RoleProvider[];
+  getRuntimes: () => AgentRuntimeDriver[];
+  getWorkerPrepHooks: () => WorkerPrepHook[];
+  spawnContext: () => SpawnContext;
+  save: () => string | undefined;
+  announceSpawn: (record: SessionRecord, source: string) => void;
+  recordFailure: (failure: SessionFailure) => void;
+}
+
+export function notifyCoordinator(ctx: DispatchContext, ticketId: string, summary: string): void {
+  try {
+    ctx.timeline.append({
+      kind: "sync",
+      topic: ticketId,
+      actor: "session-orchestrator",
+      to: "coordinator",
+      summary,
+      data: { ticketId },
+    });
+  } catch { /* isolated */ }
+}
+
+export function recordErr(ctx: DispatchContext, result: SyncResult, failure: SessionFailure): void {
+  result.failed.push(failure);
+  ctx.recordFailure(failure);
+}
+
+async function reuseWorkerSlot(
+  ticket: ReviewTicket,
+  role: RoleProvider,
+  driver: AgentRuntimeDriver,
+  driverId: string,
+  prior: { sessionId: string; binding: ReturnType<SessionStateStore["listWorkers"]>[number]["binding"] },
+  ctx: DispatchContext,
+  result: SyncResult,
+): Promise<void> {
+  if (prior.binding.status === "busy") {
+    const queue = [...(prior.binding.pendingQueue ?? [])];
+    if (!queue.includes(ticket.ticketId)) {
+      queue.push(ticket.ticketId);
+      ctx.store.updateSession(prior.sessionId, { pendingQueue: queue });
+      ctx.save();
+      try {
+        ctx.timeline.append({
+          kind: "system",
+          topic: ticket.ticketId,
+          actor: "session-orchestrator",
+          summary: `工单 ${ticket.ticketId} 已排入槽位 ${prior.binding.slotId}（会话 ${prior.sessionId}）的续单队列`,
+          data: { ticketId: ticket.ticketId, sessionId: prior.sessionId, slotId: prior.binding.slotId },
+        });
+      } catch { /* isolated */ }
+    }
+    (result.queued ??= []).push(ticket.ticketId);
+    return;
+  }
+
+  let prepared: { workDir: string; driverId: string; branch?: string; cleanup?: () => Promise<void> };
+  try {
+    prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), prior.binding.slotDir);
+  } catch (error) {
+    const msg = messageOf(error);
+    recordErr(ctx, result, { roleId: role.id, phase: "isolation", message: msg, ticketId: ticket.ticketId });
+    notifyCoordinator(ctx, ticket.ticketId, `工单 ${ticket.ticketId} 槽位重挂载失败：${msg}`);
+    return;
+  }
+
+  updateTicketMeta(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId, {
+    workDir: prepared.workDir,
+    isolationDriver: prepared.driverId,
+    slotId: prior.binding.slotId,
+    workerSessionId: prior.sessionId,
+    ...(prepared.branch ? { branch: prepared.branch } : {}),
+  });
+  moveTicketToInProgress(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
+  ctx.store.updateSession(prior.sessionId, {
+    status: "busy",
+    activeTicketId: ticket.ticketId,
+    driverId,
+    ...(ticket.title ? { lastTitle: ticket.title } : {}),
+  });
+  ctx.save();
+
+  const deliveredTicket: ReviewTicket = {
+    ...ticket,
+    ticketPath: `tickets/in-progress/${ticket.ticketId}/ticket.md`,
+    workDir: prepared.workDir,
+  };
+  const failure = await notifyTickets(
+    driver,
+    driverId,
+    role.id,
+    prior.sessionId,
+    [deliveredTicket],
+    ctx.spawnTimeoutMs,
+    "steer",
+    "worker",
+  );
+  if (failure) {
+    ctx.store.updateSession(prior.sessionId, { status: "idle", activeTicketId: undefined });
+    ctx.save();
+    recordErr(ctx, result, { ...failure, ticketId: ticket.ticketId });
+    return;
+  }
+  result.notified.push(ticket.ticketId);
+}
+
+export async function dispatchBacklogTicket(
+  ticket: ReviewTicket,
+  ctx: DispatchContext,
+  result: SyncResult,
+): Promise<void> {
+  const roleId = ticket.roleId || ctx.workerRoleId;
+  const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
+  if ("failure" in target) {
+    recordErr(ctx, result, { ...target.failure, ticketId: ticket.ticketId });
+    return;
+  }
+  const { role, driver, driverId } = target;
+  const reuseFrom = ticket.reuseFrom?.trim();
+  if (reuseFrom) {
+    const prior = reuseFrom === "last"
+      ? (ctx.store.findLastCompletedWorker(roleId) ?? ctx.store.findLastCompletedWorker())
+      : ctx.store.findWorkerByTicket(reuseFrom);
+    if (!prior) {
+      if (reuseFrom !== "last") {
+        const msg = `未找到前序工单 "${reuseFrom}" 对应的执行代理槽位记录，无法复用上下文`;
+        recordErr(ctx, result, { roleId, phase: "bind", message: msg, ticketId: ticket.ticketId });
+        notifyCoordinator(ctx, ticket.ticketId, msg);
+        return;
+      }
+    } else {
+      await reuseWorkerSlot(ticket, role, driver, driverId, prior, ctx, result);
+      return;
+    }
+  }
+
+  if (ctx.maxConcurrentWorkers > 0 && ctx.store.busyWorkers().length >= ctx.maxConcurrentWorkers) {
+    (result.queued ??= []).push(ticket.ticketId);
+    return;
+  }
+
+  let available = false;
+  try {
+    available = await Promise.resolve(driver.isAvailable());
+  } catch (error) {
+    recordErr(ctx, result, { roleId, phase: "available", message: messageOf(error), driverId, ticketId: ticket.ticketId });
+    return;
+  }
+  if (!available) {
+    recordErr(ctx, result, {
+      roleId,
+      phase: "available",
+      message: `运行时驱动 "${driverId}" 当前不可用（角色 ${roleId}）`,
+      driverId,
+      ticketId: ticket.ticketId,
+    });
+    return;
+  }
+
+  const slotId = ctx.store.nextSlotId(ctx.workspaceDir);
+  const slotDir = join(ctx.workspaceDir, ".worktrees", slotId);
+  let prepared: { workDir: string; driverId: string; branch?: string; cleanup?: () => Promise<void> };
+  try {
+    prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), slotDir);
+  } catch (error) {
+    const msg = messageOf(error);
+    recordErr(ctx, result, { roleId, phase: "isolation", message: msg, ticketId: ticket.ticketId });
+    notifyCoordinator(ctx, ticket.ticketId, `工单 ${ticket.ticketId} 创建隔离工作区失败：${msg}`);
+    return;
+  }
+
+  const spawnCwd = prepared.driverId === "none" ? ctx.cwd : prepared.workDir;
+  const outcome = await spawnRoleSession(roleId, [ticket], ctx.spawnContext(), {
+    cwd: spawnCwd,
+    title: `${role.name} · ${ticket.ticketId}`,
+    notifyKind: "worker",
+    skipNotify: true,
+    slotFields: {
+      driverId,
+      slotId,
+      slotDir: prepared.driverId === "none" ? ctx.cwd : slotDir,
+      status: "busy",
+      activeTicketId: ticket.ticketId,
+      completedTickets: [],
+      pendingQueue: [],
+      ...(ticket.title ? { lastTitle: ticket.title } : {}),
+    },
+  });
+  for (const failure of outcome.failures) recordErr(ctx, result, { ...failure, ticketId: ticket.ticketId });
+  if (!outcome.record) {
+    await prepared.cleanup?.().catch(() => {});
+    return;
+  }
+
+  if (outcome.created) ctx.announceSpawn(outcome.record, `slot:${slotId}`);
+  result.spawned.push(outcome.record);
+
+  updateTicketMeta(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId, {
+    workDir: prepared.workDir,
+    isolationDriver: prepared.driverId,
+    slotId,
+    workerSessionId: outcome.record.sessionId,
+    ...(prepared.branch ? { branch: prepared.branch } : {}),
+  });
+  moveTicketToInProgress(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
+
+  const deliveredTicket: ReviewTicket = {
+    ...ticket,
+    ticketPath: `tickets/in-progress/${ticket.ticketId}/ticket.md`,
+    workDir: prepared.workDir,
+  };
+  const notifyFailure = await notifyTickets(
+    driver,
+    driverId,
+    roleId,
+    outcome.record.sessionId,
+    [deliveredTicket],
+    ctx.spawnTimeoutMs,
+    "steer",
+    "worker",
+  );
+  if (notifyFailure) {
+    ctx.store.updateSession(outcome.record.sessionId, { status: "idle", activeTicketId: undefined });
+    ctx.save();
+    recordErr(ctx, result, { ...notifyFailure, ticketId: ticket.ticketId });
+    return;
+  }
+  result.notified.push(ticket.ticketId);
+}

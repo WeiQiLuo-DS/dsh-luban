@@ -1,21 +1,28 @@
-// REUSE-JUSTIFICATION: 与 vvn 无关；本片是 dsh-workbench-v2 的叠层装配（面板层 + 抽屉 + 胶囊 + 光标 + toast）与原生 settings.section 组件，注册契约沿用本仓库既有 slots.inject。
 /* Overlay composition + native settings section. */
 function useStoreTick() {
   var pair = useState(0);
   var tick = pair[1];
   useEffect(function () {
-    var off = store.subscribe(function () {
+    return store.subscribe(function () {
       try { tick(function (v) { return (v || 0) + 1; }); } catch (e) { try { tick(1); } catch (ignored) {} }
     });
-    var timer = typeof setInterval === "function" ? setInterval(function () { store.set({}); }, 4000) : null;
-    return function () { off(); if (timer) clearInterval(timer); };
   }, []);
   return store.get();
 }
 
 function Overlay() {
   var state = useStoreTick();
-  useEffect(function () { connectEvents(); loadState(); }, []);
+  useEffect(function () {
+    connectEvents();
+    loadState();
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      var onVisibility = function () {
+        if (document.visibilityState === "visible") { connectEvents(); loadState(); }
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      return function () { document.removeEventListener("visibilitychange", onVisibility); };
+    }
+  }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
   var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;

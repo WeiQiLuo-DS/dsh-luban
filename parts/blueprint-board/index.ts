@@ -16,6 +16,8 @@ export type {
 export type {
   CompilePacketInput,
   DispatchInput,
+  InterveneDelivery,
+  InterveneResult,
   NodeProgress,
   PreviewRef,
   QuickDispatchInput,
@@ -60,37 +62,36 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     emit: (event, payload) => chassis.emit(event, payload),
   });
 
-  // Self-assemble real disk state and safe read-only preview route onto the chassis.
   chassis.contributeState?.("tickets", () => board.getSnapshot());
   chassis.contributeState?.("blueprint", () => ({
     ...blueprint.load(),
     scratchpad: collectOpenDrafts(chassis.timeline),
   }));
   chassis.contributeState?.("previews", () => blueprint.loadPreview());
-  chassis.registerRoute?.("/preview", createPreviewRouteHandler(env.workspaceDir, blueprint));
+  chassis.registerRoute?.("/preview", createPreviewRouteHandler(env.workspaceDir, blueprint), { kind: "prefix" });
 
   chassis.registerTool({
     name: "wb_plan",
-    description: "Draft scratchpads, commit confirmed three-face blueprint nodes, and manage prototype preview versions.",
+    description: "记录讨论草稿（draft）、定稿三面蓝图节点（commit）以及管理原型预览版本（preview）。",
     roles: ["coordinator"],
     parameters: {
-      action: { type: "string", description: "draft | commit | preview", required: true },
-      topic: { type: "string", description: "Scratchpad topic for draft." },
-      summary: { type: "string", description: "Exact draft words appended to timeline.jsonl." },
-      node: { type: "object", description: "Node with id, title, form, scenario, capability." },
-      draftId: { type: "string", description: "Draft event id closed by this commit." },
-      whyChanged: { type: "string", description: "Why the user approved this design." },
-      op: { type: "string", description: "register | switch | approve" },
-      versionId: { type: "string", description: "Preview version id." },
-      filePath: { type: "string", description: "Direct prototype link/path." },
-      label: { type: "string", description: "Human-readable preview label." },
+      action: { type: "string", description: "操作类型：draft | commit | preview", required: true },
+      topic: { type: "string", description: "草稿主题标识（draft 时使用）。" },
+      summary: { type: "string", description: "写入 timeline.jsonl 的原始草稿文本（draft 时必填）。" },
+      node: { type: "object", description: "三面蓝图节点对象，包含 id、title、form、scenario、capability（commit 时使用）。" },
+      draftId: { type: "string", description: "本次定稿所关闭的草稿事件 ID（可选）。" },
+      whyChanged: { type: "string", description: "用户拍板确认该方案的决策依据（commit 时可选）。" },
+      op: { type: "string", description: "预览子操作：register | switch | approve（preview 时使用）。" },
+      versionId: { type: "string", description: "原型预览版本 ID（preview 时使用）。" },
+      filePath: { type: "string", description: "工作区内原型文件路径（register 时使用）。" },
+      label: { type: "string", description: "供界面展示的可读预览标签（可选）。" },
     },
     async execute(args, callCtx) {
       const action = text(args, "action");
       const actor = callCtx.actor?.trim() || text(args, "actor") || "coordinator";
       if (action === "draft") {
         const summary = raw(args, "summary") || raw(args, "content");
-        if (!summary.trim()) throw new Error("wb_plan(draft) requires a non-empty summary");
+        if (!summary.trim()) throw new Error("wb_plan(draft) 需要非空的 summary");
         return chassis.timeline.append({ kind: "draft", topic: text(args, "topic") || "scratchpad", actor, summary });
       }
       if (action === "commit") {
@@ -112,29 +113,30 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           label: optional(args, "label"),
         });
       }
-      throw new Error(`Unknown wb_plan action: ${action}`);
+      throw new Error(`未知的 wb_plan 操作：${action}`);
     },
   });
 
   chassis.registerTool({
     name: "wb_ticket",
-    description: "Dispatch confirmed blueprint tickets or 1-step lightweight quick tickets and drive the four-directory board.",
+    description: "按定稿蓝图派发工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
     roles: ["coordinator"],
     parameters: {
       action: {
         type: "string",
-        description: "dispatch | quick | start | rework | intervene | snapshot",
+        description: "操作类型：dispatch | quick | start | rework | intervene | snapshot",
         required: true,
       },
-      nodeId: { type: "string", description: "Confirmed blueprint node id (dispatch)." },
-      title: { type: "string", description: "Short ticket title (quick)." },
-      goal: { type: "string", description: "Clear concrete goal (quick)." },
-      verifyHint: { type: "string", description: "Optional verification instruction (quick)." },
-      roleId: { type: "string", description: "Target worker role (dispatch/quick, default worker.dev)." },
-      extraNote: { type: "string", description: "Optional 1-2 sentence premise appended to the packet." },
-      ticketId: { type: "string", description: "Existing primary key (start/rework/intervene)." },
-      reason: { type: "string", description: "Rework reason (rework)." },
-      text: { type: "string", description: "User's exact words (intervene)." },
+      nodeId: { type: "string", description: "已定稿的蓝图节点 ID（dispatch 时必填）。" },
+      title: { type: "string", description: "简短工单标题（quick 时必填）。" },
+      goal: { type: "string", description: "清晰具体的单步目标描述（quick 时必填）。" },
+      verifyHint: { type: "string", description: "可选验收提示（quick 时使用）。" },
+      roleId: { type: "string", description: "目标执行代理角色 ID（dispatch/quick 时使用，默认 worker.dev）。" },
+      extraNote: { type: "string", description: "可选：附在工单末尾的一两句补充前提。" },
+      reuseFrom: { type: "string", description: "可选：传前序工单号（如 T-0001）或 \"last\"，复用热备执行代理原槽位与上下文续跑新分支。" },
+      ticketId: { type: "string", description: "既有工单主键（start / rework / intervene 时必填）。" },
+      reason: { type: "string", description: "退回返工原因（rework 时必填）。" },
+      text: { type: "string", description: "用户实时追加的原始干预指令（intervene 时必填）。" },
     },
     async execute(args, callCtx) {
       const action = text(args, "action");
@@ -144,6 +146,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           nodeId: text(args, "nodeId"),
           roleId: text(args, "roleId"),
           extraNote: raw(args, "extraNote") || undefined,
+          reuseFrom: optional(args, "reuseFrom"),
           actor,
         });
       }
@@ -154,6 +157,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           roleId: optional(args, "roleId"),
           verifyHint: raw(args, "verifyHint") || undefined,
           extraNote: raw(args, "extraNote") || undefined,
+          reuseFrom: optional(args, "reuseFrom"),
           actor,
         });
       }
@@ -161,17 +165,17 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       if (action === "rework") return board.rework(text(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
       if (action === "intervene") return board.intervene(text(args, "ticketId"), raw(args, "text") || raw(args, "note"));
       if (action === "snapshot") return board.getSnapshot();
-      throw new Error(`Unknown wb_ticket action: ${action}`);
+      throw new Error(`未知的 wb_ticket 操作：${action}`);
     },
   });
 
   chassis.registerTool({
     name: "wb_submit",
-    description: "Worker terminal: write usage-guide.md and atomically move the ticket to in-review.",
+    description: "执行代理交卷出口：写入使用说明 usage-guide.md 并将工单原子移入待验列（in-review）。",
     roles: ["worker"],
     parameters: {
-      ticketId: { type: "string", description: "Existing ticket primary key.", required: true },
-      usageGuide: { type: "string", description: "Complete Markdown usage guide.", required: true },
+      ticketId: { type: "string", description: "既有工单主键。", required: true },
+      usageGuide: { type: "string", description: "完整的 Markdown 使用与验证说明。", required: true },
     },
     async execute(args, callCtx) {
       return board.submit(text(args, "ticketId"), raw(args, "usageGuide"), callCtx.actor?.trim() || "worker");

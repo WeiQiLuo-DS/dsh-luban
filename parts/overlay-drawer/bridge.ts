@@ -3,11 +3,11 @@ import type { RegisteredRoute } from "../../core/contracts.ts";
 /** Browser bridge prefix shared by the overlay client and the host backend. */
 export const API_PREFIX = "/api/workbench-v2";
 
-type Listener = (event: string, payload: unknown) => void;
+type Listener = (event: string, payload: unknown, workspaceKey?: string) => void;
 type Req = any;
 type Res = any;
 export type WebServer = {
-  register: (route: { kind: "exact"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
+  register: (route: { kind: "exact" | "prefix"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
   tapIndex?: (transform: (html: string) => string) => unknown;
 };
 
@@ -16,11 +16,13 @@ export type BridgeDeps = {
   handleSurface: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   listParts: (req?: Req, url?: URL) => unknown | Promise<unknown>;
   onEvent: any;
+  resolveWorkspaceKey?: (url: URL) => string;
   signal?: AbortSignal;
   onClientsChanged?: (count: number) => void;
   togglePart?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   getConfig?: (req?: Req, url?: URL) => unknown | Promise<unknown>;
   updateConfig?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  refreshModels?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   bindProject?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   invokeTool?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   /** Dynamic part-contributed routes mounted under API_PREFIX + suffix (e.g. /preview). */
@@ -34,9 +36,13 @@ const ALL_SSE_EVENTS = [
   "agent.cursor",
   "ticket.draft.field",
   "agent.sync",
+  "ticket.dispatched",
+  "ticket.submitted",
+  "ticket.reworked",
   "ticket.intervene",
+  "worktree.merged",
+  "worktree.conflict",
   "qa.reviewed",
-  "session.rotated",
   "session.bound",
   "session.spawned",
   "session.failed",
@@ -99,7 +105,7 @@ export function mountWebServerBridge(
   if (typeof webServer?.register !== "function") {
     throw new TypeError("mountWebServerBridge requires webServer.register");
   }
-  const clients = new Set<Res>();
+  const clients = new Map<Res, string>();
   const disposers: Array<() => void> = [];
   let unsubscribe: (() => void) | void;
   let stopped = false;
@@ -114,7 +120,7 @@ export function mountWebServerBridge(
     deps.signal?.removeEventListener("abort", stop);
     if (typeof unsubscribe === "function") unsubscribe();
     unsubscribe = undefined;
-    for (const client of clients) client.end?.();
+    for (const client of clients.keys()) client.end?.();
     clients.clear();
     notifyCount();
   };
@@ -131,10 +137,14 @@ export function mountWebServerBridge(
 
   const ensureEvents = (): void => {
     if (unsubscribe || stopped) return;
-    unsubscribe = subscribe((event, payload) => {
+    unsubscribe = subscribe((event, payload, eventWsKey) => {
       const name = event.replace(/[^a-zA-Z0-9_.-]/g, "") || "message";
       const data = isRecord(payload) && typeof payload.event !== "string" ? { event: name, ...payload } : payload;
-      for (const client of clients) client.write?.(`event: ${name}\ndata: ${json(data)}\n\n`);
+      const frame = `event: ${name}\ndata: ${json(data)}\n\n`;
+      for (const [client, clientWsKey] of clients.entries()) {
+        if (eventWsKey && clientWsKey && eventWsKey !== clientWsKey) continue;
+        client.write?.(frame);
+      }
     });
   };
 
@@ -152,7 +162,8 @@ export function mountWebServerBridge(
     res.setHeader?.("cache-control", "no-cache, no-transform");
     res.setHeader?.("connection", "keep-alive");
     if (stopped) { res.end?.(); return; }
-    clients.add(res);
+    const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(parseUrl(req)) : "";
+    clients.set(res, wsKey);
     notifyCount();
     res.write?.("retry: 1000\n\n");
     ensureEvents();
@@ -174,15 +185,16 @@ export function mountWebServerBridge(
     sendJson(res, 405, { error: `Method ${m} not allowed` });
   };
 
-  const entries: Array<[string, (req: Req, res: Res) => unknown]> = [
-    ["/state", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.getState(req, parseUrl(req))); }],
-    ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }],
-    ["/surface", postRoute(deps.handleSurface)],
-    ["/events", eventsHandler],
-    ["/parts/toggle", postRoute(deps.togglePart)],
-    ["/config", configHandler],
-    ["/bind", postRoute(deps.bindProject)],
-    ["/tool", postRoute(deps.invokeTool)],
+  const entries: Array<[string, (req: Req, res: Res) => unknown, "exact" | "prefix"]> = [
+    ["/state", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.getState(req, parseUrl(req))); }, "exact"],
+    ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }, "exact"],
+    ["/surface", postRoute(deps.handleSurface), "exact"],
+    ["/events", eventsHandler, "exact"],
+    ["/parts/toggle", postRoute(deps.togglePart), "exact"],
+    ["/config", configHandler, "exact"],
+    ["/refresh-models", postRoute(deps.refreshModels), "exact"],
+    ["/bind", postRoute(deps.bindProject), "exact"],
+    ["/tool", postRoute(deps.invokeTool), "exact"],
   ];
 
   const reserved = new Set(entries.map(([s]) => s));
@@ -190,14 +202,14 @@ export function mountWebServerBridge(
     const suffix = route.suffix.startsWith("/") ? route.suffix : `/${route.suffix}`;
     if (reserved.has(suffix)) continue;
     reserved.add(suffix);
-    entries.push([suffix, (req, res) => route.handler({ req, res, url: parseUrl(req) })]);
+    entries.push([suffix, (req, res) => route.handler({ req, res, url: parseUrl(req) }), route.kind === "prefix" ? "prefix" : "exact"]);
   }
 
-  for (const [suffix, handler] of entries) {
+  for (const [suffix, handler, kind] of entries) {
     const wrapped = async (req: Req, res: Res): Promise<void> => {
       try { await handler(req, res); } catch (error) { sendError(res, 400, error); }
     };
-    const result = webServer.register({ kind: "exact", path: `${API_PREFIX}${suffix}`, handler: wrapped });
+    const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, handler: wrapped });
     if (typeof result === "function") disposers.push(result as () => void);
   }
   if (typeof webServer.tapIndex === "function") webServer.tapIndex(apiScript);

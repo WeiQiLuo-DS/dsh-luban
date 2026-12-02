@@ -71,7 +71,7 @@ const mountPart = async () => {
   const tool = fake.tools.get("wb_surface");
   if (!tool) throw new Error("wb_surface was not registered");
   const run: Run = (args) => tool.execute(args, { actor: "coordinator", role: "coordinator", workspaceDir: "" });
-  return { ...fake, run };
+  return { ...fake, tool, run };
 };
 
 const intersects = (a: PanelResult["rect"], b: PanelResult["rect"]): boolean =>
@@ -168,7 +168,7 @@ describe("dynamic surface presentation", () => {
   });
 
   it("keeps pinned panels through every automatic dismiss path", async () => {
-    const { run } = await mountPart();
+    const { run, tool } = await mountPart();
     await run({ action: "present", panelId: "task-board", pinned: true });
     await run({ action: "present", panelId: "blueprint" });
     await run({ action: "present", panelId: "activity-stream" });
@@ -188,6 +188,26 @@ describe("dynamic surface presentation", () => {
     const cleared = (await run({ action: "dismiss" })) as { closed: string[]; state: StateResult };
     expect(cleared.closed).toEqual(["task-board"]);
     expect(cleared.state.panels).toEqual([]);
+
+    // action: "unpin" + coordinator force-dismiss must NOT close pinned panel, while actor === "ui" force-dismiss DOES close and clear pin
+    await run({ action: "present", panelId: "task-board", pinned: true });
+    await run({ action: "unpin", panelId: "task-board" });
+    expect((await run({ action: "present", panelId: "task-board", pinned: true }) as PanelResult).pinned).toBe(true);
+    const coordForce = (await tool.execute(
+      { action: "dismiss", panelId: "task-board", force: true, forceDismiss: true },
+      { actor: "coordinator", role: "coordinator", workspaceDir: "" },
+    )) as { closed: string[]; state: StateResult };
+    expect(coordForce.closed).toEqual([]);
+    expect(coordForce.state.panels).toHaveLength(1);
+
+    const uiClose = (await tool.execute(
+      { action: "dismiss", panelId: "task-board", force: true },
+      { actor: "ui", role: "coordinator", workspaceDir: "" },
+    )) as { closed: string[]; state: StateResult };
+    expect(uiClose.closed).toEqual(["task-board"]);
+    expect(uiClose.state.panels).toEqual([]);
+    const reopened = (await run({ action: "present", panelId: "task-board" })) as PanelResult;
+    expect(reopened.pinned).toBe(false);
   });
 });
 
@@ -267,6 +287,11 @@ describe("live cursors and the draft form", () => {
     expect(controller.dismiss()).toEqual([]);
     expect(controller.getState().panels[0].panelId).toBe(panel.panelId);
 
+    // Calling setPinned on a closed-on-server (user-opened) registered panel opens/pins cleanly without throwing
+    controller.dismiss("plugin.chem", true);
+    const pinnedOpen = controller.setPinned("plugin.chem", false);
+    expect(pinnedOpen).toMatchObject({ panelId: "plugin.chem", pinned: false });
+
     expect(() => controller.movePanel("ghost", { x: 0, y: 0, w: 10, h: 10 })).toThrow(/ghost/);
     expect(() => controller.present("ghost")).toThrow(/ghost/);
     expect(emits.filter((event) => event === "surface.changed").length).toBeGreaterThanOrEqual(3);
@@ -310,7 +335,7 @@ const makeRouteHost = () => {
     taps,
     registered,
     server: {
-      register: (route: { kind: "exact"; path: string; handler: (req: any, res: any) => unknown }) => {
+      register: (route: { kind: "exact" | "prefix"; path: string; handler: (req: any, res: any) => unknown }) => {
         registered.push({ kind: route.kind, path: route.path });
         routes.set(route.path, route.handler);
         return () => routes.delete(route.path);
@@ -354,6 +379,7 @@ describe("webServer bridge", () => {
       `${API_PREFIX}/events`,
       `${API_PREFIX}/parts/toggle`,
       `${API_PREFIX}/config`,
+      `${API_PREFIX}/refresh-models`,
       `${API_PREFIX}/bind`,
       `${API_PREFIX}/tool`,
     ]);
@@ -448,6 +474,49 @@ describe("webServer bridge", () => {
       events.res,
     );
     expect(events.ended()).toBe(true);
+    bridge.dispose();
+  });
+
+  it("supports POST /refresh-models route", async () => {
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      refreshModels: async () => ({ ok: true, counts: { "acp.agy": 3 } }),
+    });
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/refresh-models`)!(
+      request("POST", `${API_PREFIX}/refresh-models`, {}),
+      res.res,
+    );
+    expect(res.res.statusCode).toBe(200);
+    expect(JSON.parse(res.body())).toEqual({ ok: true, counts: { "acp.agy": 3 } });
+    bridge.dispose();
+  });
+
+  it("isolates SSE streams by workspaceKey and forwards kind=prefix for extraRoutes", async () => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    const listeners = new Set<(ev: string, payload: unknown, wsKey?: string) => void>();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(abort.signal).deps,
+      onEvent: (fn: (ev: string, payload: unknown, wsKey?: string) => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      resolveWorkspaceKey: (url: URL) => url.searchParams.get("workspaceDir") || "",
+      extraRoutes: () => [{ suffix: "/preview", kind: "prefix", handler: () => {} }],
+    });
+
+    expect(host.registered.find((r) => r.path === `${API_PREFIX}/preview`)?.kind).toBe("prefix");
+    const evA = makeResponse();
+    const evB = makeResponse();
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events?workspaceDir=ws-a`), evA.res);
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events?workspaceDir=ws-b`), evB.res);
+
+    for (const fn of listeners) fn("surface.changed", { panels: [] }, "ws-a");
+    expect(evA.body()).toContain("surface.changed");
+    expect(evB.body()).not.toContain("surface.changed");
+    abort.abort();
     bridge.dispose();
   });
 });

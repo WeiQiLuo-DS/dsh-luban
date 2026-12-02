@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 命中项是 vvn RedTeam 单体控制台 client.js（4152 行、自己的 dock 样式与 patch-client-dock.mjs 构建）——与 dsh-workbench-v2 浮层无关：本仓库受 check:parts ≤350 行/片、shell.overlay + settings.section 注入契约、/api/workbench-v2/* 端点约束，只能按源片重写，不能复用 vvn bundle。
 /* Injected stylesheet: glass panels, 300px drawer, cursors, toast. Inline <style> only (no eval). */
 var CSS_TEXT = [
   ".dsh-wb-root{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2147483000;font-family:inherit;color:var(--dsw-alias-label-primary,#1f2329);-webkit-font-smoothing:antialiased}",
@@ -62,7 +61,7 @@ var CSS_TEXT = [
   ".wb-state[data-on=true]{background:rgba(22,163,74,.12);color:#16a34a}",
   ".wb-state[data-on=false]{background:rgba(0,0,0,.06);color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}",
-  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;min-height:64px;background:rgba(255,255,255,.35)}",
+  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;min-height:64px;max-height:260px;overflow-y:auto;background:rgba(255,255,255,.35)}",
   ".wb-col-title{font-size:10px;font-weight:600;margin-bottom:4px;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-ticket{display:block;width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:10px;padding:4px 5px;margin-bottom:3px;cursor:pointer;overflow:hidden}",
   ".wb-ticket[data-sel=true]{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06);color:var(--dsw-alias-label-link,#3370ff)}",

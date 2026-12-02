@@ -5,11 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { KernelRuntime, TimelineEvent } from "../../core/contracts.ts";
 import { createKernel } from "../../core/kernel.ts";
 import { TimelineStore } from "../../core/timeline.ts";
-import {
-  TemporalPulseTracker,
-  formatIdleDuration,
-  temporalPulsePart,
-} from "./index.ts";
+import { TemporalPulseTracker, temporalPulsePart } from "./index.ts";
 
 const tempDirs: string[] = [];
 const kernels: KernelRuntime[] = [];
@@ -42,17 +38,6 @@ const readTimeline = (file: string): TimelineEvent[] => {
 afterEach(async () => {
   while (kernels.length > 0) await kernels.pop()!.dispose();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
-
-describe("formatIdleDuration", () => {
-  it("formats compact human spans", () => {
-    expect(formatIdleDuration(0)).toBe("0s");
-    expect(formatIdleDuration(45_000)).toBe("45s");
-    expect(formatIdleDuration(12 * 60_000)).toBe("12m");
-    expect(formatIdleDuration((3 * 60 + 20) * 60_000)).toBe("3h20m");
-    expect(formatIdleDuration((2 * 24 + 4) * 3600_000)).toBe("2d4h");
-    expect(formatIdleDuration(2 * 24 * 3600_000)).toBe("2d");
-  });
 });
 
 describe("wb_sync", () => {
@@ -97,189 +82,59 @@ describe("wb_sync", () => {
   });
 });
 
-describe("TemporalPulseTracker (visibility)", () => {
-  it("delivers directed and broadcast syncs without leaking DMs or echoing the sender", () => {
+describe("TemporalPulseTracker", () => {
+  it("delivers directed, role-targeted, @all, and broadcast syncs without leaking DMs or self-echoing", () => {
     const dir = makeTemp();
     const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    store.append({
-      kind: "sync",
-      topic: "api",
-      actor: "@worker-1",
-      to: "@worker-2",
-      summary: "Port changed to 4010",
-    });
-    store.append({
-      kind: "sync",
-      topic: "all",
-      actor: "@worker-1",
-      to: "broadcast",
-      summary: "Schema frozen",
-    });
-    store.append({
-      kind: "sync",
-      topic: "self",
-      actor: "@worker-2",
-      to: "broadcast",
-      summary: "Self echo",
-    });
+    store.append({ kind: "sync", topic: "api", actor: "@worker-1", to: "@worker-2", summary: "DM to worker-2" });
+    store.append({ kind: "sync", topic: "role", actor: "@worker-1", to: "@qa", summary: "Targeted to QA role" });
+    store.append({ kind: "sync", topic: "all", actor: "@worker-1", to: "@all", summary: "Broadcast via @all" });
+    store.append({ kind: "sync", topic: "self", actor: "@worker-2", to: "broadcast", summary: "From worker-2" });
+    store.append({ kind: "decision", topic: "ignored", actor: "coordinator", summary: "Non-sync ignored" });
 
     const tracker = new TemporalPulseTracker(store);
-    const worker3 = tracker.buildPulse("@worker-3", new Date("2025-01-01T00:00:00.000Z"));
-    expect(worker3).toContain("<events>");
-    expect(worker3).toContain("Schema frozen");
-    expect(worker3).not.toContain("Port changed to 4010");
-    // "Self echo" is only a self-echo for its sender; other actors still receive the broadcast.
-    expect(worker3).toContain("Self echo");
 
-    const worker2 = tracker.buildPulse("@worker-2", new Date("2025-01-01T00:00:00.000Z"));
-    expect(worker2).toContain("Port changed to 4010");
-    expect(worker2).toContain("Schema frozen");
-    expect(worker2).not.toContain("Self echo");
+    const worker3 = tracker.buildSyncDelta({ sessionId: "s-3", actor: "@worker-3", role: "worker" });
+    expect(worker3).toContain("<sync-pulse>");
+    expect(worker3).toContain("Broadcast via @all");
+    expect(worker3).toContain("From worker-2");
+    expect(worker3).not.toContain("DM to worker-2");
+    expect(worker3).not.toContain("Targeted to QA role");
+    expect(worker3).not.toContain("Non-sync ignored");
+
+    const worker2 = tracker.buildSyncDelta({ sessionId: "s-2", actor: "@worker-2", role: "worker" });
+    expect(worker2).toContain("DM to worker-2");
+    expect(worker2).toContain("Broadcast via @all");
+    expect(worker2).not.toContain("From worker-2");
+
+    const qa = tracker.buildSyncDelta({ sessionId: "qa-sess", actor: "qa-agent", role: "qa" });
+    expect(qa).toContain("Targeted to QA role");
+    expect(qa).toContain("Broadcast via @all");
+    expect(qa).not.toContain("DM to worker-2");
   });
 
-  it("includes project changes from other actors only", () => {
+  it("isolates cursors by sessionId so concurrent workers with identical actor/role never steal messages", () => {
     const dir = makeTemp();
     const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    store.append({ kind: "decision", topic: "auth", actor: "coordinator", summary: "Use tokens" });
-    store.append({ kind: "ticket", topic: "w4", actor: "@worker-1", summary: "Claim W5" });
-    store.append({ kind: "system", topic: "runtime", actor: "system", summary: "Node 24 ready" });
-    store.append({ kind: "lesson", topic: "auth", actor: "coordinator", summary: "Ignored kind" });
+    store.append({ kind: "sync", topic: "spec", actor: "coordinator", to: "broadcast", summary: "Spec v2" });
 
-    const pulse = new TemporalPulseTracker(store).buildPulse(
-      "@worker-2",
-      new Date("2025-01-01T00:00:00.000Z"),
-    );
-    expect(pulse).toContain("Use tokens");
-    expect(pulse).toContain("Claim W5");
-    expect(pulse).toContain("Node 24 ready");
-    expect(pulse).not.toContain("Ignored kind");
-  });
-});
-
-describe("TemporalPulseTracker (cursor & idle anchor)", () => {
-  it("advances the cursor, stays silent on short quiet ticks, and anchors after 5 minutes", () => {
-    const dir = makeTemp();
-    const store = new TimelineStore(join(dir, "timeline.jsonl"));
     const tracker = new TemporalPulseTracker(store);
-    const t0 = new Date("2025-01-01T00:00:00.000Z");
 
-    expect(tracker.buildPulse("@worker-1", t0)).toBe("");
+    const w1First = tracker.buildSyncDelta({ sessionId: "slot-1", actor: "worker.dev", role: "worker" });
+    expect(w1First).toContain("Spec v2");
 
-    store.append({
-      kind: "sync",
-      topic: "api",
-      actor: "@worker-2",
-      to: "broadcast",
-      summary: "Ping",
-    });
+    // Concurrent worker on slot-2 with same actor & role still receives Spec v2
+    const w2First = tracker.buildSyncDelta({ sessionId: "slot-2", actor: "worker.dev", role: "worker" });
+    expect(w2First).toContain("Spec v2");
 
-    const t1 = new Date(t0.getTime() + 60_000);
-    const withEvent = tracker.buildPulse("@worker-1", t1);
-    expect(withEvent).toContain("<events>");
-    expect(withEvent).toContain("Ping");
-    expect(withEvent).toContain('tick="2"');
-    expect(withEvent).toContain('idle="1m"');
+    // Both are now silent (0 bytes) until a new sync arrives
+    expect(tracker.buildSyncDelta({ sessionId: "slot-1", actor: "worker.dev", role: "worker" })).toBe("");
+    expect(tracker.buildSyncDelta({ sessionId: "slot-2", actor: "worker.dev", role: "worker" })).toBe("");
 
-    expect(tracker.buildPulse("@worker-1", new Date(t1.getTime() + 60_000))).toBe("");
-
-    const t2 = new Date(t1.getTime() + 60_000 + 5 * 60_000);
-    expect(tracker.buildPulse("@worker-1", t2)).toBe(
-      '<temporal-pulse tick="4" now="2025-01-01T00:07:00.000Z" idle="5m" />',
-    );
-  });
-
-  it("never redelivers already-seen events", () => {
-    const dir = makeTemp();
-    const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    store.append({
-      kind: "sync",
-      topic: "api",
-      actor: "@worker-2",
-      to: "broadcast",
-      summary: "One shot",
-    });
-    const tracker = new TemporalPulseTracker(store);
-    const t0 = new Date("2025-01-01T00:00:00.000Z");
-    expect(tracker.buildPulse("@worker-1", t0)).toContain("One shot");
-    expect(tracker.buildPulse("@worker-1", new Date(t0.getTime() + 1_000))).toBe("");
-    expect(tracker.buildPulse("@worker-1", new Date(t0.getTime() + 6 * 60_000))).not.toContain(
-      "One shot",
-    );
-  });
-});
-
-describe("TemporalPulseTracker (stale drafts)", () => {
-  it("surfaces drafts open for over 24h and hides them once superseded", () => {
-    const dir = makeTemp();
-    const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    const draft = store.append({
-      kind: "draft",
-      topic: "auth",
-      actor: "coordinator",
-      summary: "Use token auth",
-    });
-    const tracker = new TemporalPulseTracker(store);
-    const recordedAt = Date.parse(draft.recordedAt);
-
-    const early = tracker.buildPulse("@worker-1", new Date(recordedAt + 23 * 3600_000));
-    expect(early).not.toContain("<stale-drafts>");
-
-    const stale = tracker.buildPulse("@worker-1", new Date(recordedAt + 25 * 3600_000));
-    expect(stale).toContain("<stale-drafts>");
-    expect(stale).toContain(`id="${draft.id}"`);
-    expect(stale).toContain("Use token auth");
-    expect(stale).toContain('age="1d1h"');
-
-    store.append({
-      kind: "decision",
-      topic: "auth",
-      actor: "coordinator",
-      summary: "Confirmed token auth",
-      supersedes: draft.id,
-    });
-    const closed = tracker.buildPulse("@worker-1", new Date(recordedAt + 25 * 3600_000 + 1_000));
-    expect(closed).not.toContain("<stale-drafts>");
-    expect(closed).toContain("Confirmed token auth");
-  });
-
-  it("also accepts data.closedDraftId as a close signal", () => {
-    const dir = makeTemp();
-    const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    const draft = store.append({
-      kind: "draft",
-      topic: "ui",
-      actor: "coordinator",
-      summary: "Drawer sketch",
-    });
-    const tracker = new TemporalPulseTracker(store);
-    const recordedAt = Date.parse(draft.recordedAt);
-
-    store.append({
-      kind: "system",
-      topic: "ui",
-      actor: "coordinator",
-      summary: "Draft closed",
-      data: { closedDraftId: draft.id },
-    });
-    const pulse = tracker.buildPulse("@worker-1", new Date(recordedAt + 25 * 3600_000));
-    expect(pulse).not.toContain("<stale-drafts>");
-  });
-
-  it("honors a custom staleDraftMs threshold", () => {
-    const dir = makeTemp();
-    const store = new TimelineStore(join(dir, "timeline.jsonl"));
-    const draft = store.append({
-      kind: "draft",
-      topic: "api",
-      actor: "coordinator",
-      summary: "Old decision",
-    });
-    const tracker = new TemporalPulseTracker(store, { staleDraftMs: 60_000 });
-    const pulse = tracker.buildPulse(
-      "@worker-1",
-      new Date(Date.parse(draft.recordedAt) + 2 * 60_000),
-    );
-    expect(pulse).toContain("<stale-drafts>");
+    // Targeted by sessionId
+    store.append({ kind: "sync", topic: "fix", actor: "coordinator", to: "@slot-2", summary: "Fix slot-2 only" });
+    expect(tracker.buildSyncDelta({ sessionId: "slot-1", actor: "worker.dev", role: "worker" })).toBe("");
+    expect(tracker.buildSyncDelta({ sessionId: "slot-2", actor: "worker.dev", role: "worker" })).toContain("Fix slot-2 only");
   });
 
   it("wires onToolResult with zero-byte idle delta and delivers only unread wb_sync messages", async () => {
@@ -288,19 +143,17 @@ describe("TemporalPulseTracker (stale drafts)", () => {
     const hooks = kernel.getChassis().getToolResultHooks?.() ?? [];
     expect(hooks).toHaveLength(1);
 
-    // Silent when no unread sync events exist (0 bytes — clock belongs to DSH native dsh-time-context)
-    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" })).toBe("");
+    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", role: "qa", toolName: "read" })).toBe("");
 
     await kernel.handleTool(
       "wb_sync",
       { to: "@qa", topic: "ready", message: "Worktree build green" },
       { actor: "@worker-1", role: "worker" },
     );
-    const delta = await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" });
+    const delta = await hooks[0]({ sessionId: "s1", actor: "@qa", role: "qa", toolName: "read" });
     expect(delta).toContain("<sync-pulse>");
     expect(delta).toContain("Worktree build green");
-    expect(delta).not.toContain("now=");
-    // Already read -> 0 bytes again
-    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", toolName: "read" })).toBe("");
+    expect(delta).not.toContain("<temporal-pulse");
+    expect(await hooks[0]({ sessionId: "s1", actor: "@qa", role: "qa", toolName: "read" })).toBe("");
   });
 });

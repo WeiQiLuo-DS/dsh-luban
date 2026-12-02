@@ -1,7 +1,7 @@
 /**
- * The only persisted state for session-orchestrator:
- * `.workbench/sessions.json` maps sessionId -> { roleId, model snapshot, boundAt }.
- * Writes are atomic (same-directory temp file + rename); corrupt files degrade to empty.
+ * Persisted state for session-orchestrator: `.workbench/sessions.json`.
+ * Tracks host coordinator attachment and slot-pinned worker sessions.
+ * Writes are atomic; lock timeout throws instead of breaking the lock.
  */
 import {
   closeSync,
@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -16,76 +17,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { RoleProvider } from "../../core/contracts.ts";
-import type { SessionRecord } from "./types.ts";
+import {
+  normalizeModel,
+  parseSessionState,
+  timeOf,
+  toSessionRecord,
+  type RoleModel,
+  type SessionBinding,
+  type SessionState,
+} from "./state-model.ts";
 
-export type RoleModel = NonNullable<RoleProvider["runtime"]["model"]>;
-
-export interface SessionBinding {
-  roleId: string;
-  model: RoleModel | null;
-  boundAt: string;
-}
-
-export interface SessionState {
-  schemaVersion: 1;
-  sessions: Record<string, SessionBinding>;
-}
-
-/** Project a binding into the public record shape (model snapshot stays immutable). */
-export function toSessionRecord(
-  binding: SessionBinding,
-  sessionId: string,
-  driverId?: string,
-): SessionRecord {
-  return {
-    roleId: binding.roleId,
-    sessionId,
-    ...(driverId ? { driverId } : {}),
-    model: binding.model ? { ...binding.model } : null,
-  };
-}
-
-/** Accept only a complete model object; never invent a provider/model name. */
-export function normalizeModel(value: unknown): RoleModel | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.model !== "string" || !raw.model.trim()) return undefined;
-  const model: RoleModel = { model: raw.model.trim() };
-  if (typeof raw.provider === "string" && raw.provider.trim()) model.provider = raw.provider.trim();
-  if (typeof raw.reasoningEffort === "string" && raw.reasoningEffort.trim()) {
-    model.reasoningEffort = raw.reasoningEffort.trim();
-  }
-  return model;
-}
-
-function parseState(raw: unknown): SessionState {
-  const sessions: Record<string, SessionBinding> = {};
-  const source =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>).sessions
-      : undefined;
-  if (!source || typeof source !== "object" || Array.isArray(source)) {
-    return { schemaVersion: 1, sessions };
-  }
-  for (const [sessionId, entry] of Object.entries(source as Record<string, unknown>)) {
-    if (!sessionId.trim() || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const record = entry as Record<string, unknown>;
-    if (typeof record.roleId !== "string" || !record.roleId.trim()) continue;
-    if (typeof record.boundAt !== "string" || !record.boundAt.trim()) continue;
-    sessions[sessionId] = {
-      roleId: record.roleId.trim(),
-      model: normalizeModel(record.model) ?? null,
-      boundAt: record.boundAt,
-    };
-  }
-  return { schemaVersion: 1, sessions };
-}
-
-function timeOf(binding: SessionBinding): number {
-  const value = Date.parse(binding.boundAt);
-  return Number.isFinite(value) ? value : 0;
-}
+export { normalizeModel, toSessionRecord };
+export type { RoleModel, SessionBinding, SessionState };
 
 export class SessionStateStore {
   readonly path: string;
@@ -107,7 +50,7 @@ export class SessionStateStore {
       return this.state;
     }
     try {
-      this.state = parseState(JSON.parse(readFileSync(this.path, "utf8").replace(/^\uFEFF/, "")));
+      this.state = parseSessionState(JSON.parse(readFileSync(this.path, "utf8").replace(/^\uFEFF/, "")));
     } catch (error) {
       this.loadError = error instanceof Error ? error.message : String(error);
       this.state = { schemaVersion: 1, sessions: {} };
@@ -115,12 +58,11 @@ export class SessionStateStore {
     return this.state;
   }
 
-  /** Reload latest cross-process state from disk (call inside withLock). */
   reload(): SessionState {
     return this.load(true);
   }
 
-  /** Cross-process workspace lock preventing concurrent double-spawn & rename races. */
+  /** Cross-process workspace lock; throws on timeout instead of breaking the lock. */
   async withLock<T>(work: () => Promise<T>, timeoutMs = 4_000): Promise<T> {
     const lockPath = `${this.path}.lock`;
     mkdirSync(dirname(this.path), { recursive: true });
@@ -141,7 +83,9 @@ export class SessionStateStore {
         } catch {
           continue;
         }
-        if (Date.now() >= deadline) break;
+        if (Date.now() >= deadline) {
+          throw new Error(`获取会话状态锁超时（${timeoutMs}ms）：${lockPath}`);
+        }
         await new Promise((res) => setTimeout(res, 15 + Math.floor(Math.random() * 25)));
       }
     }
@@ -156,24 +100,32 @@ export class SessionStateStore {
     }
   }
 
-  get error(): string | undefined {
-    return this.loadError;
+  get error(): string | undefined { return this.loadError; }
+  isHostAttached(): boolean { const s = this.load(); return Boolean(s.hostAttached || s.hostSessionId); }
+  getHostSessionId(): string | undefined { return this.load().hostSessionId; }
+
+  setHostSession(sessionId: string): void {
+    const state = this.load();
+    state.hostSessionId = sessionId;
+    state.hostAttached = true;
   }
 
   snapshot(): Record<string, SessionBinding> {
     return Object.fromEntries(
       Object.entries(this.load().sessions).map(([sessionId, binding]) => [
         sessionId,
-        { ...binding, model: binding.model ? { ...binding.model } : null },
+        {
+          ...binding,
+          model: binding.model ? { ...binding.model } : null,
+          ...(binding.completedTickets ? { completedTickets: [...binding.completedTickets] } : {}),
+          ...(binding.pendingQueue ? { pendingQueue: [...binding.pendingQueue] } : {}),
+        },
       ]),
     );
   }
 
-  getSession(sessionId: string): SessionBinding | undefined {
-    return this.load().sessions[sessionId];
-  }
+  getSession(sessionId: string): SessionBinding | undefined { return this.load().sessions[sessionId]; }
 
-  /** The newest binding for a role is that role's active session. */
   findForRole(roleId: string): { sessionId: string; binding: SessionBinding } | undefined {
     let active: { sessionId: string; binding: SessionBinding } | undefined;
     for (const [sessionId, binding] of Object.entries(this.load().sessions)) {
@@ -183,17 +135,73 @@ export class SessionStateStore {
     return active;
   }
 
-  /** Add a binding unless the same session is already bound (idempotent). */
+  listWorkers(): Array<{ sessionId: string; binding: SessionBinding }> {
+    return Object.entries(this.load().sessions)
+      .filter(([, b]) => Boolean(b.slotId))
+      .map(([sessionId, binding]) => ({ sessionId, binding }));
+  }
+
+  busyWorkers(): Array<{ sessionId: string; binding: SessionBinding }> {
+    return this.listWorkers().filter(({ binding }) => binding.status === "busy");
+  }
+
+  nextSlotId(workspaceDir: string): string {
+    let max = 0;
+    for (const { binding } of this.listWorkers()) {
+      const m = /^slot-(\d+)$/.exec(binding.slotId ?? "");
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    const wtRoot = join(workspaceDir, ".worktrees");
+    if (existsSync(wtRoot)) {
+      try {
+        for (const name of readdirSync(wtRoot)) {
+          const m = /^slot-(\d+)$/.exec(name);
+          if (m) max = Math.max(max, Number(m[1]));
+        }
+      } catch { /* ignore */ }
+    }
+    return `slot-${max + 1}`;
+  }
+
+  findActiveWorkerForTicket(ticketId: string): { sessionId: string; binding: SessionBinding } | undefined {
+    for (const entry of this.listWorkers()) {
+      if (entry.binding.status === "busy" && entry.binding.activeTicketId === ticketId) return entry;
+    }
+    return undefined;
+  }
+
+  findWorkerByTicket(ticketId: string): { sessionId: string; binding: SessionBinding } | undefined {
+    for (const entry of this.listWorkers()) {
+      const b = entry.binding;
+      if (b.activeTicketId === ticketId || b.completedTickets?.includes(ticketId) || b.pendingQueue?.includes(ticketId)) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  findLastCompletedWorker(roleId?: string): { sessionId: string; binding: SessionBinding } | undefined {
+    const candidates = this.listWorkers()
+      .filter(({ binding }) => (binding.completedTickets?.length ?? 0) > 0 && (!roleId || binding.roleId === roleId))
+      .sort((a, b) => {
+        if (a.binding.status === "idle" && b.binding.status !== "idle") return -1;
+        if (a.binding.status !== "idle" && b.binding.status === "idle") return 1;
+        return timeOf(b.binding) - timeOf(a.binding);
+      });
+    return candidates[0];
+  }
+
   bind(
     sessionId: string,
     roleId: string,
     model: RoleModel | undefined,
+    extra: Partial<Omit<SessionBinding, "roleId" | "model" | "boundAt">> = {},
   ): { binding: SessionBinding; created: boolean } {
     const state = this.load();
     const existing = state.sessions[sessionId];
     if (existing) {
       if (existing.roleId !== roleId) {
-        throw new Error(`Session "${sessionId}" is already bound to role "${existing.roleId}"`);
+        throw new Error(`会话 "${sessionId}" 已绑定到角色 "${existing.roleId}"`);
       }
       return { binding: existing, created: false };
     }
@@ -201,12 +209,19 @@ export class SessionStateStore {
       roleId,
       model: model ? { ...model } : null,
       boundAt: new Date().toISOString(),
+      ...extra,
     };
     state.sessions[sessionId] = binding;
     return { binding, created: true };
   }
 
-  /** Backfill model snapshot on an existing binding whose model was previously null (R3). */
+  updateSession(sessionId: string, patch: Partial<SessionBinding>): boolean {
+    const existing = this.load().sessions[sessionId];
+    if (!existing) return false;
+    Object.assign(existing, patch);
+    return true;
+  }
+
   backfillModel(sessionId: string, model: RoleModel | undefined): boolean {
     if (!model) return false;
     const existing = this.load().sessions[sessionId];
@@ -215,7 +230,6 @@ export class SessionStateStore {
     return true;
   }
 
-  /** Atomic write with Windows EPERM/EBUSY retry and copy fallback (R1). */
   save(): void {
     const dir = dirname(this.path);
     mkdirSync(dir, { recursive: true });

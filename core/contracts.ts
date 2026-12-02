@@ -4,6 +4,28 @@
  * Zero external runtime dependencies.
  */
 
+export { resolveDshRoot, resolveWorkbenchHome } from "./dsh-home.ts";
+
+export interface HostApprovalRequest {
+  sessionId?: string;
+  toolName: string;
+  callId: string;
+  reason: string;
+  rawInput?: Record<string, unknown>;
+  isDangerous: boolean;
+  signal?: AbortSignal;
+}
+
+export type HostApprovalDecision = "approved" | "rejected" | "cancelled" | "unavailable" | "policy-never";
+export type HostApprovalHandler = (req: HostApprovalRequest) => Promise<HostApprovalDecision>;
+
+export interface ToolGuardContext {
+  roleCategory?: "coordinator" | "worker" | "qa";
+  workspaceDir?: string;
+  requestApproval?: HostApprovalHandler;
+  signal?: AbortSignal;
+}
+
 export interface PanelProvider {
   id: string;
   title: string;
@@ -85,7 +107,7 @@ export interface IsolationHandle {
 export interface IsolationDriver {
   id: string;
   isAvailable: (workspaceDir: string) => Promise<boolean>;
-  prepare: (ticketId: string, workspaceDir: string) => Promise<IsolationHandle>;
+  prepare: (ticketId: string, workspaceDir: string, opts?: { targetWorkDir?: string }) => Promise<IsolationHandle>;
   diff: (workDir: string) => Promise<string>;
   merge: (workDir: string, workspaceDir: string) => Promise<void>;
   cleanup: (workDir: string) => Promise<void>;
@@ -152,7 +174,7 @@ export interface WorkbenchToolDef {
   parameters: Record<string, ToolParamSpec>;
   execute: (
     args: Record<string, unknown>,
-    callCtx: { actor?: string; role?: string; workspaceDir: string },
+    callCtx: { actor?: string; role?: string; sessionId?: string; cwd?: string; workspaceDir: string },
   ) => Promise<unknown>;
 }
 
@@ -194,6 +216,7 @@ export type RouteHandler = (ctx: HttpRouteContext) => Promise<void> | void;
 export interface RegisteredRoute {
   suffix: string;
   handler: RouteHandler;
+  kind?: "exact" | "prefix";
 }
 
 export interface ToolResultContext {
@@ -213,6 +236,8 @@ export interface WorkerPrepInput {
   roleId: string;
   isolation: string;
   workspaceDir: string;
+  slotDir?: string;
+  reuseFrom?: string;
 }
 
 export interface WorkerPrepResult {
@@ -220,11 +245,32 @@ export interface WorkerPrepResult {
   driverId: string;
   branch?: string;
   meta?: Record<string, unknown>;
+  cleanup?: () => Promise<void>;
 }
 
 export type WorkerPrepHook = (
   input: WorkerPrepInput,
 ) => Promise<WorkerPrepResult | undefined> | WorkerPrepResult | undefined;
+
+export interface TicketFinalizeInput {
+  ticketId: string;
+  workspaceDir: string;
+  ticketDir: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface TicketFinalizeResult {
+  ok: boolean;
+  merged?: boolean;
+  conflict?: boolean;
+  branch?: string;
+  workDir?: string;
+  detail?: string;
+}
+
+export type TicketFinalizeHook = (
+  input: TicketFinalizeInput,
+) => Promise<TicketFinalizeResult | undefined>;
 
 export interface WorkbenchChassis {
   readonly signal: AbortSignal;
@@ -235,14 +281,17 @@ export interface WorkbenchChassis {
   registerIsolation: (driver: IsolationDriver) => void;
   registerKnowledge: (source: KnowledgeSource) => void;
   registerTool: (tool: WorkbenchToolDef) => void;
+  unregisterTool?: (name: string) => void;
   contributeState?: (key: string, fn: () => unknown) => void;
   getStateContributions?: () => Record<string, () => unknown>;
-  registerRoute?: (suffix: string, handler: RouteHandler) => void;
+  registerRoute?: (suffix: string, handler: RouteHandler, opts?: { kind?: "exact" | "prefix" }) => void;
   getRoutes?: () => RegisteredRoute[];
   onToolResult?: (hook: ToolResultHook) => () => void;
   getToolResultHooks?: () => ToolResultHook[];
   onPrepareWorker?: (hook: WorkerPrepHook) => () => void;
   getWorkerPrepHooks?: () => WorkerPrepHook[];
+  onFinalizeTicket?: (hook: TicketFinalizeHook) => () => void;
+  getFinalizeTicketHooks?: () => TicketFinalizeHook[];
   emit: (event: string, payload: unknown) => void;
   on: (event: string, listener: (payload: unknown) => void) => () => void;
   getPanels: () => PanelProvider[];
@@ -261,7 +310,7 @@ export interface KernelRuntime {
   handleTool: (
     name: string,
     args: Record<string, unknown>,
-    callCtx?: { actor?: string; role?: string },
+    callCtx?: { actor?: string; role?: string; sessionId?: string; cwd?: string },
   ) => Promise<unknown>;
   listParts: () => MountedPartReport[];
   getChassis: () => WorkbenchChassis;

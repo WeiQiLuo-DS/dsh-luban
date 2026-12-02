@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, isAbsolute, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import type { RouteHandler, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 import type { BlueprintStore } from "./blueprint.ts";
 
@@ -18,6 +18,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
 };
 
 /** Project open (unclosed) scratchpad drafts directly from timeline.jsonl. */
@@ -49,9 +50,45 @@ function isContained(rootDir: string, candidatePath: string): boolean {
   return normFull.startsWith(prefix);
 }
 
+function hasUnsafeSegment(raw: string): boolean {
+  return raw.includes("\0") || raw.split(/[\\/]/).some((seg) => seg === "..");
+}
+
+function parsePreviewTail(pathname: string, versions: readonly { versionId: string }[]): {
+  pathVersionId?: string;
+  pathAsset?: string;
+  malformed?: boolean;
+  traversal?: boolean;
+} {
+  const idx = pathname.indexOf("/preview");
+  if (idx < 0) return {};
+  const tail = pathname.slice(idx + "/preview".length);
+  if (!tail || tail === "/") return {};
+  const segments = tail.slice(1).split("/").filter(Boolean);
+  if (segments.length === 0) return {};
+  const decoded: string[] = [];
+  for (const seg of segments) {
+    try {
+      const value = decodeURIComponent(seg);
+      if (hasUnsafeSegment(value) || value.includes("\\")) return { traversal: true };
+      decoded.push(value);
+    } catch {
+      return { malformed: true };
+    }
+  }
+  if (versions.some((v) => v.versionId === decoded[0])) {
+    return {
+      pathVersionId: decoded[0],
+      ...(decoded.length > 1 ? { pathAsset: decoded.slice(1).join("/") } : {}),
+    };
+  }
+  return { pathAsset: decoded.join("/") };
+}
+
 /**
  * Safe read-only preview endpoint (`GET /api/workbench-v2/preview?versionId=...`).
- * Serves ONLY registered preview versions contained inside workspaceDir.
+ * Serves registered preview entries and relative static assets inside the preview
+ * directory while strictly blocking directory traversal outside workspaceDir/preview.
  */
 export function createPreviewRouteHandler(
   workspaceDir: string,
@@ -67,31 +104,60 @@ export function createPreviewRouteHandler(
     const method = (httpReq?.method ?? "GET").toUpperCase();
     if (method !== "GET") {
       httpRes.setHeader?.("allow", "GET");
-      sendStatus(httpRes, 405, `Method ${method} not allowed`);
+      sendStatus(httpRes, 405, `不允许使用 ${method} 方法访问预览路由`);
       return;
     }
 
     const state = blueprint.loadPreview();
-    const requestedId = url.searchParams.get("versionId")?.trim() || "";
+    const tail = parsePreviewTail(url.pathname, state.versions);
+    if (tail.traversal) {
+      sendStatus(httpRes, 403, "禁止越权访问预览目录之外的路径");
+      return;
+    }
+    if (tail.malformed) {
+      sendStatus(httpRes, 400, "非法的预览资源路径编码");
+      return;
+    }
+
+    const requestedId = url.searchParams.get("versionId")?.trim() || tail.pathVersionId || "";
     const targetId = requestedId || state.approvedVersionId || state.currentVersionId || state.versions.at(-1)?.versionId || "";
     const version = targetId ? state.versions.find((v) => v.versionId === targetId) : undefined;
     if (!version) {
-      sendStatus(httpRes, 404, targetId ? `Preview version not found: ${targetId}` : "No registered preview version");
+      sendStatus(httpRes, 404, targetId ? `未找到预览版本：${targetId}` : "当前尚未注册任何预览版本");
       return;
     }
 
     const rawPath = version.filePath.trim();
     if (!rawPath || /^https?:\/\//i.test(rawPath)) {
-      sendStatus(httpRes, 400, "External URL previews are not served through local /preview");
+      sendStatus(httpRes, 400, "外部 URL 预览不通过本地 /preview 路由提供");
       return;
     }
-    const resolved = isAbsolute(rawPath) ? resolve(rawPath) : resolve(workspaceDir, rawPath);
-    if (!isContained(workspaceDir, resolved)) {
-      sendStatus(httpRes, 403, "Preview file escapes workspace boundary");
+    const entryResolved = isAbsolute(rawPath) ? resolve(rawPath) : resolve(workspaceDir, rawPath);
+    if (!isContained(workspaceDir, entryResolved)) {
+      sendStatus(httpRes, 403, "预览文件路径越出工作区边界");
       return;
     }
+
+    const queryAsset = url.searchParams.get("asset")?.trim() || url.searchParams.get("file")?.trim() || "";
+    const relAsset = queryAsset || tail.pathAsset || "";
+    let resolved = entryResolved;
+    if (relAsset) {
+      if (isAbsolute(relAsset) || hasUnsafeSegment(relAsset)) {
+        sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
+        return;
+      }
+      const entryDir = existsSync(entryResolved) && statSync(entryResolved).isDirectory()
+        ? entryResolved
+        : dirname(entryResolved);
+      resolved = resolve(entryDir, relAsset);
+      if (!isContained(entryDir, resolved) || !isContained(workspaceDir, resolved)) {
+        sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
+        return;
+      }
+    }
+
     if (!existsSync(resolved) || !statSync(resolved).isFile()) {
-      sendStatus(httpRes, 404, `Preview file missing on disk: ${rawPath}`);
+      sendStatus(httpRes, 404, `磁盘上未找到预览文件：${relAsset || rawPath}`);
       return;
     }
 

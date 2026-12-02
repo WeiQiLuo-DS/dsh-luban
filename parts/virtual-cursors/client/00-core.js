@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与命中的 vvn RedTeam client.js 无关（那是单体 dock 控制台）；本片是 dsh-workbench-v2 浮层的共享常量/纯函数层，供后续 UI 源片在同一 factory 闭包内使用。
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -7,6 +6,7 @@ var URLS = {
   parts: API + "/parts",
   toggle: API + "/parts/toggle",
   config: API + "/config",
+  refreshModels: API + "/refresh-models",
   bind: API + "/bind",
   surface: API + "/surface",
   tool: API + "/tool",

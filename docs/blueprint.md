@@ -47,8 +47,8 @@
 | 能力领域 | DSH 原生已有能力（直接复用，不重造） | 工作台真正不可替代的职责（只做这部分） |
 |---|---|---|
 | **时间上下文** | `dsh-time-context`（每轮尾部原生报时与间隔） | `temporal-pulse` **去掉重复报时**；挂 DSH 原生 `tools/post-execute`（`additionalContexts`），**仅在有新 `wb_sync` 跨代理消息时尾挂 2 行增量，平时 0 字节** |
-| **上下文压缩与长对话** | `dsh-compaction-basic` + `dsh-token-meter`（原生原地压缩，不断裂聊天窗） | **`session-rotation` 退让**：绝不偷偷在 65% 水位抽走人类正在看的聊天窗口；仅保留阶段/新工单净脑启动包生成辅助 |
-| **防死循环与输出溢写** | `dsh-repeat-tool-reminder` + `dsh-spill-policy` | `execution-guard` **去掉重复调用计数**，只死守 DSH 没有的 2 条纯金硬线：**① 一刀切防误杀软件（必报人类）② 写前真语法检查**；`worktree-isolation` 专注隔离与合入 |
+| **上下文压缩与长对话** | `dsh-compaction-basic` + `dsh-token-meter`（原生原地压缩，不断裂聊天窗） | 彻底删除冗余 `session-rotation`，交由 `dsh-compaction-basic` 与 `session-orchestrator` 按需从磁盘真值恢复，并支持 `reuseFrom` 槽位锚定热复用 |
+| **防死循环与输出溢写** | `dsh-repeat-tool-reminder` + `dsh-spill-policy` | `execution-guard` **去掉重复计数与步数熔断**，只守真实宿主审批拦截杀进程、QA 禁读源码防火墙与写前真语法检查（`ELECTRON_RUN_AS_NODE=1`）；`worktree-isolation` 专注隔离与先合后结 |
 | **多代理编排与权限** | `sessionController`、`tools.restrict`、`systemPrompt.section`、`ctx.llm.registerAdapter` | 角色边界树（含禁 Worker/QA 弹窗打扰人类）、双轨工单（`quick` + `dispatch`）、Worktree 先验后合、黑盒 QA 验收门禁、免 API 外部 CLI 路由与 MCP 反哺 |
 | **桌面呈现与个人外骨** | `shell.overlay`、`settings.section`、`webServer` | 4 块真数据浮窗 + 实时干预 + 虚拟光标、单文件热收录（`dropin-parts`）、持久 Python（`wb_python`）、纯文本可检索知识库（`wb_vault`） |
 
@@ -66,7 +66,7 @@
 
 ### 2. 零件自组装生命周期插槽（消灭「单测全绿、宿主 0 调用」的孤岛）
 
-> **修正的真机隐患**：旧版 `core/contracts.ts` 只定义了 Provider 注册口（只画了插头），没定义宿主消费口（没画插座），导致 `worktree-isolation`、`knowledge-vault`、`temporal-pulse`、`session-rotation` 成为 4 个 0 调用孤岛；同时 `core/entry.ts` 硬编码 `/state` 漏掉了 `tickets`/`blueprint`/`previews`，迫使前端 `T-0001` 自己搭了假后端 `tools/ui-harness/server.mjs`。
+> **修正的真机隐患**：旧版 `core/contracts.ts` 只定义了 Provider 注册口（只画了插头），没定义宿主消费口（没画插座），导致 `worktree-isolation`、`knowledge-vault`、`temporal-pulse` 等成为 0 调用孤岛；同时 `core/entry.ts` 硬编码 `/state` 漏掉了 `tickets`/`blueprint`/`previews`。
 
 底板（`core/contracts.ts` + `loader/index.js`）一次性桥接以下 **5 个通用宿主插槽**，每个零件挂载时自己长进活插件、停用时随 `AbortSignal` 干净退场（零手工胶水）：
 
@@ -116,8 +116,8 @@ flowchart LR
 
     subgraph Agents["3. 能力封闭的三角色协作"]
         Coord["主控路由（DSH 原生或免 API 外部 CLI）\nwb_ticket(quick/dispatch) / wb_plan / wb_surface / wb_sync / wb_vault"]
-        Work["并行执行代理 Worker × N（Flash Max）\n隔离 worktree 或 wb_python · 出口 wb_submit"]
-        QA["黑盒 QA 验收代理（Flash Max）\n禁读源码 · 验 worktree/候选真产物 · 出口 wb_review"]
+        Work["并行执行代理 Worker × N\n槽位隔离 worktree(.worktrees/slot-N) + reuseFrom 热复用 · 出口 wb_submit"]
+        QA["黑盒 QA 验收代理\n禁读源码 · 验 worktree/候选真产物 + 判滑坡缺口 + 写 wb_vault · 出口 wb_review"]
     end
 
     UI <-->|"真值 /state + /preview + /tool + 全量 SSE"| Shell
@@ -137,8 +137,8 @@ flowchart LR
 
 | 轨道 | 入口 | 适用场景 | 流程与约束 |
 |---|---|---|---|
-| **轻量快单（Quick Track）** | `wb_ticket({ action: "quick", title, goal, roleId, verifyHint? })` | 80% 日常中小改动、修 Bug、单模块脚本/数据分析 | **1 步直派**，无需先走 `draft → preview → approve → commit` 四道仪式；直接落盘 `tickets/backlog/<id>/` 并 `steer` 推给 Flash Max Worker，同样享受隔离目录、实时干预与独立验收 |
-| **大工程蓝图单（Blueprint Track）** | `wb_plan(draft → preview → commit)` + `wb_ticket({ action: "dispatch", nodeId, roleId })` | 复杂多模块工程、界面重构、需要人类先拍板视觉原型 | 锁死「形状 / 图景 / 功能」三面正向边界 + 定稿原型直链，引擎从磁盘零转述机械装配进工单 |
+| **轻量快单（Quick Track）** | `wb_ticket({ action: "quick", title, goal, roleId, verifyHint?, reuseFrom? })` | 80% 日常中小改动、修 Bug、单模块脚本/数据分析 | **1 步直派**，无需先走 `draft → preview → approve → commit` 四道仪式；直接落盘 `tickets/backlog/<id>/` 并按槽位并发调度（支持 `reuseFrom` 复用热上下文 Worker） |
+| **大工程蓝图单（Blueprint Track）** | `wb_plan(draft → preview → commit)` + `wb_ticket({ action: "dispatch", nodeId, roleId, reuseFrom? })` | 复杂多模块工程、界面重构、需要人类先拍板视觉原型 | 锁死「形状 / 图景 / 功能」三面正向边界 + 定稿原型直链，引擎从磁盘零转述机械装配进工单 |
 
 > **关键分权**：无论哪种轨道，主控只锁**外部可观测目标与边界（What）**，不替现场 Worker 瞎写内部实现（How）；Worker 发现前提不合理可通过 `wb_sync` 反提案。
 
@@ -147,11 +147,11 @@ flowchart LR
 彻底解决「Worker 改在 worktree 里，QA 到底验旧代码还是污染主仓」及「并行单合入冲突」两大物理悖论：
 
 1. **普通代码工程（95% 场景）**：
-   - 并行 Worker 各自在 `.worktrees/<ticketId>` 施工，并在 `usage-guide.md` 中写明**该 worktree 下的真实启动/运行验证入口**；
-   - 黑盒 QA 直接对着该 worktree 的真实运行产物验真（**既测到最新改动，又 0 污染主仓**）；
-   - QA 判 `pass` 后，引擎自动执行串行合入锁 + `git merge --no-commit --no-ff` **干跑冲突检测**：
-     - **无冲突** → 原子提交合入主仓并清理 worktree，归档 `tickets/done/<id>/`；
-     - **有冲突** → 立即 `git merge --abort` 回退主仓保持 100% 干净，并在时间轴记录冲突文件清单推回主控处理（绝不把冲突标记炸进主仓）。
+   - 并行 Worker 各自在槽位锚定工作区 `.worktrees/slot-<N>` 施工（支持 `reuseFrom` 重挂载复用热 Worker 上下文），并在 `usage-guide.md` 中写明**该 worktree 下的真实启动/运行验证入口**；
+   - 黑盒 QA 直接对着该 worktree 的真实运行产物验真（**既测到最新改动，又 0 污染主仓**），对照蓝图核查是否滑坡降级及缺口，并将跨单经验写入 `wb_vault`；
+   - QA 判 `pass` 后，`blackbox-qa` 通过 `onFinalizeTicket` 先同步执行串行合入锁 + `git merge --no-commit --no-ff` **干跑冲突检测**：
+     - **无冲突** → 原子提交合入主仓并清理 `.worktrees/slot-<N>`，确认合入成功后再归档 `tickets/done/<id>/`（并唤醒队列下一单）；
+     - **有冲突** → 立即 `git merge --abort` 回退主仓保持 100% 干净，保留现场与 `in-review/<id>/` 状态并在时间轴记录冲突清单推回主控处理。
 2. **自举修改工作台自身 / DSH 插件（高敏场景）**：
    - Worker 在 `.worktrees/<ticketId>` 修改并构建独立候选产物 `dist/releases/candidate-<ticketId>/kernel.mjs`（不动主仓源码）；
    - 黑盒 QA 验证候选包真实启动与真接口行为；
@@ -221,10 +221,10 @@ flowchart LR
 2. **`worktree-isolation` 经 `onPrepareWorker` 接入 `session-orchestrator`**，落地「QA 验 worktree 真产物 → 判 `pass` 后 `git merge --no-commit` 干跑防冲突 → 原子合入主仓」；
 3. **`knowledge-vault` 挂载即注册原生 `wb_vault` 工具**；
 4. **`temporal-pulse` 减掉重复报时，经 DSH 原生 `tools/post-execute` 只在有未读 `wb_sync` 时尾挂增量**；
-5. **`session-rotation` 退让给 DSH 原生压缩（停止抽走人类主控窗口）**；`execution-guard` 去掉重复调用计数，只守防误杀与语法两道硬线；
-6. **真机验收标准**：在真实 DSH 桌面端并发派发 2 张轻量快单给 Flash Max Worker，实测独立 worktree 零互踩、QA 验真并安全合入、`wb_vault` 可查可写、`wb_sync` 跨代理自动送达。
+5. **精简至 13 个零耦合零件**：删除退役的 `session-rotation`、旧 `stream-session` 协议及防空转计数补丁，`execution-guard` 专注真实宿主审批拦截杀进程、QA 源码物理防火墙与写前真语法检查；
+6. **真机验收标准**：在真实 DSH 桌面端并发派发 2 张轻量快单，实测槽位隔离 `worktree` 零互踩、`reuseFrom` 热复用续单、QA 验真并先合后结、`wb_vault` 可查可写、`wb_sync` 跨代理按会话精准送达。
 
 ### 第 3 刀：`external-router` 原地升级为通用 ACP Client 插槽（USB-C 白盒全模态直连）
-1. 将 `parts/external-router/` 从私有 `stream-json` 文本转发升级为零依赖标准 JSON-RPC 2.0 ACP Client（默认自动探测本机 `agy acp`，支持用户填任意 `xxx acp` 启动命令）；
-2. 打通 `initialize` 能力协商（点亮 `image` 模态贴图）、`session/new.mcpServers` 零污染自动挂 `dsh-workbench-v2`、`session/update` 实时思维链与工具过程白盒流、`session/request_permission` 透传 DSH 原生审批卡片、以及 `session/cancel` 中断；
-3. **真机验收标准**：在真实 DSH 桌面端选 `Antigravity ACP`，实测直接贴图提问、实时看见思考与搜索调用过程、点击审批/停止生效，并一键调用 `wb_ticket(quick)` 派单给原生 Flash Max Worker。
+1. 将 `parts/external-router/` 从私有 `stream-json` 文本转发升级为零依赖标准 JSON-RPC 2.0 ACP Client（默认自动探测本机 `agy acp`，支持用户填任意自定义 ACP 启动命令）；
+2. 打通 `initialize` 能力协商（点亮 `image` 模态贴图）、`session/new.mcpServers` 零污染自动挂 `dsh-workbench-v2`、零后台轮询的 `acp-models.json` 模型目录、`session/update` 实时思维链与工具过程白盒流、`session/request_permission` 透传 DSH 原生审批卡片、以及 `session/cancel` 中断；
+3. **真机验收标准**：在真实 DSH 桌面端选外部 ACP 模型，实测直接贴图提问、实时看见思考与搜索调用过程、点击审批/停止生效，并一键调用 `wb_ticket(quick)` 派单给原生执行代理。

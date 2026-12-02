@@ -1,6 +1,9 @@
-// REUSE-JUSTIFICATION: 与 vvn 无关；本片是本仓库虚拟光标前端渲染（语义锚点 + 彩色名称胶囊 + CSS 弹簧曲线），对齐沙盘 Figma 式光标。
 /* Figma-style agent cursors: semantic anchor lookup, colored name capsule, CSS spring transition. */
 function cursorLayer(state) {
+  var parts = state.parts || [];
+  for (var i = 0; i < parts.length; i += 1) {
+    if (parts[i] && parts[i].id === "virtual-cursors" && parts[i].status === "disabled") return null;
+  }
   var now = Date.now();
   var list = Object.keys(state.cursors)
     .map(function (id) { return state.cursors[id]; })

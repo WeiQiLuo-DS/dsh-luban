@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 无关；本片是 dsh-workbench-v2 的 300px 右下角抽屉选单，对齐定稿沙盘 .drawer-popover 结构，不接受四宫格大弹窗形态。
 /* Bottom-right capsule + 300px drawer menu (core tiles, external group, layout actions). */
 function drawerTile(state, spec) {
   var open = !!state.panels[spec.id];

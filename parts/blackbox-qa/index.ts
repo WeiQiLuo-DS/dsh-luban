@@ -1,6 +1,12 @@
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import type { PartDefinition, PartEnv, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
+import type {
+  PartDefinition,
+  PartEnv,
+  TicketFinalizeHook,
+  TimelineEvent,
+  TimelineReaderWriter,
+} from "../../core/contracts.ts";
 
 export type Verdict = "pass" | "fail" | "blocked";
 
@@ -8,9 +14,14 @@ export interface BlackboxReviewInput {
   verdict: Verdict;
   missingBlocks?: string[];
   report: string;
+  blueprintCheck?: string;
 }
 
-export type BlackboxReview = Required<BlackboxReviewInput>;
+export type BlackboxReview = {
+  verdict: Verdict;
+  missingBlocks: string[];
+  report: string;
+};
 
 export interface SubmitBlackboxReviewInput extends BlackboxReviewInput {
   ticketsRoot: string;
@@ -19,6 +30,25 @@ export interface SubmitBlackboxReviewInput extends BlackboxReviewInput {
   ticketId: string;
   lesson?: string;
   actor?: string;
+  workspaceDir?: string;
+  finalizeHooks?: TicketFinalizeHook[];
+}
+
+export interface SubmitBlackboxReviewResult {
+  ticketId: string;
+  verdict: Verdict;
+  missingBlocks: string[];
+  report: string;
+  reviewMarkdown: string;
+  reviewPath: string;
+  moved: boolean;
+  merged: boolean;
+  conflict?: boolean;
+  mergeDetail?: string;
+  blueprintCheck?: string;
+  ticketDir: string;
+  ticketEvent: TimelineEvent;
+  lessonEvent?: TimelineEvent;
 }
 
 function normalizeMissingBlocks(value: unknown): string[] {
@@ -84,7 +114,22 @@ export function parseReviewMarkdown(content: string): BlackboxReview {
   });
 }
 
-export function submitBlackboxReview(input: SubmitBlackboxReviewInput) {
+function readTicketMeta(ticketDir: string): Record<string, unknown> | undefined {
+  const metaPath = join(ticketDir, "meta.json");
+  if (!existsSync(metaPath)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(metaPath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function submitBlackboxReview(
+  input: SubmitBlackboxReviewInput,
+): Promise<SubmitBlackboxReviewResult> {
   if (!input || typeof input !== "object") {
     throw new Error("submitBlackboxReview requires an input object.");
   }
@@ -99,7 +144,13 @@ export function submitBlackboxReview(input: SubmitBlackboxReviewInput) {
   if (!ticketId || ticketId === "." || ticketId === ".." || /[\\/]/.test(ticketId) || ticketId.includes("\0")) {
     throw new Error(`Invalid ticketId ${JSON.stringify(input.ticketId)}: expected a single directory name.`);
   }
-  const review = validateVerdict(input);
+  const baseReview = validateVerdict(input);
+  const blueprintCheck = typeof input.blueprintCheck === "string" ? input.blueprintCheck.trim() : "";
+  const fullReport = blueprintCheck
+    ? `${baseReview.report}\n\n## 蓝图滑坡核查与缺口评估\n\n${blueprintCheck}`
+    : baseReview.report;
+  const review: BlackboxReview = { ...baseReview, report: fullReport };
+
   const ticketsRoot = resolve(input.ticketsRoot);
   const inReviewRoot = join(ticketsRoot, "in-review");
   const doneRoot = join(ticketsRoot, "done");
@@ -109,33 +160,87 @@ export function submitBlackboxReview(input: SubmitBlackboxReviewInput) {
     throw new Error(`Ticket "${ticketId}" not found in ${inReviewRoot}.`);
   }
 
-  const moving = review.verdict === "pass";
-  if (moving && existsSync(doneDir)) {
+  const shouldMove = review.verdict === "pass";
+  if (shouldMove && existsSync(doneDir)) {
     throw new Error(`Cannot move ticket "${ticketId}" to ${doneRoot}: destination already exists.`);
+  }
+
+  const actor = typeof input.actor === "string" && input.actor.trim() ? input.actor.trim() : "qa";
+  let merged = false;
+  let mergeDetail: string | undefined;
+
+  if (shouldMove && Array.isArray(input.finalizeHooks) && input.finalizeHooks.length > 0) {
+    const workspaceDir = input.workspaceDir ? resolve(input.workspaceDir) : resolve(ticketsRoot, "..");
+    const meta = readTicketMeta(sourceDir);
+    for (const hook of input.finalizeHooks) {
+      const hookRes = await hook({ ticketId, workspaceDir, ticketDir: sourceDir, meta });
+      if (!hookRes) continue;
+      if (!hookRes.ok) {
+        const conflictNote = `\n\n## 结单合入阻断说明\n\n${hookRes.detail || "主仓合入失败，工单暂留待验区。"}`;
+        const blockedReport = `${review.report}${conflictNote}`;
+        const blockedMarkdown = formatReviewMarkdown({ ...review, report: blockedReport });
+        const reviewPath = join(sourceDir, "review.md");
+        writeFileSync(reviewPath, blockedMarkdown, "utf8");
+        const ticketEvent = input.timeline.append({
+          kind: "ticket",
+          topic: ticketId,
+          actor,
+          summary: `QA pass blocked on merge: ${ticketId} kept in in-review`,
+          data: {
+            ticketId,
+            verdict: review.verdict,
+            missingBlocks: review.missingBlocks,
+            moved: false,
+            merged: false,
+            conflict: Boolean(hookRes.conflict),
+            mergeDetail: hookRes.detail,
+            reviewPath,
+          },
+        });
+        return {
+          ticketId,
+          verdict: review.verdict,
+          missingBlocks: review.missingBlocks,
+          report: blockedReport,
+          reviewMarkdown: blockedMarkdown,
+          reviewPath,
+          moved: false,
+          merged: false,
+          conflict: Boolean(hookRes.conflict),
+          mergeDetail: hookRes.detail,
+          ticketDir: sourceDir,
+          ticketEvent,
+          ...(blueprintCheck ? { blueprintCheck } : {}),
+        };
+      }
+      if (hookRes.merged) merged = true;
+      if (hookRes.detail) mergeDetail = hookRes.detail;
+    }
   }
 
   const markdown = formatReviewMarkdown(review);
   writeFileSync(join(sourceDir, "review.md"), markdown, "utf8");
   let ticketDir = sourceDir;
-  if (moving) {
+  if (shouldMove) {
     mkdirSync(doneRoot, { recursive: true });
     renameSync(sourceDir, doneDir);
     ticketDir = doneDir;
   }
   const reviewPath = join(ticketDir, "review.md");
 
-  const actor = typeof input.actor === "string" && input.actor.trim() ? input.actor.trim() : "qa";
   const ticketEvent = input.timeline.append({
     kind: "ticket",
     topic: ticketId,
     actor,
-    summary: `QA ${review.verdict}: ${ticketId}${moving ? " moved to done" : " kept in in-review"}`,
+    summary: `QA ${review.verdict}: ${ticketId}${shouldMove ? " moved to done" : " kept in in-review"}`,
     data: {
       ticketId,
       verdict: review.verdict,
       missingBlocks: review.missingBlocks,
-      moved: moving,
+      moved: shouldMove,
+      merged,
       reviewPath,
+      ...(blueprintCheck ? { blueprintCheck } : {}),
     },
   });
 
@@ -156,7 +261,8 @@ export function submitBlackboxReview(input: SubmitBlackboxReviewInput) {
     ticketId,
     verdict: review.verdict,
     missingBlocks: review.missingBlocks,
-    moved: moving,
+    moved: shouldMove,
+    merged,
     reviewPath,
     event: ticketEvent,
     ...(lessonEvent ? { lessonEvent } : {}),
@@ -169,7 +275,10 @@ export function submitBlackboxReview(input: SubmitBlackboxReviewInput) {
     report: review.report,
     reviewMarkdown: markdown,
     reviewPath,
-    moved: moving,
+    moved: shouldMove,
+    merged,
+    ...(mergeDetail ? { mergeDetail } : {}),
+    ...(blueprintCheck ? { blueprintCheck } : {}),
     ticketDir,
     ticketEvent,
     ...(lessonEvent ? { lessonEvent } : {}),
@@ -188,7 +297,7 @@ export const blackboxQaPart: PartDefinition = {
   id: "blackbox-qa",
   name: "黑盒 QA 验收",
   summary:
-    "常驻黑盒验收流：考生不得自建考场、替身环境永不签发最终 pass，发现未测路径、静默丢数据或竞态孤儿资源禁止放行。",
+    "常驻黑盒验收流：禁止读源码、真机实测用户体验、对照蓝图核查滑坡缺口，并在 pass 时先合入主仓再结单。",
   requires: [],
   provides: ["tool:wb_review", "qa:blackbox-review"],
   standalone: true,
@@ -197,24 +306,31 @@ export const blackboxQaPart: PartDefinition = {
     chassis.registerTool({
       name: "wb_review",
       description:
-        "黑盒 QA 验收代理的唯一出口：提交真实运行态下的用户视角报告。硬铁律：① 严禁直接复用执行层自建的模拟后端/假数据考场；② 凡仅靠替身/Mock 跑通而未在真实宿主或真实下游验真的链路，禁止签发最终 pass，必须在 missingBlocks 标明待真机验真并判 blocked/fail；③ 凡存在静默数据/通知丢失或竞态孤儿资源一律禁判 pass。",
+        "黑盒 QA 验收代理的唯一出口：在隔离环境中以真实用户视角实测后提交完整验收报告。须回答三件事：① 真机可用性结论（verdict）；② 用户视角体验与复现步骤（report）；③ 对照定稿蓝图核查是否滑坡降级及尚缺拼图（blueprintCheck）。仅靠 Mock 替身或存在未测核心路径时严禁判 pass。",
       roles: ["qa"],
       parameters: {
-        ticketId: { type: "string", description: "Ticket id under tickets/in-review/.", required: true },
-        verdict: { type: "string", description: 'One of "pass", "fail", or "blocked".', required: true },
-        missingBlocks: { type: "array", description: "Core paths not exercised; non-empty forbids pass." },
-        report: { type: "string", description: "Full user-perspective narrative; never truncated.", required: true },
-        lesson: { type: "string", description: "Optional cross-ticket lesson pulse." },
+        ticketId: { type: "string", description: "待验收工单 ID（位于 tickets/in-review/ 下）。", required: true },
+        verdict: { type: "string", description: '验收结论：仅允许 "pass"、"fail" 或 "blocked"。', required: true },
+        missingBlocks: { type: "array", description: "尚未实际跑通的核心路径列表；非空时严禁判 pass。" },
+        report: { type: "string", description: "真实用户视角的完整体验与问题复现报告（严禁截断）。", required: true },
+        blueprintCheck: {
+          type: "string",
+          description: "对照定稿蓝图核查工单是否存在滑坡降级，以及蓝图还缺哪些拼图。",
+        },
+        lesson: { type: "string", description: "可选的跨工单可复用经验教训脉冲。" },
       },
       async execute(args, callCtx) {
         return submitBlackboxReview({
           ticketsRoot,
+          workspaceDir: callCtx.workspaceDir,
           timeline: chassis.timeline,
           emit: chassis.emit,
+          finalizeHooks: chassis.getFinalizeTicketHooks?.(),
           ticketId: args.ticketId as string,
           verdict: args.verdict as Verdict,
           missingBlocks: args.missingBlocks as string[] | undefined,
           report: args.report as string,
+          blueprintCheck: args.blueprintCheck as string | undefined,
           lesson: args.lesson as string | undefined,
           actor: callCtx.actor,
         });

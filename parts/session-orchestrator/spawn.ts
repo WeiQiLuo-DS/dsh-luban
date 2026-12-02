@@ -1,4 +1,4 @@
-/** Resolve one role's driver, spawn exactly one session, and deliver review tickets. */
+/** Resolve one role's driver, spawn a session, and deliver tickets. */
 import type { AgentRuntimeDriver, AgentSessionHandle, RoleProvider } from "../../core/contracts.ts";
 import { BUILTIN_DRIVER_ID, withTimeout } from "./driver.ts";
 import { resolveRoleInheritance } from "./roles.ts";
@@ -12,10 +12,12 @@ export interface SpawnContext {
   hostModel: () => RoleModel | undefined;
   cwd: string;
   timeoutMs: number;
-  bind: (sessionId: string, roleId: string, model: RoleModel | undefined) => {
-    binding: SessionBinding;
-    created: boolean;
-  };
+  bind: (
+    sessionId: string,
+    roleId: string,
+    model: RoleModel | undefined,
+    extra?: Partial<Omit<SessionBinding, "roleId" | "model" | "boundAt">>,
+  ) => { binding: SessionBinding; created: boolean };
   save: () => string | undefined;
 }
 
@@ -33,6 +35,7 @@ function failure(
   message: string,
   driverId?: string,
   sessionId?: string,
+  ticketId?: string,
 ): SessionFailure {
   return {
     roleId,
@@ -40,6 +43,7 @@ function failure(
     message,
     ...(driverId ? { driverId } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(ticketId ? { ticketId } : {}),
   };
 }
 
@@ -50,14 +54,14 @@ export function resolveDriverTarget(roleId: string, ctx: Pick<SpawnContext, "get
   } catch (error) {
     return { failure: failure(roleId, "role", messageOf(error)) };
   }
-  if (!role) return { failure: failure(roleId, "role", `Role "${roleId}" is not registered.`) };
+  if (!role) return { failure: failure(roleId, "role", `角色 "${roleId}" 未注册`) };
   const configuredDriver = role.runtime.driver;
   const driverId =
     typeof configuredDriver === "string" && configuredDriver.trim() ? configuredDriver.trim() : BUILTIN_DRIVER_ID;
   const driver = ctx.getRuntimes().find((candidate) => candidate.id === driverId);
   if (!driver) {
     return {
-      failure: failure(roleId, "driver", `Runtime driver "${driverId}" for role "${roleId}" is not registered.`, driverId),
+      failure: failure(roleId, "driver", `角色 "${roleId}" 所需的运行时驱动 "${driverId}" 未注册`, driverId),
     };
   }
   return { role, driver, driverId };
@@ -72,16 +76,17 @@ export async function notifyTickets(
   timeoutMs: number,
   mode: "queue" | "steer" = "steer",
   kind: "qa" | "worker" = "qa",
+  customMessage?: string,
 ): Promise<SessionFailure | undefined> {
   try {
-    const body = kind === "worker" ? workerTicketMessage(tickets) : ticketMessage(tickets);
+    const body = customMessage ?? (kind === "worker" ? workerTicketMessage(tickets) : ticketMessage(tickets));
     const response = await withTimeout(
       driver.send(sessionId, body, mode),
       timeoutMs,
-      () => `Ticket notification timed out after ${timeoutMs}ms for role "${roleId}".`,
+      () => `向角色 "${roleId}" 发送工单通知超时（${timeoutMs}ms）`,
     );
     if (response && response.accepted === false) {
-      return failure(roleId, "notify", `Runtime driver "${driverId}" did not accept the ticket notification for ${roleId}.`, driverId, sessionId);
+      return failure(roleId, "notify", `运行时驱动 "${driverId}" 拒绝接收 ${roleId} 的工单通知`, driverId, sessionId);
     }
     return undefined;
   } catch (error) {
@@ -95,10 +100,20 @@ export interface SpawnOutcome {
   failures: SessionFailure[];
 }
 
+export interface SpawnOverrides {
+  cwd?: string;
+  title?: string;
+  extraSummary?: string;
+  slotFields?: Partial<Omit<SessionBinding, "roleId" | "model" | "boundAt">>;
+  notifyKind?: "qa" | "worker";
+  skipNotify?: boolean;
+}
+
 export async function spawnRoleSession(
   roleId: string,
   tickets: readonly ReviewTicket[],
   ctx: SpawnContext,
+  overrides: SpawnOverrides = {},
 ): Promise<SpawnOutcome> {
   const target = resolveDriverTarget(roleId, ctx);
   if ("failure" in target) return { created: false, failures: [target.failure] };
@@ -109,7 +124,7 @@ export async function spawnRoleSession(
     available = await withTimeout(
       Promise.resolve(driver.isAvailable()),
       ctx.timeoutMs,
-      () => `Runtime driver "${driverId}" availability check timed out after ${ctx.timeoutMs}ms for role "${roleId}".`,
+      () => `检测运行时驱动 "${driverId}" 可用性超时（${ctx.timeoutMs}ms）`,
     );
   } catch (error) {
     return { created: false, failures: [failure(roleId, "available", messageOf(error), driverId)] };
@@ -117,7 +132,7 @@ export async function spawnRoleSession(
   if (!available) {
     return {
       created: false,
-      failures: [failure(roleId, "available", `Runtime driver "${driverId}" is unavailable for role "${roleId}".`, driverId)],
+      failures: [failure(roleId, "available", `运行时驱动 "${driverId}" 当前不可用（角色 ${roleId}）`, driverId)],
     };
   }
   const tools: { allow?: string[]; deny?: string[] } = {};
@@ -128,14 +143,14 @@ export async function spawnRoleSession(
     handle = await withTimeout(
       driver.spawn({
         roleId,
-        title: role.name,
-        cwd: ctx.cwd,
-        systemPrompt: rolePrompt(role, tickets),
+        title: overrides.title ?? role.name,
+        cwd: overrides.cwd ?? ctx.cwd,
+        systemPrompt: rolePrompt(role, overrides.notifyKind === "worker" ? [] : tickets, overrides.extraSummary),
         ...(model ? { model: { ...model } } : {}),
         ...(Object.keys(tools).length > 0 ? { tools } : {}),
       }),
       ctx.timeoutMs,
-      () => `Runtime driver "${driverId}" timed out after ${ctx.timeoutMs}ms while spawning role "${roleId}".`,
+      () => `拉起角色 "${roleId}" 超时（${ctx.timeoutMs}ms，驱动 ${driverId}）`,
     );
   } catch (error) {
     return { created: false, failures: [failure(roleId, "spawn", messageOf(error), driverId)] };
@@ -144,13 +159,13 @@ export async function spawnRoleSession(
   if (!sessionId) {
     return {
       created: false,
-      failures: [failure(roleId, "spawn", `Runtime driver "${driverId}" returned no session id for role "${roleId}".`, driverId)],
+      failures: [failure(roleId, "spawn", `运行时驱动 "${driverId}" 未返回有效 sessionId`, driverId)],
     };
   }
   let binding: SessionBinding;
   let created: boolean;
   try {
-    ({ binding, created } = ctx.bind(sessionId, roleId, model));
+    ({ binding, created } = ctx.bind(sessionId, roleId, model, { driverId, ...(overrides.slotFields ?? {}) }));
   } catch (error) {
     return { created: false, failures: [failure(roleId, "bind", messageOf(error), driverId, sessionId)] };
   }
@@ -164,9 +179,22 @@ export async function spawnRoleSession(
     sessionId,
     driverId,
     model: binding.model ? { ...binding.model } : null,
+    ...(binding.slotId ? { slotId: binding.slotId } : {}),
+    ...(binding.slotDir ? { slotDir: binding.slotDir } : {}),
+    ...(binding.status ? { status: binding.status } : {}),
+    ...(binding.activeTicketId ? { activeTicketId: binding.activeTicketId } : {}),
   };
-  if (tickets.length > 0) {
-    const deliveryFailure = await notifyTickets(driver, driverId, roleId, sessionId, tickets, ctx.timeoutMs);
+  if (tickets.length > 0 && !overrides.skipNotify) {
+    const deliveryFailure = await notifyTickets(
+      driver,
+      driverId,
+      roleId,
+      sessionId,
+      tickets,
+      ctx.timeoutMs,
+      "steer",
+      overrides.notifyKind ?? "qa",
+    );
     if (deliveryFailure) failures.push(deliveryFailure);
   }
   return { record, created, failures };

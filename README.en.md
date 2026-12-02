@@ -1,8 +1,8 @@
 # dsh-workbench-v2
 
 <p>
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.md"><strong>English</strong></a> ·
+  <a href="README.md">简体中文</a> ·
+  <a href="README.en.md"><strong>English</strong></a> ·
   <a href="parts-manifest.json">Parts Manifest (JSON)</a> ·
   <a href="docs/blueprint.md">Architecture Summary</a>
 </p>
@@ -65,44 +65,43 @@ Instead of relying on expensive flagship models or bloated *"do NOT do X"* promp
 
 1. **Physical capability confinement**: Role boundaries are enforced through DSH's native `tools.restrict` — unavailable actions simply do not exist in the agent's tool menu.
 2. **Three-axis blueprints + zero-translation compilation**: Removing LLM rewriting between blueprint approval and worker dispatch removes the largest source of drift.
-3. **Cache-friendly temporal sync & automatic session rotation**:
+3. **Cache-friendly sync pulses & slot-pinned worker reuse**:
    - System prompts and boot memory stay byte-frozen to maximize Prompt KV Cache hits.
-   - Cross-agent messages (`wb_sync`) and elapsed time append strictly at the tail of the latest turn as a compact `<temporal-pulse>` drawn from a single append-only `timeline.jsonl` — no inbox polling required.
-   - On project switch, blueprint approval, or DSH's native `contextPressure` threshold, `RotationEngine` rotates to a clean session bootstrapped strictly from disk truth (gracefully degrading if the old session times out or crashes).
-4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, surviving exceptions, attaching visual images via `show_image(path)`, and spilling outputs over 16 KiB to disk automatically.
+   - Cross-agent messages (`wb_sync`) append strictly at the tail of the latest tool result as `<sync-pulse>` keyed by session cursor (0 bytes when idle; clock and compaction defer cleanly to DSH native `dsh-time-context` & `dsh-compaction-basic`).
+   - Parallel workers run inside slot-pinned isolated worktrees (`.worktrees/slot-<n>`) capped by configurable `maxConcurrentWorkers`. Follow-up tickets can pass `reuseFrom` to remount a new branch onto the previous worker's exact `slotDir`, keeping warm KV cache and file paths intact without cold restarts.
+4. **Single-tool persistent Python for research & data**: Inspired by `Mei`, research/analysis roles use one persistent `wb_python` interpreter instead of dozens of fragmented tool schemas — keeping variables and `cwd` alive across turns, isolating interpreters per session+worktree, recovering cleanly from timeouts, attaching real multimodal images via DSH `attachments.saveImages`, and spilling outputs over 16 KiB to disk automatically.
 
-> **Dogfooded in production**: All 14 parts in this repository (including the zero-overseas-API `external-router` CLI adapter) and the sandbox-faithful floating overlay UI were verified live inside real DSH Desktop with **DeepSeek V4.1-Flash Max** workers and black-box QA.
+> **Dogfooded in production**: All 13 parts in this repository (including the zero-overseas-API `external-router` CLI adapter) and the sandbox-faithful floating overlay UI were verified inside real DSH Desktop with fast worker models and black-box QA.
 
 ---
 
 ## 5. "Everything is a Part": Use Whole, Hot-Add One File, or Cherry-Pick One
 
-Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 14 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
+Inspired by the *"Everything is a Part"* philosophy, the repository is organized as a **thin chassis + 13 zero-coupling standalone parts** (`npm run check:parts` enforces zero cross-part imports and a ≤ 350 LOC limit per source file):
 
 - **Use the whole workbench**: Toggle any part on or off live in DSH **Settings → Workbench**; disabled parts dispose their DSH tool/LLM registrations immediately (0 ghost tools, 0 token overhead).
-- **Drop-in single-file parts**: Drop a single `.mjs`/`.ts` or `# @wb-part` `.py` file into `.workbench/parts/` for instant zero-compile registration.
-- **Pluggable generic ACP USB-C router (zero overseas API keys)**: Zero-dependency JSON-RPC 2.0 ACP Client over stdio auto-discovers locally authenticated CLIs (`agy acp --stdio` or any custom ACP binary), registering them natively into DSH's model picker via `ctx.llm.registerAdapter` with multimodal image input, white-box thought/tool streaming, per-session zero-pollution `session/new.mcpServers` injection, and DSH native `user-approval` permission bridging.
-- **Per-workspace kernels & live desktop panels**: Each workspace gets its own isolated kernel (`loader/workspace-pool.js`) with worktree-safe session mapping, safe read-only `/preview` rendering (`<iframe>`/image), real disk-hydrated panels, real `/tool` intervention steering, and semantic cursor anchors.
+- **Drop-in single-file parts**: Drop a single `.mjs`/`.ts` or `# @wb-part` `.py` file into `.workbench/parts/` for instant zero-compile registration (watched live, passing arguments via `stdin`).
+- **Pluggable generic ACP USB-C router (zero overseas API keys)**: Zero-dependency JSON-RPC 2.0 ACP Client over stdio auto-discovers locally authenticated CLIs (`agy acp --stdio` or any custom ACP binary), registering them natively into DSH's model picker via `ctx.llm.registerAdapter` with zero background polling (`acp-models.json` synced on `session/new`), multimodal image input, white-box thought/tool streaming, per-session zero-pollution `session/new.mcpServers` injection, and DSH native `user-approval` permission bridging.
+- **Per-workspace kernels & live desktop panels**: Each workspace gets its own isolated kernel (`loader/workspace-pool.js`) with worktree-safe session mapping, safe read-only `/preview` rendering (`<iframe>`/image), real disk-hydrated panels with synchronized pin sovereignty, real `/tool` intervention steering, and semantic cursor anchors.
 - **Cherry-pick a single part**: External developers or AI agents can inspect [`parts-manifest.json`](parts-manifest.json) and copy just the one part folder they need straight into their own workbench.
 
-### All 14 Standard Parts
+### All 13 Standard Parts
 
 | Part ID | Path | Responsibility | External Requirements |
 |---|---|---|---|
-| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / `shadow-dir` / `none` isolation drivers wired via `onPrepareWorker`, plus verify-then-merge with `git merge --no-commit --no-ff` conflict abort | None (uses worktree when Git is present) |
-| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | Single-tool persistent Python interpreter (`boot.py`): persistent globals/cwd, exception recovery, `show_image`, 16 KiB spill | `python` (stays cleanly inactive if absent) |
-| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | Human-editable plain-text memory (`USER.md`, `wiki/*.md`, `journal.jsonl`), Node 24 FTS5 index, and native `wb_vault` tool | None (Node 24 built-in `node:sqlite`) |
-| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | Hooks DSH `tools/post-execute` to deliver unread `wb_sync` cross-agent deltas only (0 bytes when idle; defers clock to DSH `dsh-time-context`) | None |
-| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` confinement (blocks worker/QA human-interruption tools) | None |
-| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions + safe `/preview` route, 4-directory board, formal `dispatch` + 1-step `quick` tickets, real intervention | None |
-| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review`, No-Mock-Pass & no self-built exam-room gate, 2-line header + unbounded prose, `done/` archival | None |
-| `session-rotation` | [`parts/session-rotation/`](parts/session-rotation/) | On-demand role-scoped cold-start bootstrap packs (defers routine compaction to DSH native `dsh-compaction-basic`; never steals active chat tabs) | None |
-| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Zero-config host-session binding, per-ticket worktree prep, worker `steer` dispatch & live intervention push, lazy black-box QA | None |
-| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | Zero-compile drop-in slot discovering `.mjs`/`.ts` and `# @wb-part` `.py` files under `.workbench/parts/` | None (`.py` needs local `python`) |
-| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | Zero-bureaucracy mechanical guard: unconditional process-kill gate, pre-write real syntax check, explore-stall guard (defers repeat reminders to DSH `dsh-repeat-tool-reminder`) | None |
-| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, pin sovereignty, workspace-routed DSH `webServer` bridge with self-assembling state & dynamic routes | None |
-| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px drawer popover, auto-connected SSE, real disk-hydrated panels (`<iframe>` preview, 3-axis blueprint, live board & `/tool` intervene), cursor anchors, native settings | None |
-| `external-router` | [`parts/external-router/`](parts/external-router/) | Zero-dependency generic ACP JSON-RPC 2.0 over stdio USB-C router (`agy acp --stdio` / custom ACP): multimodal image input, live thought/tool stream, per-session MCP, native approval bridge | Locally authenticated ACP CLI (silently skipped if absent) |
+| `worktree-isolation` | [`parts/worktree-isolation/`](parts/worktree-isolation/) | `git-worktree` / `shadow-dir` / `none` isolation drivers wired via `onPrepareWorker` slot mounts and `onFinalizeTicket` (`git merge --no-commit --no-ff` conflict abort before archiving `done/`) | None (uses worktree when Git is present) |
+| `python-runtime` | [`parts/python-runtime/`](parts/python-runtime/) | Session- & worktree-isolated persistent Python interpreter (`boot.py`): persistent globals/cwd, timeout auto-recovery, `show_image`, 16 KiB spill | `python` (stays cleanly inactive if absent) |
+| `knowledge-vault` | [`parts/knowledge-vault/`](parts/knowledge-vault/) | Human-editable plain-text memory (`USER.md`, `wiki/*.md`, `journal.jsonl`), Node 24 FTS5 index, and native `wb_vault` tool (`coordinator`/`worker`/`qa`) | None (Node 24 built-in `node:sqlite`) |
+| `temporal-pulse` | [`parts/temporal-pulse/`](parts/temporal-pulse/) | Hooks DSH `tools/post-execute` with per-session cursors to deliver unread `wb_sync` cross-agent deltas only (0 bytes when idle; defers clock to DSH `dsh-time-context`) | None |
+| `role-confinement` | [`parts/role-confinement/`](parts/role-confinement/) | 4 built-in Chinese roles, `extends` inheritance tree (8-rule cap), strict DSH `tools.restrict` positive allowlist confinement | None |
+| `blueprint-board` | [`parts/blueprint-board/`](parts/blueprint-board/) | Three-axis confirmed blueprint, scratchpad, preview versions + safe `/preview` route, 4-directory board, formal `dispatch` + 1-step `quick` tickets (`reuseFrom`), honest intervention receipts | None |
+| `blackbox-qa` | [`parts/blackbox-qa/`](parts/blackbox-qa/) | Resident black-box `wb_review` exit with blueprint gap/degradation check, lesson logging, and merge-before-`done/` finalization hooks | None |
+| `session-orchestrator` | [`parts/session-orchestrator/`](parts/session-orchestrator/) | Persistent host-session binding, slot-pinned parallel worktree workers (`maxConcurrentWorkers`), `reuseFrom` warm worker reuse, event-driven dispatch/rework, lazy black-box QA | None |
+| `dropin-parts` | [`parts/dropin-parts/`](parts/dropin-parts/) | Zero-compile drop-in slot watching `.workbench/parts/` for `.mjs`/`.ts` and `# @wb-part` `.py` files (via `stdin` JSON payload) | None (`.py` needs local `python`) |
+| `execution-guard` | [`parts/execution-guard/`](parts/execution-guard/) | Real host approval card gate on process-kill commands, QA black-box source-read firewall, pre-write real syntax check (`ELECTRON_RUN_AS_NODE=1`) | None |
+| `overlay-drawer` | [`parts/overlay-drawer/`](parts/overlay-drawer/) | `wb_surface` overlap-avoiding panel layout, synced pin sovereignty, workspace-routed DSH `webServer` bridge | None |
+| `virtual-cursors` | [`parts/virtual-cursors/`](parts/virtual-cursors/) | 300px drawer popover, auto-connected SSE (zero polling timers), real disk-hydrated panels, cursor anchors, native settings | None |
+| `external-router` | [`parts/external-router/`](parts/external-router/) | Zero-dependency generic ACP JSON-RPC 2.0 over stdio USB-C router with persistent `acp-models.json` cache (zero background polling): multimodal images, live thought/tool stream, per-session MCP, native approval bridge | Locally authenticated ACP CLI (silently skipped if absent) |
 
 ---
 
@@ -117,7 +116,7 @@ flowchart LR
 
     subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
         Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
-        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 14 Independent Parts"]
+        Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 13 Independent Parts"]
         Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
     end
 
@@ -173,7 +172,7 @@ Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) dire
 npm install
 npm run verify
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (16 suites / 154 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (16 suites / 132 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
 
 ### Option 3: Mount Inside DeepSeek Harness (DSH)
 - **Headless CLI smoke test (zero changes to existing profiles)**:
@@ -196,7 +195,7 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
 dsh-workbench-v2/
 ├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
 ├── core/                        # Thin chassis (4 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
-├── parts/                       # 14 zero-coupling standalone parts
+├── parts/                       # 13 zero-coupling standalone parts
 ├── client/index.js              # Built DSH native shell.overlay client bundle
 ├── parts-manifest.json          # Auto-generated machine-readable part & tool catalog
 ├── scripts/                     # esbuild release pipeline & cross-part architecture checker

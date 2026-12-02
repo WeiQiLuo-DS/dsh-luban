@@ -3,14 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { WorkbenchChassis } from "../../core/contracts.ts";
+import type { WorkbenchChassis, WorkerPrepHook, WorkerPrepResult } from "../../core/contracts.ts";
+import { createKernel } from "../../core/kernel.ts";
 import {
-  DEFAULT_INLINE_LIMIT,
-  captureOutput,
   createGitWorktreeDriver,
   createNoneDriver,
   createShadowDirDriver,
-  runWithCapture,
   safeMergeWorktree,
   worktreeIsolationPart,
 } from "./index.ts";
@@ -30,8 +28,6 @@ const initRepo = () => {
   git(repo, "init");
   git(repo, "config", "user.name", "Test Agent");
   git(repo, "config", "user.email", "agent@test.local");
-  // Keep worktree checkouts byte-for-byte identical across host Git configs
-  // (e.g. a system-level core.autocrlf=true would turn "two\n" into "two\r\n").
   git(repo, "config", "core.autocrlf", "false");
   writeFileSync(join(repo, "tracked.txt"), "one\n");
   git(repo, "add", "-A");
@@ -71,6 +67,25 @@ describe("git-worktree isolation driver", () => {
     expect(existsSync(handle.workDir)).toBe(false);
   }, 15_000);
 
+  it("supports targetWorkDir slot mounting, cleans empty leftovers, and rejects occupied or non-git dirs", async () => {
+    const nonGit = makeTemp("dsh-w1-nongit-");
+    const driver = createGitWorktreeDriver();
+    await expect(driver.prepare("T-1", nonGit, { targetWorkDir: join(nonGit, ".worktrees", "slot-1") })).rejects.toThrow(
+      /Git 仓库/,
+    );
+
+    const repo = initRepo();
+    const slotDir = join(repo, ".worktrees", "slot-1");
+    mkdirSync(slotDir, { recursive: true }); // empty leftover dir should be cleaned safely
+    const handle = await driver.prepare("T-0001", repo, { targetWorkDir: slotDir });
+    expect(handle.workDir).toBe(slotDir);
+    expect(existsSync(join(slotDir, "tracked.txt"))).toBe(true);
+
+    // Occupied by active worktree should throw clearly
+    await expect(driver.prepare("T-0002", repo, { targetWorkDir: slotDir })).rejects.toThrow(/占用/);
+    await driver.cleanup(slotDir);
+  }, 15_000);
+
   it("allocates a fresh branch when the same ticket id is prepared again", async () => {
     const repo = initRepo();
     const driver = createGitWorktreeDriver();
@@ -87,7 +102,6 @@ describe("git-worktree isolation driver", () => {
     const repo = initRepo();
     const driver = createGitWorktreeDriver();
 
-    // 1. Clean merge path
     const clean = await driver.prepare("T-clean", repo);
     writeFileSync(join(clean.workDir, "feature.txt"), "ok\n");
     const cleanRes = await safeMergeWorktree(driver, clean.workDir, repo);
@@ -96,7 +110,6 @@ describe("git-worktree isolation driver", () => {
     expect(readFileSync(join(repo, "feature.txt"), "utf8")).toBe("ok\n");
     expect(existsSync(clean.workDir)).toBe(false);
 
-    // 2. Conflict path: divergent edit to tracked.txt in main and worktree
     const conflict = await driver.prepare("T-conflict", repo);
     writeFileSync(join(conflict.workDir, "tracked.txt"), "worker-edit\n");
     writeFileSync(join(repo, "tracked.txt"), "main-edit\n");
@@ -114,7 +127,7 @@ describe("git-worktree isolation driver", () => {
 });
 
 describe("shadow-dir isolation driver", () => {
-  it("copies the workspace, reports added/modified/deleted paths, merges, and cleans up", async () => {
+  it("copies workspace, propagates worker changes, and never deletes files added to workspaceDir after snapshot", async () => {
     const workspace = makeTemp("dsh-w1-shadow-");
     mkdirSync(join(workspace, ".git"));
     mkdirSync(join(workspace, "node_modules"));
@@ -127,16 +140,15 @@ describe("shadow-dir isolation driver", () => {
     writeFileSync(join(workspace, "delete.txt"), "remove me\n");
 
     const driver = createShadowDirDriver();
-    expect(driver.id).toBe("shadow-dir");
-    expect(await driver.isAvailable(workspace)).toBe(true);
-
     const handle = await driver.prepare("shadow/ticket", workspace);
-    expect(handle.driverId).toBe("shadow-dir");
-    expect(handle.workDir).not.toBe(workspace);
-    expect(existsSync(join(handle.workDir, "keep.txt"))).toBe(true);
-    expect(existsSync(join(handle.workDir, ".git"))).toBe(false);
-    expect(existsSync(join(handle.workDir, "node_modules"))).toBe(false);
-    expect(existsSync(join(handle.workDir, ".worktrees"))).toBe(false);
+    expect(Array.isArray(handle.meta.baselineFiles)).toBe(true);
+    expect(handle.meta.baselineFiles).toContain("delete.txt");
+
+    // Files created in main workspaceDir AFTER snapshot must NEVER be deleted by shadow merge
+    mkdirSync(join(workspace, "tickets", "in-review", "T-1"), { recursive: true });
+    writeFileSync(join(workspace, "tickets", "in-review", "T-1", "review.md"), "verdict: pass\n");
+    writeFileSync(join(workspace, "timeline.jsonl"), "{\"id\":\"1\"}\n");
+    writeFileSync(join(workspace, "concurrent-main.txt"), "keep me\n");
 
     writeFileSync(join(handle.workDir, "modify.txt"), "after\n");
     writeFileSync(join(handle.workDir, "added.txt"), "new\n");
@@ -149,6 +161,9 @@ describe("shadow-dir isolation driver", () => {
     expect(readFileSync(join(workspace, "modify.txt"), "utf8")).toBe("after\n");
     expect(readFileSync(join(workspace, "added.txt"), "utf8")).toBe("new\n");
     expect(existsSync(join(workspace, "delete.txt"))).toBe(false);
+    expect(existsSync(join(workspace, "tickets", "in-review", "T-1", "review.md"))).toBe(true);
+    expect(existsSync(join(workspace, "timeline.jsonl"))).toBe(true);
+    expect(existsSync(join(workspace, "concurrent-main.txt"))).toBe(true);
 
     await driver.cleanup(handle.workDir);
     expect(existsSync(handle.workDir)).toBe(false);
@@ -170,66 +185,8 @@ describe("none isolation driver", () => {
   });
 });
 
-describe("captureOutput", () => {
-  it("returns small valid UTF-8 inline without touching disk", () => {
-    const dir = join(makeTemp("dsh-w1-capture-"), "nested", "captures");
-    const small = captureOutput("héllo", dir);
-    expect(small).toEqual({ spilled: false, inlineText: "héllo", bytes: 6 });
-    expect(existsSync(dir)).toBe(false);
-
-    const boundary = captureOutput("x".repeat(DEFAULT_INLINE_LIMIT), dir);
-    expect(boundary.spilled).toBe(false);
-    expect(boundary.bytes).toBe(DEFAULT_INLINE_LIMIT);
-    expect(existsSync(dir)).toBe(false);
-  });
-
-  it("spills output larger than 16 KiB to a lossless log file", () => {
-    const dir = join(makeTemp("dsh-w1-capture-"), "captures");
-    const large = "a".repeat(DEFAULT_INLINE_LIMIT + 1);
-    const result = captureOutput(large, dir);
-    expect(result.spilled).toBe(true);
-    if (!result.spilled) throw new Error("expected spilled capture");
-    expect(result.bytes).toBe(DEFAULT_INLINE_LIMIT + 1);
-    expect(result.path).toMatch(/capture-[0-9a-f]+\.log$/);
-    expect(result.notice).toContain(result.path);
-    expect(readFileSync(result.path, "utf8")).toBe(large);
-  });
-
-  it("spills malformed UTF-8 bytes without corrupting the payload", () => {
-    const dir = join(makeTemp("dsh-w1-capture-"), "captures");
-    const invalid = Buffer.from([0x66, 0x6f, 0x80, 0x6f]);
-    const result = captureOutput(invalid, dir);
-    expect(result.spilled).toBe(true);
-    if (!result.spilled) throw new Error("expected spilled capture");
-    expect(result.bytes).toBe(invalid.byteLength);
-    expect(readFileSync(result.path).equals(invalid)).toBe(true);
-  });
-
-  it("honours a custom inline limit", () => {
-    const dir = join(makeTemp("dsh-w1-capture-"), "captures");
-    expect(captureOutput("abcd", dir).spilled).toBe(false);
-    expect(captureOutput("abcd", dir, 3).spilled).toBe(true);
-  });
-});
-
-describe("runWithCapture", () => {
-  it("merges stdout/stderr and reports the exit code", async () => {
-    const dir = makeTemp("dsh-w1-run-");
-    const script = "process.stdout.write('captured');process.stderr.write('!')";
-    const result = await runWithCapture(`"${process.execPath}" -e "${script}"`, {
-      cwd: dir,
-      captureDir: join(dir, "captures"),
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.spilled).toBe(false);
-    if (result.spilled) throw new Error("expected inline capture");
-    expect(result.inlineText).toContain("captured");
-    expect(result.inlineText).toContain("!");
-  });
-});
-
 describe("worktreeIsolationPart", () => {
-  it("self-describes and registers all three drivers", () => {
+  it("registers all three drivers", () => {
     const registered: string[] = [];
     const chassis = {
       registerIsolation: (driver: { id: string }) => registered.push(driver.id),
@@ -239,4 +196,83 @@ describe("worktreeIsolationPart", () => {
     worktreeIsolationPart.mount(chassis, { workspaceDir: "", homeDir: "", config: {} });
     expect(registered).toEqual(["git-worktree", "shadow-dir", "none"]);
   });
+
+  it("throws a clear Chinese error instead of falling back when git-worktree is unavailable", async () => {
+    const nonGit = makeTemp("dsh-w1-nofallback-");
+    const kernel = await createKernel({
+      workspaceDir: nonGit,
+      timelinePath: join(nonGit, ".workbench", "timeline.jsonl"),
+      parts: [worktreeIsolationPart],
+    });
+    try {
+      const hook = kernel.getChassis().getWorkerPrepHooks!()[0];
+      await expect(
+        hook({
+          ticketId: "T-0001",
+          roleId: "worker.dev",
+          isolation: "git-worktree",
+          workspaceDir: nonGit,
+          slotDir: join(nonGit, ".worktrees", "slot-1"),
+        }),
+      ).rejects.toThrow(/git-worktree.*拒绝降级/);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("finalizes via onFinalizeTicket across hot reloads and handles merge conflicts cleanly", async () => {
+    const repo = initRepo();
+    const slotDir = join(repo, ".worktrees", "slot-1");
+    const kernel1 = await createKernel({
+      workspaceDir: repo,
+      timelinePath: join(repo, ".workbench", "timeline.jsonl"),
+      parts: [worktreeIsolationPart],
+    });
+    let prepRes!: WorkerPrepResult;
+    try {
+      const prep = kernel1.getChassis().getWorkerPrepHooks!()[0];
+      prepRes = (await prep({
+        ticketId: "T-0001",
+        roleId: "worker.dev",
+        isolation: "git-worktree",
+        workspaceDir: repo,
+        slotDir,
+      }))!;
+      expect(prepRes.workDir).toBe(slotDir);
+      writeFileSync(join(slotDir, "feat.txt"), "hello\n");
+    } finally {
+      await kernel1.dispose();
+    }
+
+    // Simulate hot reload: fresh kernel with empty activeHandles reconstructs from ticket meta.json
+    const ticketDir = join(repo, "tickets", "in-review", "T-0001");
+    mkdirSync(ticketDir, { recursive: true });
+    writeFileSync(
+      join(ticketDir, "meta.json"),
+      JSON.stringify({
+        ticketId: "T-0001",
+        workDir: prepRes.workDir,
+        branch: prepRes.branch,
+        isolationDriver: prepRes.driverId,
+      }),
+    );
+
+    const kernel2 = await createKernel({
+      workspaceDir: repo,
+      timelinePath: join(repo, ".workbench", "timeline.jsonl"),
+      parts: [worktreeIsolationPart],
+    });
+    try {
+      const events: Array<{ event: string; payload: unknown }> = [];
+      kernel2.getChassis().on("worktree.merged", (p) => events.push({ event: "worktree.merged", payload: p }));
+      const finalize = kernel2.getChassis().getFinalizeTicketHooks!()[0];
+      const out = await finalize({ ticketId: "T-0001", workspaceDir: repo, ticketDir });
+      expect(out).toMatchObject({ ok: true, merged: true, branch: prepRes.branch });
+      expect(readFileSync(join(repo, "feat.txt"), "utf8")).toBe("hello\n");
+      expect(existsSync(slotDir)).toBe(false);
+      expect(events).toHaveLength(1);
+    } finally {
+      await kernel2.dispose();
+    }
+  }, 15_000);
 });

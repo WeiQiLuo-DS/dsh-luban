@@ -1,4 +1,3 @@
-// REUSE-JUSTIFICATION: 与 vvn 单体 client.js 不同；本片是 dsh-workbench-v2 的入口片（slots 注册 + 公开模块面），由 scripts/client-bundle.mjs 拼装成零 ESM 单文件。
 /* Entry fragment (concatenated last): slot wiring + public module surface. */
 function apply(ctx) {
   ensureStyle();
@@ -38,6 +37,7 @@ module.exports = {
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
     anchorPoint: anchorPoint, connectEvents: connectEvents,
+    api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,
     pinPanel: pinPanel, focusPanel: focusPanel, closeAllPanels: closeAllPanels,

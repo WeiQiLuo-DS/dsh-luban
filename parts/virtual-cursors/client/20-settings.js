@@ -1,5 +1,4 @@
-// REUSE-JUSTIFICATION: 与 vvn 无关；本片重写的是本仓库原有 controlsBody 的全中文零件开关面板（改用注入样式类），供原生 settings.section 与浮窗设置页共用同一份 UI。
-/* Human control panel body: part toggles, project binding, per-role model overrides. */
+/* Human control panel body: part toggles, project binding, concurrency, model overrides. */
 var ROLE_SPECS = [
   { id: "coordinator", label: "主控代理（规划与派单）" },
   { id: "worker.dev", label: "执行代理（隔离开发）" },
@@ -24,14 +23,28 @@ function controlsBody(state, expandedByDefault) {
   var parts = state.parts || [];
   var activeCount = parts.filter(function (p) { return p.status === "active"; }).length;
   var showList = expandedByDefault || state.showPartsList;
+  var workersVal = typeof state.maxConcurrentWorkers === "number" ? state.maxConcurrentWorkers : 2;
   return h("div", { style: { display: "grid", gap: 10 } },
     h("div", { className: "wb-row" },
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
+      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表"),
       h("button", { type: "button", className: "wb-btn", onClick: function () { loadState(); loadParts(); } }, "刷新状态")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
     state.notice ? h("p", { className: "wb-muted", style: { color: C.link } }, state.notice) : null,
+    h("div", { className: "wb-card" },
+      h("h4", { className: "wb-card-title" }, "并行执行代理并发上限（0 = 不限并发，默认 2）"),
+      h("div", { className: "wb-row" },
+        h("input", {
+          type: "number", min: 0, step: 1, className: "wb-input", style: { width: 120 },
+          value: workersVal, "data-max-concurrent-workers": "true", "aria-label": "最大并行执行代理数",
+          onChange: function (e) {
+            var n = Number(e.target.value);
+            store.set({ maxConcurrentWorkers: isNaN(n) || n < 0 ? 0 : Math.floor(n) });
+          },
+        }),
+        h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__workers__", onClick: saveMaxConcurrentWorkers }, "保存并发数"))),
     h("div", { className: "wb-card" },
       h("h4", { className: "wb-card-title" }, "角色模型覆盖（留空 = 自动沿用 DSH 当前模型）"),
       h("div", { className: "wb-form-grid" }, ROLE_SPECS.map(function (r) {

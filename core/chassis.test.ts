@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -175,6 +175,28 @@ describe("Bootloader (zero-drop hot swap + 200ms auto-rollback)", () => {
     expect(rollbacks[0]).toContain("Simulated v3 crash on boot");
     expect(await loader.callTool("still-alive", {})).toEqual({ version: 2, name: "still-alive" });
 
+    await loader.stop();
+  });
+
+  it("does not rewrite active.json mtime on start() or reload() so file-watcher hot reloaders never loop", async () => {
+    const distDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    writeFileSync(
+      join(distDir, "releases", "v1.mjs"),
+      `export async function bootKernel() { return { async handleTool() { return "ok"; }, async dispose() {} }; }\n`,
+    );
+    const activePath = join(distDir, "active.json");
+    writeFileSync(activePath, JSON.stringify({ current: "releases/v1.mjs", prev: null }, null, 2) + "\n");
+    const fixedTime = new Date("2025-01-01T00:00:00Z");
+    utimesSync(activePath, fixedTime, fixedTime);
+    const beforeMtime = statSync(activePath).mtimeMs;
+
+    const loader = createBootloader({ distDir });
+    await loader.start();
+    expect(statSync(activePath).mtimeMs).toBe(beforeMtime);
+
+    await loader.reload({ extra: true });
+    expect(statSync(activePath).mtimeMs).toBe(beforeMtime);
     await loader.stop();
   });
 });

@@ -1,64 +1,49 @@
-/** Prepare isolated workdirs for backlog tickets via chassis worker-prep hooks. */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+/** Prepare isolated workdirs via chassis worker-prep hooks; never silently fall back on failure. */
 import type { RoleProvider, WorkerPrepHook } from "../../core/contracts.ts";
 import type { ReviewTicket } from "./types.ts";
 
-/** Run registered onPrepareWorker hooks and record workDir into ticket meta.json. */
-export async function prepareTicketWorkdirs(
-  tickets: readonly ReviewTicket[],
+export interface PreparedWorkdir {
+  workDir: string;
+  driverId: string;
+  branch?: string;
+  cleanup?: () => Promise<void>;
+}
+
+/** Run registered onPrepareWorker hooks; throws clear Chinese errors instead of silent fallback. */
+export async function prepareTicketWorkdir(
+  ticket: ReviewTicket,
   role: RoleProvider,
   workspaceDir: string,
   hooks: readonly WorkerPrepHook[],
-): Promise<ReviewTicket[]> {
-  if (!hooks.length || !role.runtime.isolation || role.runtime.isolation === "none") {
-    return [...tickets];
+  slotDir?: string,
+): Promise<PreparedWorkdir> {
+  const isolation = (role.runtime.isolation || "none").trim();
+  if (isolation === "none") {
+    return { workDir: workspaceDir, driverId: "none" };
   }
-  const out: ReviewTicket[] = [];
-  for (const ticket of tickets) {
-    let workDir = ticket.workDir;
-    let driverId: string | undefined;
-    if (!workDir) {
-      for (const hook of hooks) {
-        try {
-          const res = await hook({
-            ticketId: ticket.ticketId,
-            roleId: role.id,
-            isolation: role.runtime.isolation,
-            workspaceDir,
-          });
-          if (res?.workDir) {
-            workDir = res.workDir;
-            driverId = res.driverId;
-            break;
-          }
-        } catch {
-          // Degrade cleanly if an isolation hook fails.
-        }
-      }
+  if (!hooks.length) {
+    if (isolation === "git-worktree") {
+      throw new Error(`工单 ${ticket.ticketId} 要求使用 git-worktree 隔离，但未挂载 worktree-isolation 驱动`);
     }
-    if (workDir && workDir !== workspaceDir) {
-      persistTicketWorkDir(workspaceDir, ticket.ticketPath, workDir, driverId);
+    return { workDir: workspaceDir, driverId: "none" };
+  }
+  for (const hook of hooks) {
+    const res = await hook({
+      ticketId: ticket.ticketId,
+      roleId: role.id,
+      isolation,
+      workspaceDir,
+      ...(slotDir ? { slotDir } : {}),
+      ...(ticket.reuseFrom ? { reuseFrom: ticket.reuseFrom } : {}),
+    });
+    if (res?.workDir) {
+      return {
+        workDir: res.workDir,
+        driverId: res.driverId,
+        ...(res.branch ? { branch: res.branch } : {}),
+        ...(res.cleanup ? { cleanup: res.cleanup } : {}),
+      };
     }
-    out.push(workDir ? { ...ticket, workDir } : ticket);
   }
-  return out;
-}
-
-function persistTicketWorkDir(
-  workspaceDir: string,
-  ticketRelPath: string,
-  workDir: string,
-  driverId?: string,
-): void {
-  try {
-    const metaPath = join(dirname(join(workspaceDir, ticketRelPath)), "meta.json");
-    if (!existsSync(metaPath)) return;
-    const raw = JSON.parse(readFileSync(metaPath, "utf8")) as Record<string, unknown>;
-    raw.workDir = workDir;
-    if (driverId) raw.isolationDriver = driverId;
-    writeFileSync(metaPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
-  } catch {
-    // Best-effort metadata annotation.
-  }
+  throw new Error(`工单 ${ticket.ticketId} 未能准备 ${isolation} 隔离工作区`);
 }

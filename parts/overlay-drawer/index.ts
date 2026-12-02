@@ -58,15 +58,22 @@ export class SurfaceController {
     this.touch("surface.changed"); return this.copyPanel(this.require(panelId));
   }
 
-  dismiss(panelId?: string): string[] {
-    const closed = (panelId ? [panelId] : [...this.panels.keys()]).filter((id) => this.panels.get(id)?.pinned === false);
+  dismiss(panelId?: string, opts?: { force?: boolean } | boolean): string[] {
+    const force = typeof opts === "boolean" ? opts : opts?.force === true;
+    const closed = (panelId ? [panelId] : [...this.panels.keys()]).filter((id) => {
+      const panel = this.panels.get(id);
+      return panel ? (force || panel.pinned === false) : false;
+    });
     for (const id of closed) this.panels.delete(id);
     if (closed.length > 0) this.touch("surface.changed");
     return closed;
   }
 
   setPinned(panelId: string, pinned: boolean): OpenPanel {
-    const panel = this.require(panelId); panel.pinned = pinned; this.touch("surface.changed");
+    if (!this.panels.has(panelId)) return this.present(panelId, { pinned });
+    const panel = this.require(panelId);
+    panel.pinned = pinned;
+    this.touch("surface.changed");
     return this.copyPanel(panel);
   }
 
@@ -154,20 +161,29 @@ const mount = (chassis: WorkbenchChassis): void => {
 
   chassis.registerTool({
     name: "wb_surface",
-    description: "按语义把桌面面板递到用户眼前、自动收起、钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
+    description: "按语义把桌面面板递到用户眼前、自动收起、钉住/取消钉住或查询可用面板目录；会诚实回报前端视图是否真正挂载渲染。",
     roles: ["coordinator"],
     parameters: {
-      action: { type: "string", description: "present | dismiss | pin | catalog", required: true },
-      panelId: { type: "string", description: "Registered panel id." },
-      focus: { type: "object", description: "Panel-specific focus payload." },
-      pinned: { type: "boolean", description: "Pin so automatic dismiss never closes it." },
+      action: {
+        type: "string",
+        description: "操作类型：present（呈递面板）| dismiss（收起面板）| pin（钉住/取消钉住）| unpin（取消钉住）| catalog（查询可用面板目录）",
+        required: true,
+      },
+      panelId: { type: "string", description: "已注册的面板 ID。" },
+      focus: { type: "object", description: "面板聚焦上下文参数对象。" },
+      pinned: { type: "boolean", description: "是否钉住；钉住后自动收起不会关闭该面板。" },
+      force: { type: "boolean", description: "仅人类界面主动关闭（actor 为 ui）时生效，用于强制关闭已钉住面板并清除钉住状态。" },
     },
-    async execute(args) {
+    async execute(args, callCtx) {
       const action = typeof args.action === "string" ? args.action : "";
       const panelId = typeof args.panelId === "string" ? args.panelId : "";
+      const isUi = callCtx?.actor === "ui";
       if (action === "catalog") return controller.describeCatalog();
-      if (action === "dismiss") return { closed: controller.dismiss(panelId || undefined), state: controller.getState() };
-      if (!panelId) throw new Error(`wb_surface(${action || "unknown"}) requires panelId`);
+      if (action === "dismiss") {
+        const forceDismiss = isUi && args.force !== false && args.forceDismiss !== false;
+        return { closed: controller.dismiss(panelId || undefined, { force: forceDismiss }), state: controller.getState() };
+      }
+      if (!panelId) throw new Error(`wb_surface(${action || "unknown"}) 需要提供 panelId`);
       if (action === "present") {
         const panel = controller.present(panelId, {
           focus: isRecord(args.focus) ? args.focus : undefined,
@@ -180,7 +196,8 @@ const mount = (chassis: WorkbenchChassis): void => {
         return clients > 0 ? { ...panel, rendered: true, activeClients: clients } : panel;
       }
       if (action === "pin") return controller.setPinned(panelId, typeof args.pinned === "boolean" ? args.pinned : true);
-      throw new Error(`Unknown wb_surface action: ${action}`);
+      if (action === "unpin") return controller.setPinned(panelId, false);
+      throw new Error(`未知的 wb_surface 操作：${action}`);
     },
   });
 };
