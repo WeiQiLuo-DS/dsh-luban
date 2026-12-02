@@ -123,10 +123,10 @@ describe("execution-guard", () => {
     expect(emptyGlobBlocked.rule).toBe("qa-source-boundary");
 
     for (const goodPath of [
-      "tickets/in-review/T-0001/ticket.md",
-      join(ws, "preview/v1.html"),
+      ".workbench/tickets/in-review/T-0001/ticket.md",
+      join(ws, ".workbench/preview/v1.html"),
       ".workbench/state.json",
-      "blueprint.json",
+      ".workbench/blueprint.json",
       join(isolatedTmp, "runtime.log"),
     ]) {
       const allowed = await guard.checkToolCall(
@@ -136,6 +136,17 @@ describe("execution-guard", () => {
         { roleCategory: "qa", workspaceDir: ws },
       );
       expect(allowed.allow).toBe(true);
+    }
+
+    for (const legacyRootPath of ["blueprint.json", "tickets/in-review/T-0001/ticket.md"]) {
+      const denied = await guard.checkToolCall(
+        "qa-1",
+        "read_file",
+        { path: legacyRootPath },
+        { roleCategory: "qa", workspaceDir: ws },
+      );
+      expect(denied.allow).toBe(false);
+      expect(denied.rule).toBe("qa-source-boundary");
     }
 
     // Non-QA roles can read workspace source paths freely

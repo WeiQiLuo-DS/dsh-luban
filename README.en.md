@@ -118,7 +118,7 @@ flowchart LR
     subgraph Boot["2. Static Proxy Shell + Hot-Swappable Kernel"]
         Shell["Static Shell loader/index.js\nRoot-scoped stable tools · Zero-drop swap · 200ms rollback"]
         Kernel["Stateless Kernel dist/releases/vN/kernel.mjs\n5 Orthogonal Contracts + Event Bus + 13 Independent Parts"]
-        Truth[("Single Source of Truth on Disk\nblueprint.json + timeline.jsonl\n+ 4-dir tickets/ + plain-text memory")]
+        Truth[("Single Source of Truth on Disk\n.workbench/blueprint.json + timeline.jsonl\n+ .workbench/tickets/ + plain-text memory")]
     end
 
     subgraph Agents["3. Capability-Confined Roles"]
@@ -139,7 +139,7 @@ flowchart LR
 ### 1. Safe Self-Modification Without Hot-Reload Disconnects
 Normally, editing a live DSH plugin triggers hot reload, tearing down its registered tools mid-flight and breaking active agents. This plugin avoids that with a two-layer split:
 - **Immutable static proxy shell (`loader/index.js`)**: Registers stable tool facades once on DSH's root context (`ctx.root.get("tools")`) and forwards calls — never unloaded during routine upgrades.
-- **Stateless bundled kernel (`dist/releases/v*/kernel.mjs`)**: All real state lives on disk (`blueprint.json`, `timeline.jsonl`, `tickets/`). Edits to the workbench itself happen inside isolated `git-worktree` sandboxes; once verified, the shell drains in-flight calls and swaps the kernel pointer atomically — rolling back to `prev` within **200ms** if the new bundle throws on load.
+- **Stateless bundled kernel (`dist/releases/v*/kernel.mjs`)**: All real state lives on disk (`.workbench/blueprint.json`, `.workbench/timeline.jsonl`, `.workbench/tickets/`). Edits to the workbench itself happen inside isolated `git-worktree` sandboxes; once verified, the shell drains in-flight calls and swaps the kernel pointer atomically — rolling back to `prev` within **200ms** if the new bundle throws on load.
 
 ### 2. Five Orthogonal Core Interfaces (`core/contracts.ts`)
 - **`PanelProvider`**: Register UI panels into the drawer with semantic `whenToShow` descriptions.

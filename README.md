@@ -121,7 +121,7 @@ flowchart LR
     subgraph Boot["2. 静态保护壳 + 无状态可热切内核"]
         Shell["静态外壳 loader/index.js\n根上下文稳定注册 · 在途排队 · 200ms 崩溃回滚"]
         Kernel["无状态内核 dist/releases/vN/kernel.mjs\n5 大正交接口 + 事件总线 + 13 个独立零件"]
-        Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 个人纯文本")]
+        Truth[("磁盘唯一真值\n.workbench/blueprint.json + timeline.jsonl\n+ .workbench/tickets/ + 个人纯文本")]
     end
 
     subgraph Agents["3. 物理能力封闭的三角色会话"]
@@ -142,7 +142,7 @@ flowchart LR
 ### 1. 为什么用工作台改工作台本身也不会热重载断链？
 DSH 插件如果直接热重载，宿主会先卸载旧插件，导致所有工具句柄短暂消失、正在跑的代理报错断链。本插件把运行时拆成两层来根治这个问题：
 - **外层静态保护壳（`loader/index.js`）**：只在 DSH 启动时把工具入口注册一次到宿主根上下文（`ctx.root.get("tools")`），内部只做请求转发，平时不需要改动或卸载；
-- **内层无状态内核（`dist/releases/v*/kernel.mjs`）**：所有状态都在磁盘（`blueprint.json` + `timeline.jsonl` + 四目录 `tickets/`），内存无不可再生数据。升级工作台本身时，执行代理只在独立 `git-worktree` 里改代码和测试；验证通过后，保护壳等待在途调用归零再原子切换内核指针——如果新版加载异常，**200ms 内自动回滚到上一稳定版 `prev`**，工具一毫秒都不会消失。
+- **内层无状态内核（`dist/releases/v*/kernel.mjs`）**：所有状态都在磁盘（`.workbench/blueprint.json` + `.workbench/timeline.jsonl` + 四目录 `.workbench/tickets/`），内存无不可再生数据。升级工作台本身时，执行代理只在独立 `git-worktree` 里改代码和测试；验证通过后，保护壳等待在途调用归零再原子切换内核指针——如果新版加载异常，**200ms 内自动回滚到上一稳定版 `prev`**，工具一毫秒都不会消失。
 
 ### 2. 五大正交开放接口（`core/contracts.ts`）
 内置零件与第三方插件完全平等，只围绕 4 个接口扩展：

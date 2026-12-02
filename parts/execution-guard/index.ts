@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
-import type { PartDefinition, ToolGuardContext, WorkbenchChassis } from "../../core/contracts.ts";
+import { resolveWorkbenchDir, type PartDefinition, type ToolGuardContext, type WorkbenchChassis } from "../../core/contracts.ts";
 
 const GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 
@@ -20,7 +20,7 @@ const QA_INSPECT_TOOLS = new Set(["read", "read_file", "view_file", "grep", "glo
 const KILL_CMD_RE = /\b(stop-process|taskkill|tskill|pkill|killall)\b|(^|[\s;&|])kill\s+(-\d+|-[A-Z]+|\d+)|\bwmic\b[\s\S]*\bprocess\b[\s\S]*\bdelete\b/i;
 const CODE_EXTS = new Set([".json", ".js", ".mjs", ".cjs", ".py"]);
 const QA_BLOCK_REASON =
-  "黑盒 QA 物理边界：禁止读取业务源码目录，请仅查看 tickets/、preview/、blueprint.json 或运行隔离测试环境。";
+  "黑盒 QA 物理边界：禁止读取业务源码目录，请仅查看 .workbench/（工单、蓝图、原型预览）或运行隔离测试环境。";
 
 export interface GuardDecision {
   allow: boolean;
@@ -64,14 +64,11 @@ function isAllowedQaPath(rawTarget: string, wsRoot: string): boolean {
       return false;
     }
   }
-  const allowedWsDirs = [join(wsRoot, "tickets"), join(wsRoot, "preview"), join(wsRoot, ".workbench")];
-  const blueprintFile = normCase(join(wsRoot, "blueprint.json"));
+  const workbenchDir = resolveWorkbenchDir(wsRoot);
 
   for (const candidate of candidates) {
     if (isInside(candidate, wsRoot)) {
-      const allowedInWs =
-        normCase(candidate) === blueprintFile || allowedWsDirs.some((dir) => isInside(candidate, dir));
-      if (!allowedInWs) return false;
+      if (!isInside(candidate, workbenchDir)) return false;
     } else if (!isInside(candidate, tempRoot)) {
       return false;
     }

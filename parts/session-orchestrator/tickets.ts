@@ -1,7 +1,7 @@
 /** Disk ticket scanner, metadata helpers, recovery summary, and clean Chinese prompts. */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import type { RoleProvider, TimelineReaderWriter } from "../../core/contracts.ts";
+import { resolveBlueprintPath, type RoleProvider, type TimelineReaderWriter } from "../../core/contracts.ts";
 import type { ReviewTicket } from "./types.ts";
 
 const SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -160,7 +160,7 @@ export function ticketMessage(tickets: readonly ReviewTicket[], dreamContext?: s
     lines.push(`- ${ticket.ticketId}`);
     lines.push(`  工单文档：${ticket.ticketPath}`);
     lines.push(`  使用说明：${ticket.usageGuidePath}`);
-    lines.push("  定稿蓝图：blueprint.json");
+    lines.push("  定稿蓝图：.workbench/blueprint.json");
     if (ticket.workDir) lines.push(`  待验隔离工作区（合入前验收）：${ticket.workDir}`);
   }
   if (dreamContext && dreamContext.trim()) {
@@ -168,7 +168,7 @@ export function ticketMessage(tickets: readonly ReviewTicket[], dreamContext?: s
     lines.push(dreamContext.trim());
   }
   lines.push("");
-  lines.push("验收二步法：① 先在隔离工作区真机黑盒实测产物可用性；② 再阅读上述纠偏与 blueprint.json，把可复用经验写入 wb_review(lesson)，并在 blueprintCheck 说明是否滑坡或缺少拼图。");
+  lines.push("验收二步法：① 先在隔离工作区真机黑盒实测产物可用性；② 再阅读上述纠偏与 .workbench/blueprint.json，把可复用经验写入 wb_review(lesson)，并在 blueprintCheck 说明是否滑坡或缺少拼图。");
   return lines.join("\n");
 }
 
@@ -191,7 +191,7 @@ export function buildDiskRecoveryContext(
   timeline: TimelineReaderWriter,
 ): string {
   let nodeCount = 0;
-  const bpPath = join(workspaceDir, "blueprint.json");
+  const bpPath = resolveBlueprintPath(workspaceDir);
   if (existsSync(bpPath)) {
     try {
       const bp = JSON.parse(readFileSync(bpPath, "utf8")) as { nodes?: unknown[] };

@@ -429,9 +429,9 @@ describe("blackboxQaPart / wb_review", () => {
     });
   });
 
-  it("defaults ticketsRoot to <workspace>/tickets", async () => {
+  it("defaults ticketsRoot to <workspace>/.workbench/tickets", async () => {
     const dir = makeTemp();
-    const source = makeTicket(join(dir, "tickets"), "w7-default");
+    const source = makeTicket(join(dir, ".workbench", "tickets"), "w7-default");
     const kernel = await createKernel({
       workspaceDir: dir,
       timelinePath: join(dir, "timeline.jsonl"),
@@ -447,6 +447,6 @@ describe("blackboxQaPart / wb_review", () => {
 
     expect(result.moved).toBe(true);
     expect(existsSync(source)).toBe(false);
-    expect(existsSync(join(dir, "tickets", "done", "w7-default", "review.md"))).toBe(true);
+    expect(existsSync(join(dir, ".workbench", "tickets", "done", "w7-default", "review.md"))).toBe(true);
   });
 });

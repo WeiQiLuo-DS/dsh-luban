@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import type {
-  PartDefinition,
-  PartEnv,
-  TicketFinalizeHook,
-  TimelineEvent,
-  TimelineReaderWriter,
+import { basename, isAbsolute, join, resolve } from "node:path";
+import {
+  WORKBENCH_DIR_NAME,
+  resolveTicketsRoot,
+  type PartDefinition,
+  type PartEnv,
+  type TicketFinalizeHook,
+  type TimelineEvent,
+  type TimelineReaderWriter,
 } from "../../core/contracts.ts";
 
 export type Verdict = "pass" | "fail" | "blocked";
@@ -170,7 +172,11 @@ export async function submitBlackboxReview(
   let mergeDetail: string | undefined;
 
   if (shouldMove && Array.isArray(input.finalizeHooks) && input.finalizeHooks.length > 0) {
-    const workspaceDir = input.workspaceDir ? resolve(input.workspaceDir) : resolve(ticketsRoot, "..");
+    const ticketsParent = resolve(ticketsRoot, "..");
+    const inferredWorkspace = basename(ticketsParent) === WORKBENCH_DIR_NAME
+      ? resolve(ticketsParent, "..")
+      : ticketsParent;
+    const workspaceDir = input.workspaceDir ? resolve(input.workspaceDir) : inferredWorkspace;
     const meta = readTicketMeta(sourceDir);
     for (const hook of input.finalizeHooks) {
       const hookRes = await hook({ ticketId, workspaceDir, ticketDir: sourceDir, meta });
@@ -292,7 +298,7 @@ function ticketsRootFor(env: PartEnv): string {
   if (typeof configured === "string" && configured.trim()) {
     return isAbsolute(configured) ? configured : resolve(env.workspaceDir, configured);
   }
-  return join(env.workspaceDir, "tickets");
+  return resolveTicketsRoot(env.workspaceDir);
 }
 
 export const blackboxQaPart: PartDefinition = {
@@ -311,7 +317,7 @@ export const blackboxQaPart: PartDefinition = {
         "黑盒 QA 验收代理的唯一出口：在隔离环境中以真实用户视角实测后提交完整验收报告。须回答三件事：① 真机可用性结论（verdict）；② 用户视角体验与复现步骤（report）；③ 对照定稿蓝图核查是否滑坡降级及尚缺拼图（blueprintCheck）。仅靠 Mock 替身或存在未测核心路径时严禁判 pass。",
       roles: ["qa"],
       parameters: {
-        ticketId: { type: "string", description: "待验收工单 ID（位于 tickets/in-review/ 下）。", required: true },
+        ticketId: { type: "string", description: "待验收工单 ID（位于 .workbench/tickets/in-review/ 下）。", required: true },
         verdict: { type: "string", description: '验收结论：仅允许 "pass"、"fail" 或 "blocked"。', required: true },
         missingBlocks: { type: "array", description: "尚未实际跑通的核心路径列表；非空时严禁判 pass。" },
         report: { type: "string", description: "真实用户视角的完整体验与问题复现报告（严禁截断）。", required: true },

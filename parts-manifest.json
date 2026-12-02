@@ -428,7 +428,7 @@
       "parameters": {
         "ticketId": {
           "type": "string",
-          "description": "待验收工单 ID（位于 tickets/in-review/ 下）。",
+          "description": "待验收工单 ID（位于 .workbench/tickets/in-review/ 下）。",
           "required": true
         },
         "verdict": {

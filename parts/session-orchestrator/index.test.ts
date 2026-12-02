@@ -145,7 +145,7 @@ function harness(
 }
 
 function createBacklogTicket(workspaceDir: string, ticketId: string, extraMeta: Record<string, unknown> = {}): void {
-  const dir = join(workspaceDir, "tickets", "backlog", ticketId);
+  const dir = join(workspaceDir, ".workbench", "tickets", "backlog", ticketId);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ticket.md"), `# ${ticketId}\n`, "utf8");
   writeFileSync(
@@ -157,7 +157,7 @@ function createBacklogTicket(workspaceDir: string, ticketId: string, extraMeta: 
       roleId: "worker.dev",
       actor: "coordinator",
       createdAt: new Date().toISOString(),
-      ticketPath: `tickets/backlog/${ticketId}/ticket.md`,
+      ticketPath: `.workbench/tickets/backlog/${ticketId}/ticket.md`,
       ...extraMeta,
     }),
     "utf8",
@@ -165,7 +165,7 @@ function createBacklogTicket(workspaceDir: string, ticketId: string, extraMeta: 
 }
 
 function createReviewTicket(workspaceDir: string, ticketId: string, withGuide = true): void {
-  const dir = join(workspaceDir, "tickets", "in-review", ticketId);
+  const dir = join(workspaceDir, ".workbench", "tickets", "in-review", ticketId);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ticket.md"), `# ${ticketId}\n`, "utf8");
   if (withGuide) writeFileSync(join(dir, "usage-guide.md"), `guide for ${ticketId}\n`, "utf8");
@@ -247,7 +247,8 @@ describe("sessionOrchestratorPart", () => {
 describe("host binding, persistence, and lock safety", () => {
   it("binds coordinator with disk-truth recovery summary and restores hostAttached across hot reloads", async () => {
     const workspaceDir = tempRoot();
-    writeFileSync(join(workspaceDir, "blueprint.json"), JSON.stringify({ nodes: [{ id: "n1", title: "N1" }] }));
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "blueprint.json"), JSON.stringify({ nodes: [{ id: "n1", title: "N1" }] }));
     createReviewTicket(workspaceDir, "T-0001");
 
     const first = harness(workspaceDir, baseRoles());
@@ -343,11 +344,11 @@ describe("slot-pinned parallel workers, maxConcurrentWorkers, and reuseFrom", ()
       join(workspaceDir, ".worktrees", "slot-1"),
       join(workspaceDir, ".worktrees", "slot-2"),
     ]);
-    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0001"))).toBe(true);
-    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0002"))).toBe(true);
-    expect(existsSync(join(workspaceDir, "tickets", "backlog", "T-0003"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0002"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0003"))).toBe(true);
 
-    const meta1 = JSON.parse(readFileSync(join(workspaceDir, "tickets", "in-progress", "T-0001", "meta.json"), "utf8"));
+    const meta1 = JSON.parse(readFileSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001", "meta.json"), "utf8"));
     expect(meta1).toMatchObject({
       slotId: "slot-1",
       branch: "worktree/T-0001",
@@ -356,12 +357,12 @@ describe("slot-pinned parallel workers, maxConcurrentWorkers, and reuseFrom", ()
     });
 
     // Free slot-1 via worktree.merged -> T-0003 auto-dispatches into slot-3!
-    mkdirSync(join(workspaceDir, "tickets", "done"), { recursive: true });
-    renameSync(join(workspaceDir, "tickets", "in-progress", "T-0001"), join(workspaceDir, "tickets", "done", "T-0001"));
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "done"), { recursive: true });
+    renameSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001"), join(workspaceDir, ".workbench", "tickets", "done", "T-0001"));
     const mergedRes = await engine.handleWorktreeMerged({ ticketId: "T-0001" });
     expect(mergedRes.spawned).toHaveLength(1);
     expect(mergedRes.spawned[0].slotId).toBe("slot-3");
-    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0003"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0003"))).toBe(true);
     expect(engine.snapshot().sessions["sess-1"]).toMatchObject({
       status: "idle",
       completedTickets: ["T-0001"],
@@ -402,7 +403,7 @@ describe("slot-pinned parallel workers, maxConcurrentWorkers, and reuseFrom", ()
     await ctx.engine.handleWorktreeMerged({ ticketId: "T-0001" });
     expect(fake.spawnCalls).toHaveLength(1);
     expect(prepCalls.at(-1)).toEqual({ ticketId: "T-0002", slotDir: slot1Dir });
-    expect(existsSync(join(workspaceDir, "tickets", "in-progress", "T-0002"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0002"))).toBe(true);
     expect(ctx.engine.snapshot().sessions["sess-1"]).toMatchObject({
       status: "busy",
       activeTicketId: "T-0002",
@@ -437,7 +438,7 @@ describe("slot-pinned parallel workers, maxConcurrentWorkers, and reuseFrom", ()
     const res = await ctx.engine.sync();
     expect(res.failed.some((f) => f.phase === "isolation" && f.message.includes("拒绝降级"))).toBe(true);
     expect(fake.spawnCalls).toHaveLength(0);
-    expect(existsSync(join(workspaceDir, "tickets", "backlog", "T-0001"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0001"))).toBe(true);
   });
 });
 
@@ -455,9 +456,9 @@ describe("lazy QA, rework, and ticket-targeted intervention", () => {
     expect(fake.spawnCalls[0].systemPrompt).toContain("T-0001");
     expect(fake.spawnCalls[0].systemPrompt).toContain("usage-guide.md");
     expect(fake.spawnCalls[0].systemPrompt).not.toContain("%TEMP%");
-    expect(fake.sent[0].content).toContain("blueprint.json");
+    expect(fake.sent[0].content).toContain(".workbench/blueprint.json");
 
-    const ticketFile = join(workspaceDir, "tickets", "in-review", "T-0001", "ticket.md");
+    const ticketFile = join(workspaceDir, ".workbench", "tickets", "in-review", "T-0001", "ticket.md");
     writeFileSync(ticketFile, "# T-0001\nupdated\n", "utf8");
     utimesSync(ticketFile, new Date(), new Date(Date.now() + 5_000));
     const second = await ctx.engine.sync();
@@ -483,7 +484,7 @@ describe("lazy QA, rework, and ticket-targeted intervention", () => {
     stub.chassis.emit("ticket.intervene", {
       ticketId: "T-0001",
       text: "请补充边界测试",
-      ticketPath: "tickets/in-progress/T-0001/ticket.md",
+      ticketPath: ".workbench/tickets/in-progress/T-0001/ticket.md",
       ack: (p: Promise<unknown>) => receipts.push(p),
     });
     expect(await receipts[0]).toEqual({ delivered: true, sessionId: "sess-1" });
@@ -605,8 +606,8 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     expect(fake.spawnCalls).toHaveLength(1);
 
     // Complete T-0001 into done/ and trigger handleQaReviewed(pass) -> T-0002 unlocks!
-    mkdirSync(join(workspaceDir, "tickets", "done", "T-0001"), { recursive: true });
-    rmSync(join(workspaceDir, "tickets", "in-progress", "T-0001"), { recursive: true, force: true });
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "done", "T-0001"), { recursive: true });
+    rmSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001"), { recursive: true, force: true });
     const r3 = await ctx.engine.handleQaReviewed({
       id: "ev-qa-1",
       ticketId: "T-0001",
@@ -667,7 +668,7 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
 
     createReviewTicket(workspaceDir, "T-0001");
     writeFileSync(
-      join(workspaceDir, "tickets", "in-review", "T-0001", "ticket.md"),
+      join(workspaceDir, ".workbench", "tickets", "in-review", "T-0001", "ticket.md"),
       "# T-0001\n[紧急纠偏 | 2026-12-02T10:05:00.000Z] 必须支持中文输入\n",
       "utf8",
     );
@@ -690,7 +691,7 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
 
     // T-0001 done while T-0002 still held in backlog -> urgency: "info", NO driver.send!
     createBacklogTicket(workspaceDir, "T-0002", { held: true });
-    mkdirSync(join(workspaceDir, "tickets", "done", "T-0001"), { recursive: true });
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "done", "T-0001"), { recursive: true });
     await ctx.engine.handleQaReviewed({ id: "ev-b1", ticketId: "T-0001", verdict: "pass", moved: true, report: "T1 ok" });
     const wakes1 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
     expect(wakes1).toHaveLength(1);
@@ -699,15 +700,15 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     expect(fake.sent.filter((m) => m.sessionId === "external:antigravity")).toHaveLength(0);
 
     // T-0002 fails -> urgency: "attention"
-    mkdirSync(join(workspaceDir, "tickets", "in-review", "T-0002"), { recursive: true });
-    rmSync(join(workspaceDir, "tickets", "backlog", "T-0002"), { recursive: true, force: true });
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "in-review", "T-0002"), { recursive: true });
+    rmSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0002"), { recursive: true, force: true });
     await ctx.engine.handleQaReviewed({ id: "ev-b2", ticketId: "T-0002", verdict: "fail", moved: false, report: "Broken edge" });
     const wakes2 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
     expect(wakes2.at(-1)?.urgency).toBe("attention");
 
     // T-0002 passes & moves to done with 0 remaining tickets -> urgency: "milestone", allDone: true
-    mkdirSync(join(workspaceDir, "tickets", "done", "T-0002"), { recursive: true });
-    rmSync(join(workspaceDir, "tickets", "in-review", "T-0002"), { recursive: true, force: true });
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "done", "T-0002"), { recursive: true });
+    rmSync(join(workspaceDir, ".workbench", "tickets", "in-review", "T-0002"), { recursive: true, force: true });
     await ctx.engine.handleQaReviewed({ id: "ev-b3", ticketId: "T-0002", verdict: "pass", moved: true, report: "All good" });
     const wakes3 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
     expect(wakes3.at(-1)?.urgency).toBe("milestone");

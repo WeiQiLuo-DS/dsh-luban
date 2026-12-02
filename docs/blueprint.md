@@ -111,7 +111,7 @@ flowchart LR
     subgraph Boot["2. 不可变外壳 + 按工程分核热切引擎"]
         Shell["静态外壳 loader/index.js\n根上下文工具 & LLM 适配 · 按工程分核 · 64ms 回滚"]
         Kernel["无状态工程内核 dist/releases/vN/kernel.mjs\n自组装插槽 + 零横向耦合零件箱"]
-        Truth[("磁盘唯一真值\nblueprint.json + timeline.jsonl\n+ 四目录 tickets/ + 纯文本知识库")]
+        Truth[("磁盘唯一真值\n.workbench/blueprint.json + timeline.jsonl\n+ .workbench/tickets/ + 纯文本知识库")]
     end
 
     subgraph Agents["3. 能力封闭的三角色协作"]
@@ -137,7 +137,7 @@ flowchart LR
 
 | 轨道 | 入口 | 适用场景 | 流程与约束 |
 |---|---|---|---|
-| **轻量快单（Quick Track）** | `wb_ticket({ action: "quick", title, goal, roleId, verifyHint?, reuseFrom? })` | 80% 日常中小改动、修 Bug、单模块脚本/数据分析 | **1 步直派**，无需先走 `draft → preview → approve → commit` 四道仪式；直接落盘 `tickets/backlog/<id>/` 并按槽位并发调度（支持 `reuseFrom` 复用热上下文 Worker） |
+| **轻量快单（Quick Track）** | `wb_ticket({ action: "quick", title, goal, roleId, verifyHint?, reuseFrom? })` | 80% 日常中小改动、修 Bug、单模块脚本/数据分析 | **1 步直派**，无需先走 `draft → preview → approve → commit` 四道仪式；直接落盘 `.workbench/tickets/backlog/<id>/` 并按槽位并发调度（支持 `reuseFrom` 复用热上下文 Worker） |
 | **大工程蓝图单（Blueprint Track）** | `wb_plan(draft → preview → commit)` + `wb_ticket({ action: "dispatch", nodeId, roleId, reuseFrom? })` | 复杂多模块工程、界面重构、需要人类先拍板视觉原型 | 锁死「形状 / 图景 / 功能」三面正向边界 + 定稿原型直链，引擎从磁盘零转述机械装配进工单 |
 
 > **关键分权**：无论哪种轨道，主控只锁**外部可观测目标与边界（What）**，不替现场 Worker 瞎写内部实现（How）；Worker 发现前提不合理可通过 `wb_sync` 反提案。
@@ -150,7 +150,7 @@ flowchart LR
    - 并行 Worker 各自在槽位锚定工作区 `.worktrees/slot-<N>` 施工（支持 `reuseFrom` 重挂载复用热 Worker 上下文），并在 `usage-guide.md` 中写明**该 worktree 下的真实启动/运行验证入口**；
    - 黑盒 QA 直接对着该 worktree 的真实运行产物验真（**既测到最新改动，又 0 污染主仓**），对照蓝图核查是否滑坡降级及缺口，并将跨单经验写入 `wb_vault`；
    - QA 判 `pass` 后，`blackbox-qa` 通过 `onFinalizeTicket` 先同步执行串行合入锁 + `git merge --no-commit --no-ff` **干跑冲突检测**：
-     - **无冲突** → 原子提交合入主仓并清理 `.worktrees/slot-<N>`，确认合入成功后再归档 `tickets/done/<id>/`（并唤醒队列下一单）；
+     - **无冲突** → 原子提交合入主仓并清理 `.worktrees/slot-<N>`，确认合入成功后再归档 `.workbench/tickets/done/<id>/`（并唤醒队列下一单）；
      - **有冲突** → 立即 `git merge --abort` 回退主仓保持 100% 干净，保留现场与 `in-review/<id>/` 状态并在时间轴记录冲突清单推回主控处理。
 2. **自举修改工作台自身 / DSH 插件（高敏场景）**：
    - Worker 在 `.worktrees/<ticketId>` 修改并构建独立候选产物 `dist/releases/candidate-<ticketId>/kernel.mjs`（不动主仓源码）；

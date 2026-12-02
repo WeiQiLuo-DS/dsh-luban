@@ -1,6 +1,6 @@
 /** Slot-pinned parallel worker dispatch and warm reuseFrom continuation. */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import type { SessionStateStore } from "./state.ts";
@@ -103,7 +103,7 @@ async function reuseWorkerSlot(
 
   const deliveredTicket: ReviewTicket = {
     ...ticket,
-    ticketPath: `tickets/in-progress/${ticket.ticketId}/ticket.md`,
+    ticketPath: relative(ctx.workspaceDir, join(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
     workDir: prepared.workDir,
   };
   const failure = await notifyTickets(
@@ -236,7 +236,7 @@ export async function dispatchBacklogTicket(
 
   const deliveredTicket: ReviewTicket = {
     ...ticket,
-    ticketPath: `tickets/in-progress/${ticket.ticketId}/ticket.md`,
+    ticketPath: relative(ctx.workspaceDir, join(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
     workDir: prepared.workDir,
   };
   const notifyFailure = await notifyTickets(

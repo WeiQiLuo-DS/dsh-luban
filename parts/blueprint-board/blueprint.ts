@@ -1,11 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  WORKBENCH_DIR_NAME,
+  resolveBlueprintPath,
+  resolvePreviewIndexPath,
+  type TimelineEvent,
+  type TimelineReaderWriter,
+} from "../../core/contracts.ts";
 
 /**
- * Confirmed design truth. `blueprint.json` stores only user-approved nodes,
+ * Confirmed design truth. `.workbench/blueprint.json` stores only user-approved nodes,
  * each locked by the three positive faces. Progress is never stored here: the
- * four ticket directories are the single status source.
+ * four ticket directories under `.workbench/tickets/` are the single status source.
  */
 export interface BlueprintNode { id: string; title: string; form: string; scenario: string; capability: string; }
 export interface Blueprint { version: number; updatedAt: string; nodes: BlueprintNode[]; }
@@ -64,9 +70,15 @@ export class BlueprintStore {
         : source;
     const explicit = opts.blueprintPath ?? opts.filePath;
     const workspace = opts.workspaceDir ?? opts.root;
-    this.blueprintPath = resolve(explicit ?? join(workspace ?? process.cwd(), "blueprint.json"));
-    this.workspaceDir = workspace ? resolve(workspace) : dirname(this.blueprintPath);
-    this.previewPath = join(this.workspaceDir, "preview", "versions.json");
+    const resolvedExplicit = explicit ? resolve(explicit) : undefined;
+    const inferredWorkspace = resolvedExplicit
+      ? (basename(dirname(resolvedExplicit)) === WORKBENCH_DIR_NAME
+          ? dirname(dirname(resolvedExplicit))
+          : dirname(resolvedExplicit))
+      : process.cwd();
+    this.workspaceDir = resolve(workspace ?? inferredWorkspace);
+    this.blueprintPath = resolvedExplicit ?? resolveBlueprintPath(this.workspaceDir);
+    this.previewPath = resolvePreviewIndexPath(this.workspaceDir);
   }
 
   /** Read confirmed truth. A missing file is a valid empty blueprint. */
@@ -86,7 +98,7 @@ export class BlueprintStore {
     return this.load().nodes.find((node) => node.id === nodeId);
   }
 
-  /** Upsert one confirmed node and atomically rewrite `blueprint.json`. */
+  /** Upsert one confirmed node and atomically rewrite `.workbench/blueprint.json`. */
   addNode(value: BlueprintNode): Blueprint {
     const node = validateNode(value);
     const current = this.load();

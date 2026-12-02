@@ -4,7 +4,16 @@
  * Zero external runtime dependencies.
  */
 
-export { resolveDshRoot, resolveWorkbenchHome } from "./dsh-home.ts";
+export {
+  WORKBENCH_DIR_NAME,
+  resolveDshRoot,
+  resolveWorkbenchHome,
+  resolveWorkbenchDir,
+  resolveBlueprintPath,
+  resolveTicketsRoot,
+  resolvePreviewDir,
+  resolvePreviewIndexPath,
+} from "./dsh-home.ts";
 
 export interface HostApprovalRequest {
   sessionId?: string;

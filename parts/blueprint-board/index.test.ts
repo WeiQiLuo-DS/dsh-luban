@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { KernelRuntime, TimelineEvent } from "../../core/contracts.ts";
 import { createKernel } from "../../core/kernel.ts";
@@ -81,7 +81,7 @@ describe("blueprint truth", () => {
       whyChanged: "User approved token auth",
     });
 
-    const blueprint = readJson<{ nodes: BlueprintNode[] }>(join(dir, "blueprint.json"));
+    const blueprint = readJson<{ nodes: BlueprintNode[] }>(join(dir, ".workbench", "blueprint.json"));
     expect(blueprint.nodes).toEqual([NODE]);
     expect(blueprint.nodes[0]).not.toHaveProperty("status");
     expect(kernel.getChassis().timeline.readAll().map((event) => event.kind)).toEqual([
@@ -104,6 +104,7 @@ describe("blueprint truth", () => {
     const raw = readFileSync(join(dir, "blueprint.json"), "utf8");
     expect(raw).not.toContain('"status"');
     expect(store.getNode(NODE.id)).toEqual(NODE);
+    expect(new BlueprintStore(join(dir, ".workbench", "blueprint.json")).workspaceDir).toBe(resolve(dir));
   });
 
   it("refuses a decision when a face is missing and leaves the timeline untouched", () => {
@@ -125,17 +126,17 @@ describe("blueprint truth", () => {
 describe("prototype preview and /preview route", () => {
   it("registers versions, validates file existence, switches the current one, and approves the final one", () => {
     const dir = makeTemp();
-    mkdirSync(join(dir, "preview", "v1"), { recursive: true });
-    mkdirSync(join(dir, "preview", "v2"), { recursive: true });
-    writeFileSync(join(dir, "preview", "v1", "index.html"), "<h1>v1</h1>", "utf8");
-    writeFileSync(join(dir, "preview", "v2", "index.html"), "<h1>v2</h1>", "utf8");
+    mkdirSync(join(dir, ".workbench", "preview", "v1"), { recursive: true });
+    mkdirSync(join(dir, ".workbench", "preview", "v2"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "v1", "index.html"), "<h1>v1</h1>", "utf8");
+    writeFileSync(join(dir, ".workbench", "preview", "v2", "index.html"), "<h1>v2</h1>", "utf8");
     const store = new BlueprintStore(dir);
 
-    expect(() => store.managePreview({ op: "register", versionId: "missing", filePath: "preview/missing.html" })).toThrow(/不存在/);
+    expect(() => store.managePreview({ op: "register", versionId: "missing", filePath: ".workbench/preview/missing.html" })).toThrow(/不存在/);
     expect(() => store.managePreview({ op: "register", versionId: "escape", filePath: "../../etc/passwd" })).toThrow(/越出/);
 
-    store.managePreview({ op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "Sketch" });
-    store.managePreview({ op: "register", versionId: "v2", filePath: "preview/v2/index.html", label: "Final" });
+    store.managePreview({ op: "register", versionId: "v1", filePath: ".workbench/preview/v1/index.html", label: "Sketch" });
+    store.managePreview({ op: "register", versionId: "v2", filePath: ".workbench/preview/v2/index.html", label: "Final" });
     expect(store.loadPreview().currentVersionId).toBeNull();
 
     const switched = store.managePreview({ op: "switch", versionId: "v2" });
@@ -147,7 +148,7 @@ describe("prototype preview and /preview route", () => {
     expect(approved.approvedVersionId).toBe("v2");
     expect(approved.versions[1]).toMatchObject({
       versionId: "v2",
-      filePath: "preview/v2/index.html",
+      filePath: ".workbench/preview/v2/index.html",
       label: "Final",
     });
     expect(approved.versions[1].approvedAt).toBeTruthy();
@@ -157,14 +158,14 @@ describe("prototype preview and /preview route", () => {
 
   it("serves preview HTML and relative static assets while rejecting traversal with 403", async () => {
     const dir = makeTemp();
-    mkdirSync(join(dir, "preview", "v1", "assets"), { recursive: true });
-    writeFileSync(join(dir, "preview", "v1", "index.html"), "<link rel='stylesheet' href='assets/app.css'>", "utf8");
-    writeFileSync(join(dir, "preview", "v1", "assets", "app.css"), "body{color:#111}", "utf8");
+    mkdirSync(join(dir, ".workbench", "preview", "v1", "assets"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "v1", "index.html"), "<link rel='stylesheet' href='assets/app.css'>", "utf8");
+    writeFileSync(join(dir, ".workbench", "preview", "v1", "assets", "app.css"), "body{color:#111}", "utf8");
 
     const kernel = await makeKernel(dir);
     await kernel.handleTool(
       "wb_plan",
-      { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "初版" },
+      { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/v1/index.html", label: "初版" },
       { actor: "coordinator" },
     );
     await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "coordinator" });
@@ -211,11 +212,11 @@ describe("prototype preview and /preview route", () => {
 describe("zero-translation dispatch", () => {
   it("writes four-directory tickets, stores reuseFrom, and emits ticket.dispatched without fake drafts", async () => {
     const dir = makeTemp();
-    mkdirSync(join(dir, "preview", "v1"), { recursive: true });
-    writeFileSync(join(dir, "preview", "v1", "index.html"), "<h1>Wireframe</h1>", "utf8");
+    mkdirSync(join(dir, ".workbench", "preview", "v1"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "v1", "index.html"), "<h1>Wireframe</h1>", "utf8");
     const store = new BlueprintStore(dir);
     store.addNode(NODE);
-    store.managePreview({ op: "register", versionId: "v1", filePath: "preview/v1/index.html", label: "Wireframe" });
+    store.managePreview({ op: "register", versionId: "v1", filePath: ".workbench/preview/v1/index.html", label: "Wireframe" });
     store.managePreview({ op: "approve", versionId: "v1" });
     const kernel = await makeKernel(dir);
 
@@ -235,7 +236,7 @@ describe("zero-translation dispatch", () => {
     expect(result.nodeId).toBe(NODE.id);
     expect(result.reuseFrom).toBe("last");
 
-    const ticketDir = join(dir, "tickets", "backlog", result.ticketId);
+    const ticketDir = join(dir, ".workbench", "tickets", "backlog", result.ticketId);
     expect(existsSync(join(ticketDir, "meta.json"))).toBe(true);
     const markdown = readFileSync(join(ticketDir, "ticket.md"), "utf8");
     expect(markdown).toBe(
@@ -244,7 +245,7 @@ describe("zero-translation dispatch", () => {
         roleId: "worker.dev",
         previewRef: {
           versionId: "v1",
-          filePath: "preview/v1/index.html",
+          filePath: ".workbench/preview/v1/index.html",
           label: "Wireframe",
           approved: true,
         },
@@ -270,7 +271,7 @@ describe("zero-translation dispatch", () => {
     await expect(
       kernel.handleTool("wb_ticket", { action: "dispatch", nodeId: "ghost", roleId: "worker.dev" }),
     ).rejects.toThrow(/ghost/);
-    expect(existsSync(join(dir, "tickets"))).toBe(false);
+    expect(existsSync(join(dir, ".workbench", "tickets"))).toBe(false);
   });
 
   it("supports direct TicketBoard dispatch, updateMeta, and quick without a kernel", () => {
@@ -325,7 +326,7 @@ describe("live intervention, submission, and rework", () => {
     expect(undelivered.delivered).toBe(false);
     expect(undelivered.reason).toContain("当前无运行中执行代理");
 
-    const file = join(dir, "tickets", "backlog", ticket.ticketId, "ticket.md");
+    const file = join(dir, ".workbench", "tickets", "backlog", ticket.ticketId, "ticket.md");
     expect(readFileSync(file, "utf8")).toContain(`[用户追加 | ${undelivered.at}] Also rotate refresh tokens.`);
     expect(events).toHaveLength(1);
 
@@ -368,7 +369,7 @@ describe("live intervention, submission, and rework", () => {
       { actor: "worker.dev" },
     )) as { column: string; usageGuidePath: string };
     expect(submitted.column).toBe("in-review");
-    expect(submitted.usageGuidePath).toBe(`tickets/in-review/${id}/usage-guide.md`);
+    expect(submitted.usageGuidePath).toBe(`.workbench/tickets/in-review/${id}/usage-guide.md`);
     expect(events).toEqual(["ticket.submitted"]);
 
     const reworked = (await kernel.handleTool(
@@ -411,8 +412,8 @@ describe("four-column snapshot", () => {
     await kernel.handleTool("wb_submit", { ticketId: c, usageGuide: "C guide" }, { actor: "worker.dev" });
     await kernel.handleTool("wb_ticket", { action: "start", ticketId: d }, { actor: "coordinator" });
     await kernel.handleTool("wb_submit", { ticketId: d, usageGuide: "D guide" }, { actor: "worker.dev" });
-    mkdirSync(join(dir, "tickets", "done"), { recursive: true });
-    renameSync(join(dir, "tickets", "in-review", d), join(dir, "tickets", "done", d));
+    mkdirSync(join(dir, ".workbench", "tickets", "done"), { recursive: true });
+    renameSync(join(dir, ".workbench", "tickets", "in-review", d), join(dir, ".workbench", "tickets", "done", d));
 
     const snapshot = (await kernel.handleTool(
       "wb_ticket",
@@ -553,13 +554,13 @@ describe("Stage B autonomy: hold/release, dependsOn, prefixed intervene, defer/r
 
   it("emits preview.approved when wb_plan(preview, approve) runs", async () => {
     const dir = makeTemp();
-    mkdirSync(join(dir, "preview"), { recursive: true });
-    writeFileSync(join(dir, "preview", "p.html"), "<h1>ok</h1>", "utf8");
+    mkdirSync(join(dir, ".workbench", "preview"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "p.html"), "<h1>ok</h1>", "utf8");
     const kernel = await makeKernel(dir);
     const approvedEvents: Array<{ approvedVersionId?: string }> = [];
     kernel.getChassis().on("preview.approved", (p) => approvedEvents.push(p as { approvedVersionId?: string }));
 
-    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: "preview/p.html" }, { actor: "coordinator" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/p.html" }, { actor: "coordinator" });
     await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "human" });
     expect(approvedEvents).toHaveLength(1);
     expect(approvedEvents[0].approvedVersionId).toBe("v1");

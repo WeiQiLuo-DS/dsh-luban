@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IsolationDriver, IsolationHandle, PartDefinition } from "../../core/contracts.ts";
+import { resolveTicketsRoot, type IsolationDriver, type IsolationHandle, type PartDefinition } from "../../core/contracts.ts";
 import { createGitWorktreeDriver, samePath, tryAttachBranch } from "./git-driver.ts";
 import { safeMergeWorktree } from "./safe-merge.ts";
 import { createNoneDriver, createShadowDirDriver } from "./shadow-driver.ts";
@@ -20,8 +20,9 @@ function readTicketMeta(ticketDir: string): Record<string, unknown> {
 }
 
 function findTicketMetaInWorkspace(workspaceDir: string, ticketId: string): Record<string, unknown> {
+  const ticketsRoot = resolveTicketsRoot(workspaceDir);
   for (const col of ["in-progress", "in-review", "backlog", "done"]) {
-    const meta = readTicketMeta(join(workspaceDir, "tickets", col, ticketId));
+    const meta = readTicketMeta(join(ticketsRoot, col, ticketId));
     if (Object.keys(meta).length > 0) return meta;
   }
   return {};

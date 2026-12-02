@@ -88,11 +88,11 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
         { actor: "coordinator", role: "coordinator" },
       );
 
-      mkdirSync(join(workspaceDir, "preview"), { recursive: true });
-      writeFileSync(join(workspaceDir, "preview", "v1.html"), "<h1>v1</h1>", "utf8");
+      mkdirSync(join(workspaceDir, ".workbench", "preview"), { recursive: true });
+      writeFileSync(join(workspaceDir, ".workbench", "preview", "v1.html"), "<h1>v1</h1>", "utf8");
       await kernel.handleTool(
         "wb_plan",
-        { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1.html", label: "Initial" },
+        { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/v1.html", label: "Initial" },
         { actor: "coordinator", role: "coordinator" },
       );
       await kernel.handleTool(
@@ -144,7 +144,7 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
         { actor: "@qa", role: "qa" },
       );
 
-      const doneDir = join(workspaceDir, "tickets", "done", dispatched.ticketId);
+      const doneDir = join(workspaceDir, ".workbench", "tickets", "done", dispatched.ticketId);
       expect(existsSync(join(doneDir, "review.md"))).toBe(true);
       expect(readFileSync(join(doneDir, "ticket.md"), "utf8")).toContain("Include ppm chemical shift column");
 
@@ -337,8 +337,8 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
     const workspaceDir = makeTemp();
     initGitRepo(workspaceDir);
     const homeDir = makeTemp();
-    mkdirSync(join(workspaceDir, "preview"), { recursive: true });
-    writeFileSync(join(workspaceDir, "preview", "v1.html"), "<h1>Live Prototype</h1>", "utf8");
+    mkdirSync(join(workspaceDir, ".workbench", "preview"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "preview", "v1.html"), "<h1>Live Prototype</h1>", "utf8");
 
     const steered: Array<{ sessionId: string; content: string; mode?: string }> = [];
     const fakeRuntime: AgentRuntimeDriver = {
@@ -373,7 +373,7 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
         },
         { actor: "coordinator", role: "coordinator" },
       );
-      await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: "preview/v1.html", label: "初版" }, { actor: "coordinator", role: "coordinator" });
+      await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/v1.html", label: "初版" }, { actor: "coordinator", role: "coordinator" });
       await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "coordinator", role: "coordinator" });
       const card = (await kernel.handleTool("wb_ticket", { action: "dispatch", nodeId: "n1", roleId: "worker.dev" }, { actor: "coordinator", role: "coordinator" })) as { ticketId: string };
       await getSessionOrchestrator(kernel.getChassis())!.sync();
@@ -421,8 +421,8 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
         { actor: "coordinator", role: "coordinator" },
       )) as { ticketId: string; quick: boolean };
       expect(quick.quick).toBe(true);
-      const quickInProg = join(workspaceDir, "tickets", "in-progress", quick.ticketId, "ticket.md");
-      const quickBacklog = join(workspaceDir, "tickets", "backlog", quick.ticketId, "ticket.md");
+      const quickInProg = join(workspaceDir, ".workbench", "tickets", "in-progress", quick.ticketId, "ticket.md");
+      const quickBacklog = join(workspaceDir, ".workbench", "tickets", "backlog", quick.ticketId, "ticket.md");
       expect(readFileSync(existsSync(quickInProg) ? quickInProg : quickBacklog, "utf8")).toContain("999px");
 
       await kernel.handleTool("wb_vault", { action: "write", topic: "style-rule", summary: "主按钮统一使用 999px 胶囊圆角" }, { actor: "coordinator", role: "coordinator" });
@@ -486,8 +486,8 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
       // Release -> T-0001 starts, T-0002 waits on T-0001
       await kernel.handleTool("wb_ticket", { action: "release" }, { actor: "human", role: "coordinator" });
       await orch.sync();
-      expect(existsSync(join(workspaceDir, "tickets", "in-progress", t1.ticketId))).toBe(true);
-      expect(existsSync(join(workspaceDir, "tickets", "backlog", t2.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", t1.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", t2.ticketId))).toBe(true);
 
       // Prefixed intervene -> written to ticket.md + steered to worker
       await kernel.handleTool(
@@ -520,8 +520,8 @@ describe("dsh-workbench-v2 full end-to-end integration (all 13 parts)", () => {
       await orch.sync();
       await new Promise((r) => setTimeout(r, 250));
 
-      expect(existsSync(join(workspaceDir, "tickets", "done", t1.ticketId))).toBe(true);
-      expect(existsSync(join(workspaceDir, "tickets", "in-progress", t2.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, ".workbench", "tickets", "done", t1.ticketId))).toBe(true);
+      expect(existsSync(join(workspaceDir, ".workbench", "tickets", "in-progress", t2.ticketId))).toBe(true);
       expect(await kernel.getBootMemory()).toContain("EMPTY_INPUT_RULE");
       const coordWake = sent.find((m) => m.sessionId === "host-coord" && m.mode === "queue");
       expect(coordWake?.content).toContain("1. 验收结论");

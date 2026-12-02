@@ -243,9 +243,11 @@ async function main() {
       return;
     }
     if (sub === "commit") {
-      const node = flags.json && typeof flags.json === "string"
-        ? JSON.parse(flags.json)
-        : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
+      const node = typeof flags.node === "string"
+        ? JSON.parse(flags.node)
+        : typeof flags.json === "string"
+          ? JSON.parse(flags.json)
+          : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
       console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "commit", node, whyChanged: flags.why }, actor), null, 2));
       return;
     }

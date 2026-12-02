@@ -499,7 +499,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
       previews: {
         currentVersionId: "v1",
         approvedVersionId: "v1",
-        versions: [{ versionId: "v1", filePath: "preview/v1.html", label: "初版沙盘", registeredAt: new Date().toISOString() }],
+        versions: [{ versionId: "v1", filePath: ".workbench/preview/v1.html", label: "初版沙盘", registeredAt: new Date().toISOString() }],
       },
       selectedPreviewId: "v1",
       tickets: [{ ticketId: "T-0001", nodeId: "node-1", title: "接通真实面板", roleId: "worker.dev", column: "inProgress" }],
@@ -572,8 +572,8 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
         currentVersionId: "v1",
         approvedVersionId: null,
         versions: [
-          { versionId: "v1", filePath: "preview/v1/index.html", label: "初版" },
-          { versionId: "v2", filePath: "preview/v2/index.html", label: "次版" },
+          { versionId: "v1", filePath: ".workbench/preview/v1/index.html", label: "初版" },
+          { versionId: "v2", filePath: ".workbench/preview/v2/index.html", label: "次版" },
         ],
       },
       previewMode: "compare",

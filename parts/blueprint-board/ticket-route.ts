@@ -50,7 +50,7 @@ export function createTicketDetailHandler(opts: {
       sendJson(res, 404, { error: `未知工单：${ticketId}` });
       return;
     }
-    const meta = readTicketMeta(found.dir, ticketId, `tickets/${found.column}/${ticketId}/ticket.md`);
+    const meta = readTicketMeta(found.dir, ticketId, `.workbench/tickets/${found.column}/${ticketId}/ticket.md`);
     const timeline = opts.timeline
       .readAll()
       .filter((ev) => {

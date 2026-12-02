@@ -93,9 +93,9 @@ function isCoordinatorBlockedWrite(
       const wsNorm = wsResolved.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
       if (!norm.startsWith(`${wsNorm}/`) && norm !== wsNorm) return false;
       const rel = norm.slice(wsNorm.length + 1);
-      return !rel.startsWith(".workbench/") && !rel.startsWith("tickets/");
+      return !rel.startsWith(".workbench/");
     }
-    return !norm.includes("/.workbench/") && !norm.includes("/tickets/");
+    return !norm.includes("/.workbench/");
   });
 }
 

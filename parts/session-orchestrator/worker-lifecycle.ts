@@ -1,5 +1,6 @@
 /** Worker rework remount, slot release + pendingQueue drain, and lazy QA review sync. */
 import { existsSync } from "node:fs";
+import { join, relative } from "node:path";
 import { assembleDreamContext } from "./dream-context.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession } from "./spawn.ts";
@@ -42,7 +43,7 @@ export async function handleTicketRework(
       const prepared = await prepareTicketWorkdir(
         {
           ticketId,
-          ticketPath: `tickets/${located.column}/${ticketId}/ticket.md`,
+          ticketPath: relative(ctx.workspaceDir, join(located.dir, "ticket.md")).replaceAll("\\", "/"),
           usageGuidePath: "",
           roleId,
           stamp: "rework",

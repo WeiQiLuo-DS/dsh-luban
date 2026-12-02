@@ -115,7 +115,7 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
   const reworkCount = typeof meta.reworkCount === "number" ? meta.reworkCount : 0;
   const reviewPath = typeof rec.reviewPath === "string" && rec.reviewPath.trim()
     ? rec.reviewPath.trim()
-    : `tickets/${colDir}/${ticketId}/review.md`;
+    : `.workbench/tickets/${colDir}/${ticketId}/review.md`;
   const report = typeof rec.report === "string" ? clip(rec.report, 240) : "见验收报告文件";
   const bpCheck = typeof rec.blueprintCheck === "string" && rec.blueprintCheck.trim()
     ? clip(rec.blueprintCheck, 200)

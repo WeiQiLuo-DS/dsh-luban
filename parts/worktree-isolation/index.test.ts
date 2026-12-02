@@ -145,8 +145,8 @@ describe("shadow-dir isolation driver", () => {
     expect(handle.meta.baselineFiles).toContain("delete.txt");
 
     // Files created in main workspaceDir AFTER snapshot must NEVER be deleted by shadow merge
-    mkdirSync(join(workspace, "tickets", "in-review", "T-1"), { recursive: true });
-    writeFileSync(join(workspace, "tickets", "in-review", "T-1", "review.md"), "verdict: pass\n");
+    mkdirSync(join(workspace, ".workbench", "tickets", "in-review", "T-1"), { recursive: true });
+    writeFileSync(join(workspace, ".workbench", "tickets", "in-review", "T-1", "review.md"), "verdict: pass\n");
     writeFileSync(join(workspace, "timeline.jsonl"), "{\"id\":\"1\"}\n");
     writeFileSync(join(workspace, "concurrent-main.txt"), "keep me\n");
 
@@ -161,7 +161,7 @@ describe("shadow-dir isolation driver", () => {
     expect(readFileSync(join(workspace, "modify.txt"), "utf8")).toBe("after\n");
     expect(readFileSync(join(workspace, "added.txt"), "utf8")).toBe("new\n");
     expect(existsSync(join(workspace, "delete.txt"))).toBe(false);
-    expect(existsSync(join(workspace, "tickets", "in-review", "T-1", "review.md"))).toBe(true);
+    expect(existsSync(join(workspace, ".workbench", "tickets", "in-review", "T-1", "review.md"))).toBe(true);
     expect(existsSync(join(workspace, "timeline.jsonl"))).toBe(true);
     expect(existsSync(join(workspace, "concurrent-main.txt"))).toBe(true);
 
@@ -245,7 +245,7 @@ describe("worktreeIsolationPart", () => {
     }
 
     // Simulate hot reload: fresh kernel with empty activeHandles reconstructs from ticket meta.json
-    const ticketDir = join(repo, "tickets", "in-review", "T-0001");
+    const ticketDir = join(repo, ".workbench", "tickets", "in-review", "T-0001");
     mkdirSync(ticketDir, { recursive: true });
     writeFileSync(
       join(ticketDir, "meta.json"),

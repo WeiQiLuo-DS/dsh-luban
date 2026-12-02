@@ -1,5 +1,6 @@
 /** Idempotent event-driven session orchestration: coordinator binding, slot-pinned workers, lazy QA. */
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
+import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { type SpawnContext } from "./spawn.ts";
 import {
@@ -63,7 +64,7 @@ export class SessionOrchestrator {
     const configuredTickets = readString(config, "ticketsRoot");
     this.ticketsRoot = configuredTickets
       ? (isAbsolute(configuredTickets) ? configuredTickets : resolve(options.workspaceDir, configuredTickets))
-      : join(options.workspaceDir, "tickets");
+      : resolveTicketsRoot(options.workspaceDir);
     this.cwd = readString(config, "cwd") ?? options.workspaceDir;
     this.hostModel =
       normalizeModel(config.hostModel) ?? normalizeModel(config.model) ?? normalizeModel(config.defaultModel);

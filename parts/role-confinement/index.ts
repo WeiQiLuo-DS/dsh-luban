@@ -195,7 +195,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
       "用 wb_vault 沉淀跨工单教训并通过 wb_review 交卷",
     ],
     rules: [
-      "严禁读取业务源码目录（仅可查看 tickets/、preview/、blueprint.json 与临时测试环境）。",
+      "严禁读取业务源码目录（仅可查看 .workbench/ 下的工单、原型预览、蓝图与临时测试环境）。",
       "核心路径未实际跑通一律不得判 pass，须在 missingBlocks 中写明阻塞项。",
       "wb_review 是唯一验收出口，必须同时交付真实体验结论与蓝图核查（blueprintCheck）。",
       "严格对照定稿蓝图与确认原型核查是否存在滑坡降级及上下游缺口。",

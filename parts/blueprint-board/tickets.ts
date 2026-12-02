@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import type { TimelineReaderWriter } from "../../core/contracts.ts";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { WORKBENCH_DIR_NAME, resolveTicketsRoot, type TimelineReaderWriter } from "../../core/contracts.ts";
 import { BlueprintStore } from "./blueprint.ts";
 import {
   assertTicketId, compileWorkerPacket, readTicketMeta, SAFE_ID, sanitizePrefix,
@@ -35,9 +35,14 @@ export class TicketBoard {
       typeof options === "string"
         ? { workspaceDir: options, blueprint, timeline: timeline as TimelineReaderWriter, emit }
         : options;
-    const workspace = opts.workspaceDir ?? opts.root ?? (opts.ticketsRoot ? dirname(resolve(opts.ticketsRoot)) : process.cwd());
-    this.workspaceDir = resolve(workspace);
-    this.ticketsRoot = opts.ticketsRoot ? resolve(opts.ticketsRoot) : join(this.workspaceDir, "tickets");
+    const resolvedTickets = opts.ticketsRoot ? resolve(opts.ticketsRoot) : undefined;
+    const inferredWs = resolvedTickets
+      ? (basename(dirname(resolvedTickets)) === WORKBENCH_DIR_NAME
+          ? dirname(dirname(resolvedTickets))
+          : dirname(resolvedTickets))
+      : process.cwd();
+    this.workspaceDir = resolve(opts.workspaceDir ?? opts.root ?? inferredWs);
+    this.ticketsRoot = resolvedTickets ?? resolveTicketsRoot(this.workspaceDir);
     this.blueprint = opts.blueprint ?? new BlueprintStore(this.workspaceDir);
     if (!opts.timeline) throw new Error("TicketBoard 需要 timeline 实例");
     this.timeline = opts.timeline;
