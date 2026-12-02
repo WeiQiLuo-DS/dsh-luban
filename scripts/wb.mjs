@@ -7,6 +7,8 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -144,55 +146,66 @@ function shouldWake(eventName, data, watchAll) {
   return eventName === "preview.approved" || eventName === "question.opened" || eventName === "question.resolved";
 }
 
-async function watchEvents(apiBase, ws, opts) {
-  const controller = new AbortController();
-  let woke = false;
-  const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
-  let timer;
-  if (timeoutSec > 0 && Number.isFinite(timeoutSec)) {
-    timer = setTimeout(() => {
-      controller.abort();
-      console.log(JSON.stringify({ timeout: true }));
-      process.exit(0);
-    }, timeoutSec * 1000);
-  }
-  const res = await fetch(withWs(apiBase, "/events", ws), {
-    headers: { Accept: "text/event-stream" },
-    signal: controller.signal,
-  });
-  if (!res.ok || !res.body) throw new Error(`SSE connection failed: HTTP ${res.status}`);
-  const decoder = new TextDecoder();
-  let buf = "";
-  try {
-    for await (const chunk of res.body) {
-      buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const block = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        let evName = "message";
-        const dataLines = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith("event:")) evName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-        }
-        if (dataLines.length === 0) continue;
-        let data;
-        try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
-        const effectiveName = data?.event || evName;
-        if (shouldWake(effectiveName, data, Boolean(opts.all))) {
-          woke = true;
-          if (timer) clearTimeout(timer);
-          console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
-          try { controller.abort(); } catch { /* ignore */ }
-          process.exit(0);
-        }
+function watchEvents(apiBase, ws, opts) {
+  return new Promise((resolveWatch, rejectWatch) => {
+    let woke = false;
+    const url = new URL(withWs(apiBase, "/events", ws));
+    const transport = url.protocol === "https:" ? https : http;
+    const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
+    let timer;
+    const req = transport.get(url, { headers: { Accept: "text/event-stream" } }, (res) => {
+      if ((res.statusCode ?? 500) >= 400) {
+        rejectWatch(new Error(`SSE connection failed: HTTP ${res.statusCode}`));
+        return;
       }
+      res.setTimeout(0);
+      const decoder = new TextDecoder();
+      let buf = "";
+      res.on("data", (chunk) => {
+        buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          let evName = "message";
+          const dataLines = [];
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("event:")) evName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length === 0) continue;
+          let data;
+          try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
+          const effectiveName = data?.event || evName;
+          if (shouldWake(effectiveName, data, Boolean(opts.all))) {
+            woke = true;
+            if (timer) clearTimeout(timer);
+            console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
+            req.destroy();
+            resolveWatch();
+            process.exit(0);
+          }
+        }
+      });
+      res.on("end", () => {
+        if (!woke) {
+          if (timer) clearTimeout(timer);
+          resolveWatch();
+        }
+      });
+      res.on("error", (err) => { if (!woke) rejectWatch(err); });
+    });
+    req.setTimeout(0);
+    req.on("error", (err) => { if (!woke) rejectWatch(err); });
+    if (timeoutSec > 0 && Number.isFinite(timeoutSec)) {
+      timer = setTimeout(() => {
+        woke = true;
+        console.log(JSON.stringify({ timeout: true }));
+        req.destroy();
+        process.exit(0);
+      }, timeoutSec * 1000);
     }
-  } catch (err) {
-    if (woke || err?.name === "AbortError") return;
-    throw err;
-  }
+  });
 }
 
 async function main() {
