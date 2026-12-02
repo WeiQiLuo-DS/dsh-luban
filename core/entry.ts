@@ -62,6 +62,8 @@ const BRIDGE_EVENTS = [
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
+  "preview.approved",
+  "coordinator.wake",
   "session.bound",
   "session.spawned",
   "session.failed",

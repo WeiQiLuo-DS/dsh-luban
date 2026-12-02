@@ -8,6 +8,8 @@ import { readTicketMetaRecord } from "./tickets.ts";
 
 const SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+export type WakeUrgency = "info" | "milestone" | "attention";
+
 export interface WakeContext {
   ticketsRoot: string;
   coordinatorRoleId: string;
@@ -15,6 +17,7 @@ export interface WakeContext {
   getRoles: () => RoleProvider[];
   getRuntimes: () => AgentRuntimeDriver[];
   wokenKeys: Set<string>;
+  emit?: (event: string, payload: unknown) => void;
 }
 
 function clip(text: string, max: number): string {
@@ -54,12 +57,41 @@ function countBoardColumns(ticketsRoot: string): {
   };
 }
 
-function resolveCoordinatorDriver(ctx: WakeContext): { sessionId: string; driver: AgentRuntimeDriver } | undefined {
+async function emitAndDeliverWake(
+  ctx: WakeContext,
+  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved",
+  urgency: WakeUrgency,
+  fields: Record<string, unknown> & { summary: string },
+  mode: "queue" | "steer",
+): Promise<boolean> {
   const sessionId = ctx.store.getHostSessionId();
-  if (!sessionId) return undefined;
+  if (!sessionId) return false;
+  try {
+    ctx.emit?.("coordinator.wake", {
+      event: "coordinator.wake",
+      kind,
+      urgency,
+      sessionId,
+      at: new Date().toISOString(),
+      ...fields,
+    });
+  } catch { /* isolated */ }
+  if (sessionId.startsWith("external:")) return true;
   const target = resolveDriverTarget(ctx.coordinatorRoleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
-  if ("failure" in target) return undefined;
-  return { sessionId, driver: target.driver };
+  if ("failure" in target) return false;
+  try {
+    const res = await target.driver.send(sessionId, fields.summary, mode);
+    if (res?.accepted !== false) return true;
+  } catch {
+    if (mode !== "steer") return false;
+  }
+  if (mode !== "steer") return false;
+  try {
+    const res = await target.driver.send(sessionId, fields.summary, "queue");
+    return res?.accepted !== false;
+  } catch {
+    return false;
+  }
 }
 
 export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext): Promise<boolean> {
@@ -73,8 +105,8 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
   const dedupeKey = `${ticketId}:${verdict}:${eventId}`;
   if (ctx.wokenKeys.has(dedupeKey)) return false;
 
-  const target = resolveCoordinatorDriver(ctx);
-  if (!target) return false;
+  const sessionId = ctx.store.getHostSessionId();
+  if (!sessionId) return false;
   ctx.wokenKeys.add(dedupeKey);
 
   const moved = rec.moved === true;
@@ -89,6 +121,8 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
     ? clip(rec.blueprintCheck, 200)
     : "（未附专项蓝图滑坡说明）";
   const c = countBoardColumns(ctx.ticketsRoot);
+  const allDone = c.backlog === 0 && c.inProgress === 0 && c.inReview === 0 && c.done > 0;
+  const urgency: WakeUrgency = verdict === "pass" && moved ? (allDone ? "milestone" : "info") : "attention";
 
   const verdictLine = verdict === "pass" && moved
     ? `${ticketId} → pass（已合入主分支并移入 done）`
@@ -104,12 +138,7 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
     `请决定继续推进下一模块、调 wb_ticket(rework) 返工，或遇需人类拍板的歧义调 wb_ticket(defer) 攒入待裁决清单。`,
   ].join("\n").slice(0, 900);
 
-  try {
-    const res = await target.driver.send(target.sessionId, body, "queue");
-    return res?.accepted !== false;
-  } catch {
-    return false;
-  }
+  return emitAndDeliverWake(ctx, "qa.reviewed", urgency, { ticketId, verdict, moved, allDone, reviewPath, boardCounts: c, summary: body }, "queue");
 }
 
 export async function wakeCoordinatorOnConflict(payload: unknown, ctx: WakeContext): Promise<boolean> {
@@ -117,8 +146,6 @@ export async function wakeCoordinatorOnConflict(payload: unknown, ctx: WakeConte
   const rec = payload as Record<string, unknown>;
   const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
   if (!ticketId) return false;
-  const target = resolveCoordinatorDriver(ctx);
-  if (!target) return false;
   const detail = typeof rec.detail === "string" && rec.detail.trim() ? clip(rec.detail, 320) : "主分支自动合入冲突，工单仍停留在 in-review。";
   const msg = [
     `[DSH 工作台 · 合并冲突阻断]`,
@@ -126,12 +153,7 @@ export async function wakeCoordinatorOnConflict(payload: unknown, ctx: WakeConte
     `2. 冲突详情：${detail}`,
     `3. 建议动作：请调 wb_ticket(rework) 让原执行代理处理冲突，或调 wb_ticket(defer) 交由人类裁决。`,
   ].join("\n").slice(0, 900);
-  try {
-    const res = await target.driver.send(target.sessionId, msg, "queue");
-    return res?.accepted !== false;
-  } catch {
-    return false;
-  }
+  return emitAndDeliverWake(ctx, "worktree.conflict", "attention", { ticketId, detail, summary: msg }, "queue");
 }
 
 export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: WakeContext): Promise<boolean> {
@@ -140,8 +162,6 @@ export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: W
   const qid = typeof rec.questionId === "string" ? rec.questionId.trim() : "";
   const answer = typeof rec.answer === "string" ? rec.answer.trim() : "";
   if (!qid || !answer) return false;
-  const target = resolveCoordinatorDriver(ctx);
-  if (!target) return false;
   const question = typeof rec.question === "string" ? clip(rec.question, 160) : "";
   const ticketId = typeof rec.ticketId === "string" && rec.ticketId.trim() ? rec.ticketId.trim() : "";
   const msg = [
@@ -151,14 +171,5 @@ export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: W
     ...(ticketId ? [`关联工单：${ticketId}`] : []),
     `请立即按此人类裁决继续推进（派单、开闸、返工或调整蓝图）。`,
   ].join("\n").slice(0, 900);
-  try {
-    const res = await target.driver.send(target.sessionId, msg, "steer");
-    if (res?.accepted !== false) return true;
-  } catch { /* fallback to queue */ }
-  try {
-    const res = await target.driver.send(target.sessionId, msg, "queue");
-    return res?.accepted !== false;
-  } catch {
-    return false;
-  }
+  return emitAndDeliverWake(ctx, "question.resolved", "attention", { questionId: qid, answer, ...(ticketId ? { ticketId } : {}), summary: msg }, "steer");
 }

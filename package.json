@@ -29,6 +29,7 @@
     "parts",
     "client",
     "scripts/mcp-bridge.mjs",
+    "scripts/wb.mjs",
     "dist/releases",
     "dist/active.json",
     "dist/contracts.js",

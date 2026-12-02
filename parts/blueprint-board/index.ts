@@ -118,12 +118,23 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       }
       if (action === "preview") {
         const op = (text(args, "op") || text(args, "previewOp") || "register") as PreviewOp;
-        return blueprint.managePreview({
+        const versionId = text(args, "versionId");
+        const state = blueprint.managePreview({
           op,
-          versionId: text(args, "versionId"),
+          versionId,
           filePath: optional(args, "filePath"),
           label: optional(args, "label"),
         });
+        if (op === "approve") {
+          chassis.emit("preview.approved", {
+            event: "preview.approved",
+            versionId,
+            approvedVersionId: state.approvedVersionId,
+            actor,
+            at: new Date().toISOString(),
+          });
+        }
+        return state;
       }
       throw new Error(`未知的 wb_plan 操作：${action}`);
     },

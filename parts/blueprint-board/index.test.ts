@@ -550,4 +550,18 @@ describe("Stage B autonomy: hold/release, dependsOn, prefixed intervene, defer/r
     });
     expect(badRes.statusCode).toBe(400);
   });
+
+  it("emits preview.approved when wb_plan(preview, approve) runs", async () => {
+    const dir = makeTemp();
+    mkdirSync(join(dir, "preview"), { recursive: true });
+    writeFileSync(join(dir, "preview", "p.html"), "<h1>ok</h1>", "utf8");
+    const kernel = await makeKernel(dir);
+    const approvedEvents: Array<{ approvedVersionId?: string }> = [];
+    kernel.getChassis().on("preview.approved", (p) => approvedEvents.push(p as { approvedVersionId?: string }));
+
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: "preview/p.html" }, { actor: "coordinator" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" }, { actor: "human" });
+    expect(approvedEvents).toHaveLength(1);
+    expect(approvedEvents[0].approvedVersionId).toBe("v1");
+  });
 });

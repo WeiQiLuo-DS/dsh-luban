@@ -1,0 +1,337 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Butler CLI for dsh-workbench-v2.
+ * Auto-discovers the running DSH workbench endpoint from runtime-endpoint.json,
+ * drives workspace binding/tools/surface/ticket inspection, and provides a
+ * zero-polling SSE `watch` blocker aligned with Tier-B milestone notifications.
+ */
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+function resolveEndpointFile() {
+  const explicitHome = process.env.DSH_WORKBENCH_HOME?.trim();
+  if (explicitHome) return join(resolve(explicitHome), "runtime-endpoint.json");
+  const dshRoot = process.env.DSH_HOME?.trim() ? resolve(process.env.DSH_HOME.trim()) : join(homedir(), ".dsh");
+  return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
+}
+
+function readEndpoint(apiOverride) {
+  if (apiOverride) return { apiBase: apiOverride.replace(/\/+$/, ""), pid: undefined };
+  const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
+  if (fromEnv) return { apiBase: fromEnv.replace(/\/+$/, ""), pid: undefined };
+  const file = resolveEndpointFile();
+  if (existsSync(file)) {
+    try {
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof data?.apiBase === "string" && data.apiBase.trim()) {
+        return {
+          apiBase: data.apiBase.trim().replace(/\/+$/, ""),
+          pid: typeof data.pid === "number" ? data.pid : undefined,
+        };
+      }
+    } catch { /* fall through */ }
+  }
+  throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
+}
+
+const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help"]);
+
+function parseCli(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const raw = a.slice(2);
+      const eq = raw.indexOf("=");
+      if (eq >= 0) {
+        flags[raw.slice(0, eq)] = raw.slice(eq + 1);
+        continue;
+      }
+      if (BOOL_FLAGS.has(raw)) {
+        flags[raw] = true;
+        continue;
+      }
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) { flags[raw] = next; i += 1; }
+      else flags[raw] = true;
+    } else {
+      positional.push(a);
+    }
+  }
+  return { positional, flags };
+}
+
+function withWs(base, path, ws) {
+  const sep = path.includes("?") ? "&" : "?";
+  return `${base}${path}${ws ? `${sep}workspaceDir=${encodeURIComponent(ws)}` : ""}`;
+}
+
+async function reqJson(apiBase, path, ws, method = "GET", body) {
+  const res = await fetch(withWs(apiBase, path, ws), {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json;
+  try { json = text ? JSON.parse(text) : {}; } catch { json = { raw: text }; }
+  if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}: ${text}`);
+  return json;
+}
+
+async function callTool(apiBase, ws, name, args, actor = "external:antigravity") {
+  return reqJson(apiBase, "/tool", ws, "POST", {
+    name,
+    args,
+    actor,
+    role: "coordinator",
+    sessionId: actor,
+    workspaceDir: ws,
+  });
+}
+
+function focusDshWindow(pid) {
+  return new Promise((resolveDone) => {
+    if (process.platform === "win32") {
+      const pidExpr = Number.isFinite(pid) ? `$ws.AppActivate(${pid}) -or ` : "";
+      const ps = `$ws = New-Object -ComObject WScript.Shell; [void](${pidExpr}$ws.AppActivate('DeepSeek Harness'))`;
+      execFile("powershell", ["-NoProfile", "-Command", ps], { windowsHide: true }, () => resolveDone());
+      return;
+    }
+    if (process.platform === "darwin") {
+      execFile("osascript", ["-e", 'tell application "DeepSeek Harness" to activate'], () => resolveDone());
+      return;
+    }
+    resolveDone();
+  });
+}
+
+function formatStatus(s) {
+  const cols = s?.tickets?.columns ?? {};
+  const listCol = (arr) => (Array.isArray(arr) ? arr.map((c) => {
+    const tags = [
+      c.held ? "⏸待开闸" : "",
+      Array.isArray(c.unmetDeps) && c.unmetDeps.length ? `⏳等${c.unmetDeps.join(",")}` : "",
+      c.reworkCount ? `返工×${c.reworkCount}` : "",
+    ].filter(Boolean).join("/");
+    return `${c.ticketId}(${c.title || c.nodeId || "quick"}${tags ? `:${tags}` : ""})`;
+  }).join(", ") || "无" : "无");
+  const lines = [
+    `Workspace: ${s.workspaceDir || ""}`,
+    `Blueprint: ${(s.blueprint?.nodes ?? []).length} nodes | Drafts: ${(s.blueprint?.scratchpad ?? []).length} | Preview: approved=${s.previews?.approvedVersionId ?? "none"} (${(s.previews?.versions ?? []).length} versions)`,
+    `Backlog (${(cols.backlog ?? []).length}): ${listCol(cols.backlog)}`,
+    `InProgress (${(cols.inProgress ?? []).length}): ${listCol(cols.inProgress)}`,
+    `InReview (${(cols.inReview ?? []).length}): ${listCol(cols.inReview)}`,
+    `Done (${(cols.done ?? []).length}): ${listCol(cols.done)}`,
+  ];
+  const qs = Array.isArray(s.questions) ? s.questions : [];
+  if (qs.length > 0) {
+    lines.push(`Pending Arbitration (${qs.length}): ${qs.map((q) => `${q.questionId}: ${q.question}`).join(" | ")}`);
+  }
+  return lines.join("\n");
+}
+
+function shouldWake(eventName, data, watchAll) {
+  if (watchAll) {
+    return eventName === "coordinator.wake" || eventName === "qa.reviewed" || eventName === "preview.approved" || eventName === "question.opened" || eventName === "question.resolved" || eventName === "worktree.conflict";
+  }
+  if (eventName === "coordinator.wake") {
+    return data?.urgency === "milestone" || data?.urgency === "attention";
+  }
+  return eventName === "preview.approved" || eventName === "question.opened" || eventName === "question.resolved";
+}
+
+async function watchEvents(apiBase, ws, opts) {
+  const controller = new AbortController();
+  let woke = false;
+  const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
+  let timer;
+  if (timeoutSec > 0 && Number.isFinite(timeoutSec)) {
+    timer = setTimeout(() => {
+      controller.abort();
+      console.log(JSON.stringify({ timeout: true }));
+      process.exit(0);
+    }, timeoutSec * 1000);
+  }
+  const res = await fetch(withWs(apiBase, "/events", ws), {
+    headers: { Accept: "text/event-stream" },
+    signal: controller.signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`SSE connection failed: HTTP ${res.status}`);
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    for await (const chunk of res.body) {
+      buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let evName = "message";
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length === 0) continue;
+        let data;
+        try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
+        const effectiveName = data?.event || evName;
+        if (shouldWake(effectiveName, data, Boolean(opts.all))) {
+          woke = true;
+          if (timer) clearTimeout(timer);
+          console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
+          try { controller.abort(); } catch { /* ignore */ }
+          process.exit(0);
+        }
+      }
+    }
+  } catch (err) {
+    if (woke || err?.name === "AbortError") return;
+    throw err;
+  }
+}
+
+async function main() {
+  const { positional, flags } = parseCli(process.argv.slice(2));
+  const cmd = positional[0] || "help";
+  if (cmd === "help" || cmd === "--help") {
+    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch> [args] [--workspace dir] [--json]");
+    return;
+  }
+  const ws = flags.workspace ? resolve(String(flags.workspace)) : process.cwd();
+  const actor = typeof flags.actor === "string" && flags.actor.trim() ? flags.actor.trim() : "external:antigravity";
+  const { apiBase, pid } = readEndpoint(typeof flags.api === "string" ? flags.api : undefined);
+
+  if (cmd === "bind") {
+    const out = await reqJson(apiBase, "/bind", ws, "POST", { external: true, sessionId: actor, workspaceDir: ws });
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (cmd === "status") {
+    const s = await reqJson(apiBase, "/state", ws, "GET");
+    console.log(flags.json ? JSON.stringify(s, null, 2) : formatStatus(s));
+    return;
+  }
+  if (cmd === "ticket") {
+    const ticketId = positional[1];
+    if (!ticketId) throw new Error("wb ticket <ticketId>");
+    const d = await reqJson(apiBase, `/ticket?ticketId=${encodeURIComponent(ticketId)}`, ws, "GET");
+    console.log(JSON.stringify(d, null, 2));
+    return;
+  }
+  if (cmd === "plan") {
+    const sub = positional[1];
+    if (sub === "draft") {
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "draft", topic: positional[2] || "scratchpad", summary: positional[3] || "" }, actor), null, 2));
+      return;
+    }
+    if (sub === "commit") {
+      const node = flags.json && typeof flags.json === "string"
+        ? JSON.parse(flags.json)
+        : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "commit", node, whyChanged: flags.why }, actor), null, 2));
+      return;
+    }
+    if (sub === "preview") {
+      const op = positional[2] || "register";
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", {
+        action: "preview",
+        op,
+        versionId: positional[3] || flags.version,
+        ...(positional[4] ? { filePath: positional[4] } : {}),
+        ...(positional[5] ? { label: positional[5] } : {}),
+      }, actor), null, 2));
+      return;
+    }
+    throw new Error("wb plan <draft|commit|preview>");
+  }
+  if (cmd === "dispatch") {
+    const deps = typeof flags.depends === "string" ? flags.depends.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", {
+      action: "dispatch",
+      nodeId: positional[1],
+      roleId: positional[2] || (typeof flags.role === "string" ? flags.role : "worker.dev"),
+      ...(flags.hold ? { hold: true } : {}),
+      ...(deps ? { dependsOn: deps } : {}),
+      ...(typeof flags.note === "string" ? { extraNote: flags.note } : {}),
+      ...(typeof flags.reuse === "string" ? { reuseFrom: flags.reuse } : {}),
+    }, actor), null, 2));
+    return;
+  }
+  if (cmd === "quick") {
+    const deps = typeof flags.depends === "string" ? flags.depends.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", {
+      action: "quick",
+      title: positional[1],
+      goal: positional[2],
+      roleId: typeof flags.role === "string" ? flags.role : "worker.dev",
+      ...(flags.hold ? { hold: true } : {}),
+      ...(deps ? { dependsOn: deps } : {}),
+      ...(typeof flags.verify === "string" ? { verifyHint: flags.verify } : {}),
+      ...(typeof flags.note === "string" ? { extraNote: flags.note } : {}),
+      ...(typeof flags.reuse === "string" ? { reuseFrom: flags.reuse } : {}),
+    }, actor), null, 2));
+    return;
+  }
+  if (cmd === "release") {
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", { action: "release", ...(positional[1] ? { ticketId: positional[1] } : {}) }, actor), null, 2));
+    return;
+  }
+  if (cmd === "intervene") {
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", {
+      action: "intervene",
+      ticketId: positional[1],
+      text: positional[2],
+      ...(typeof flags.prefix === "string" ? { prefix: flags.prefix } : {}),
+    }, actor), null, 2));
+    return;
+  }
+  if (cmd === "rework") {
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", { action: "rework", ticketId: positional[1], reason: positional[2] }, actor), null, 2));
+    return;
+  }
+  if (cmd === "defer") {
+    const options = typeof flags.options === "string" ? flags.options.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", {
+      action: "defer",
+      topic: positional[1],
+      question: positional[2],
+      ...(typeof flags.ticket === "string" ? { ticketId: flags.ticket } : {}),
+      ...(options ? { options } : {}),
+    }, actor), null, 2));
+    return;
+  }
+  if (cmd === "resolve") {
+    console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", { action: "resolve_question", questionId: positional[1], answer: positional[2] }, actor), null, 2));
+    return;
+  }
+  if (cmd === "surface") {
+    const action = positional[1] || "present";
+    const panelId = positional[2];
+    const focus = typeof flags.ticket === "string" ? { ticketId: flags.ticket } : undefined;
+    const out = await reqJson(apiBase, "/surface", ws, "POST", {
+      action,
+      ...(panelId ? { panelId } : {}),
+      ...(flags.pinned ? { pinned: true } : {}),
+      ...(focus ? { focus } : {}),
+      workspaceDir: ws,
+    });
+    if (flags["focus-window"]) await focusDshWindow(pid);
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (cmd === "watch") {
+    await watchEvents(apiBase, ws, flags);
+    return;
+  }
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

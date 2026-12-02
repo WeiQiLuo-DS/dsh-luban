@@ -136,7 +136,9 @@ export function createWebServerHandlers({
     },
     async bindProject(body) {
       const rt = resolveSessionRuntime();
-      const liveAgent = hostBridge.findLiveAgent(body?.sessionId);
+      const rawSid = typeof body?.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : "";
+      const isExternal = body?.external === true || rawSid.startsWith("external:");
+      const liveAgent = isExternal ? null : hostBridge.findLiveAgent(rawSid || undefined);
       const liveSid = typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() ? liveAgent.session.id.trim() : "";
       const liveCwd = resolveMainWorkspace(liveAgent?.session?.cwd ?? liveAgent?.session?.header?.cwd);
       const explicitWs = typeof body?.workspaceDir === "string" && body.workspaceDir.trim() ? body.workspaceDir.trim() : "";
@@ -147,8 +149,10 @@ export function createWebServerHandlers({
       if (entry.startPromise) await entry.startPromise;
       const kernel = entry.loader.getKernel();
       if (rt) kernel?.getChassis?.()?.registerRuntime?.(rt);
-      const sid = (typeof body?.sessionId === "string" && body.sessionId.trim()) || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`;
-      setLastHostSessionId(sid);
+      const sid = isExternal
+        ? (rawSid || "external:antigravity")
+        : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
+      if (!isExternal) setLastHostSessionId(sid);
       pool.bindSessionWorkspace(sid, wsDir);
       const orch = kernel?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
@@ -158,6 +162,7 @@ export function createWebServerHandlers({
         : { applied: false, alreadyConfined: false, denied: [], skipped: [] };
       return {
         ok: res.ok,
+        external: isExternal,
         sessionId: sid,
         workspaceDir: wsDir,
         sessionControllerReady: Boolean(rt),

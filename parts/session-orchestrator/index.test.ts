@@ -680,4 +680,38 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     expect(qaMsg).toContain("必须支持中文输入");
     expect(qaMsg).toContain("不要降级成静态页面");
   });
+
+  it("supports external butler mode (no driver.send) and emits tiered coordinator.wake urgency (info vs milestone vs attention)", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "external:antigravity" });
+
+    // T-0001 done while T-0002 still held in backlog -> urgency: "info", NO driver.send!
+    createBacklogTicket(workspaceDir, "T-0002", { held: true });
+    mkdirSync(join(workspaceDir, "tickets", "done", "T-0001"), { recursive: true });
+    await ctx.engine.handleQaReviewed({ id: "ev-b1", ticketId: "T-0001", verdict: "pass", moved: true, report: "T1 ok" });
+    const wakes1 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
+    expect(wakes1).toHaveLength(1);
+    expect(wakes1[0].urgency).toBe("info");
+    expect(wakes1[0].allDone).toBe(false);
+    expect(fake.sent.filter((m) => m.sessionId === "external:antigravity")).toHaveLength(0);
+
+    // T-0002 fails -> urgency: "attention"
+    mkdirSync(join(workspaceDir, "tickets", "in-review", "T-0002"), { recursive: true });
+    rmSync(join(workspaceDir, "tickets", "backlog", "T-0002"), { recursive: true, force: true });
+    await ctx.engine.handleQaReviewed({ id: "ev-b2", ticketId: "T-0002", verdict: "fail", moved: false, report: "Broken edge" });
+    const wakes2 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
+    expect(wakes2.at(-1)?.urgency).toBe("attention");
+
+    // T-0002 passes & moves to done with 0 remaining tickets -> urgency: "milestone", allDone: true
+    mkdirSync(join(workspaceDir, "tickets", "done", "T-0002"), { recursive: true });
+    rmSync(join(workspaceDir, "tickets", "in-review", "T-0002"), { recursive: true, force: true });
+    await ctx.engine.handleQaReviewed({ id: "ev-b3", ticketId: "T-0002", verdict: "pass", moved: true, report: "All good" });
+    const wakes3 = ctx.emitted.filter((e) => e.event === "coordinator.wake").map((e) => e.payload as { urgency: string; allDone?: boolean });
+    expect(wakes3.at(-1)?.urgency).toBe("milestone");
+    expect(wakes3.at(-1)?.allDone).toBe(true);
+    expect(fake.sent.filter((m) => m.sessionId === "external:antigravity")).toHaveLength(0);
+  });
 });

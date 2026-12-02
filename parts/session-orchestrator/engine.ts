@@ -272,12 +272,9 @@ export class SessionOrchestrator {
 
   private wakeContext(): WakeContext {
     return {
-      ticketsRoot: this.ticketsRoot,
-      coordinatorRoleId: this.coordinatorRoleId,
-      store: this.store,
-      getRoles: this.options.getRoles,
-      getRuntimes: () => this.options.getRuntimes?.() ?? [],
-      wokenKeys: this.wokenKeys,
+      ticketsRoot: this.ticketsRoot, coordinatorRoleId: this.coordinatorRoleId, store: this.store,
+      getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [],
+      wokenKeys: this.wokenKeys, emit: this.options.emit,
     };
   }
 
