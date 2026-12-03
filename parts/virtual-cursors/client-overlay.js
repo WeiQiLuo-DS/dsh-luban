@@ -1,6 +1,7 @@
 /* Entry fragment (concatenated last): slot wiring + public module surface. */
 function apply(ctx) {
   ensureStyle();
+  setHostContext(ctx);
   var slots = ctx && ctx.slots;
   if (!slots && ctx && typeof ctx.get === "function") {
     try { slots = ctx.get("slots"); } catch (e) { slots = null; }
@@ -48,6 +49,12 @@ module.exports = {
     beginCapsuleDrag: beginCapsuleDrag,
     toggleMaximizePanel: toggleMaximizePanel, syncViewport: syncViewport,
     toggleInlinePreview: toggleInlinePreview, resolvePreviewItem: resolvePreviewItem,
+    setHostContext: setHostContext, getHostContext: function () { return hostCtx; },
+    toggleAutoJumpCoordinator: toggleAutoJumpCoordinator,
+    jumpToCoordinator: jumpToCoordinator, maybeAutoJumpCoordinator: maybeAutoJumpCoordinator,
+    clearTransientSurfaces: clearTransientSurfaces, loadAutoJump: loadAutoJump, AUTO_JUMP_KEY: AUTO_JUMP_KEY,
+    approvePreview: approvePreview, sendPreviewFeedback: sendPreviewFeedback, reworkTicket: reworkTicket,
+    adoptBlueprintDraft: adoptBlueprintDraft, annotateBlueprintNode: annotateBlueprintNode, resolveQuestion: resolveQuestion,
     maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
     loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,

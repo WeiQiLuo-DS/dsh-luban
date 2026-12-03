@@ -165,7 +165,15 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",
         onClick: function () { if (String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
-      }, "保存")) : null,
+      }, "保存"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-bp-note-save-jump": n.id,
+        title: "保存本节批注并立即回到主控会话",
+        onClick: function () {
+          if (String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft);
+          jumpToCoordinator({ fromAuto: false });
+        },
+      }, "保存并回主控 ↗")) : null,
   ] : null);
 }
 
@@ -230,11 +238,23 @@ function blueprintBody(state) {
             title: overviewInline ? "收起总纲内嵌沙盘" : "在总纲正文上方原地展开总沙盘",
             onClick: function () { toggleInlinePreview("__overview__"); },
           }, (overviewInline ? "▾ 收起沙盘：" : "🏔 展开沙盘：") + bp.previewVersionId) : null),
-        ungroupedDrafts.length > 0 ? h("button", {
-          type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
-          "data-active": ungroupedOpen ? "true" : "false",
-          onClick: function () { toggleDraftPopover("__ungrouped__"); },
-        }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null),
+        h("div", { className: "wb-row", style: { gap: 4 } },
+          ungroupedDrafts.length > 0 ? h("button", {
+            type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
+            "data-active": ungroupedOpen ? "true" : "false",
+            onClick: function () { toggleDraftPopover("__ungrouped__"); },
+          }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null,
+          h("button", {
+            type: "button", className: "wb-pill", "data-bp-auto-jump": "true",
+            "data-active": state.autoJumpCoordinator ? "true" : "false",
+            title: "开启后，发反馈（批注 / 采纳草稿 / 提意见 / 打回）成功即自动回到主控",
+            onClick: function () { toggleAutoJumpCoordinator(); },
+          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
+          h("button", {
+            type: "button", className: "wb-pill", "data-bp-jump-coordinator": "true",
+            title: "收起遮挡浮窗并回到主控（内置 DSH 会话或外部客户端窗口）",
+            onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+          }, "↗ 回到主控"))),
       ungroupedOpen ? draftPopover("__ungrouped__", ungroupedDrafts, true) : null,
       overviewInline && bp.previewVersionId ? inlinePreviewBlock(state, "__overview__", bp.previewVersionId) : null,
       bp.overview ? h("p", { className: "wb-bp-text" }, bp.overview) : null,

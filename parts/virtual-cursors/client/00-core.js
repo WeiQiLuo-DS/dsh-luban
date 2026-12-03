@@ -12,10 +12,12 @@ var URLS = {
   tool: API + "/tool",
   ticket: API + "/ticket",
   preview: API + "/preview",
+  jumpCoordinator: API + "/jump-coordinator",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
 var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
+var AUTO_JUMP_KEY = "dsh-workbench-v2.autoJump.v1";
 var Z_BASE = 2147483001;
 var MIN_W = 280;
 var MIN_H = 200;
@@ -167,8 +169,16 @@ function saveCapsulePos(pos) {
     return record;
   } catch (e) { return null; }
 }
-function tsLabel(v) {
-  var d = new Date(timeOf(v, Date.now()));
+/** Auto-jump preference: off by default so a long review pass is never interrupted. */
+function loadAutoJump() {
+  if (typeof localStorage === "undefined") return false;
+  try { return localStorage.getItem(AUTO_JUMP_KEY) === "true"; } catch (e) { return false; }
+}
+function saveAutoJump(on) {
+  if (typeof localStorage === "undefined") return;
+  try { localStorage.setItem(AUTO_JUMP_KEY, on ? "true" : "false"); } catch (e) {}
+}
+function tsLabel(v) {  var d = new Date(timeOf(v, Date.now()));
   var p = function (n) { return (n < 10 ? "0" : "") + n; };
   return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }

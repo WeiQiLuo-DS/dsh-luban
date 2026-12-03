@@ -1,4 +1,10 @@
 /* Host bridge: state/parts/config/bind/toggle/tool/surface + live SSE stream & session context. */
+var hostCtx = null;
+
+/** Keep the host context so "↗ 回到主控" can switch the built-in session like a native action. */
+function setHostContext(ctx) {
+  if (ctx && typeof ctx.get === "function") hostCtx = ctx;
+}
 var SSE_EVENT_NAMES = [
   "agent.cursor", "ticket.draft.field", "surface.changed", "surface.cursor", "surface.draft",
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",

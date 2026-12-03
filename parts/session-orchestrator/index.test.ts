@@ -22,6 +22,7 @@ import {
   sessionOrchestratorPart,
   type SessionOrchestratorOptions,
 } from "./index.ts";
+import { createJumpCoordinatorHandler, inferClientTitle } from "./jump-coordinator.ts";
 
 const roots: string[] = [];
 
@@ -744,5 +745,96 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     expect(wakes[0].payload).toMatchObject({ kind: "human.feedback", urgency: "attention", topic: "preview-feedback" });
     expect(fake.sent.at(-1)).toMatchObject({ sessionId: "host-1", mode: "queue" });
     expect(fake.sent.at(-1)?.content).toContain("请把沙盘里的按钮间距再放宽一点");
+  });
+});
+
+describe("jump-coordinator route", () => {
+  type FakeRes = { statusCode: number; headers: Record<string, string>; body: string; setHeader?: (k: string, v: string) => void; end?: (b?: string) => void };
+  const makeRes = (): FakeRes => ({
+    statusCode: 0,
+    headers: {},
+    body: "",
+    setHeader(k: string, v: string) { this.headers[k] = v; },
+    end(b?: string) { this.body = b ?? ""; },
+  });
+  const makeReq = (method: string) => {
+    const listeners: Record<string, Array<(chunk?: unknown) => void>> = {};
+    const backlog: Record<string, unknown[]> = {};
+    const emit = (event: string, chunk?: unknown) => {
+      const list = listeners[event] ?? [];
+      if (list.length === 0) { (backlog[event] ??= []).push(chunk); return; }
+      for (const fn of list) fn(chunk);
+    };
+    const req = {
+      method,
+      on(event: string, fn: (chunk?: unknown) => void) {
+        (listeners[event] ??= []).push(fn);
+        for (const pending of backlog[event] ?? []) fn(pending);
+        delete backlog[event];
+        return req;
+      },
+      feed(payload?: unknown) {
+        if (payload !== undefined) emit("data", payload);
+        emit("end");
+      },
+    };
+    return req;
+  };
+  const run = async (
+    handler: (ctx: { req: unknown; res: unknown }) => Promise<void>,
+    method: string,
+    body?: unknown,
+  ) => {
+    const req = makeReq(method);
+    const res = makeRes();
+    const pending = handler({ req, res });
+    req.feed(body === undefined ? undefined : JSON.stringify(body));
+    await pending;
+    return { status: res.statusCode, json: JSON.parse(res.body) as Record<string, unknown> };
+  };
+
+  it("answers unbound / internal honestly and rejects non-POST or unknown actions", async () => {
+    const unbound = createJumpCoordinatorHandler({ getHostSessionId: () => undefined });
+    expect(await run(unbound, "POST", { action: "jump" })).toEqual({
+      status: 200,
+      json: { ok: true, mode: "unbound", coordinatorSessionId: null, activated: false },
+    });
+
+    const internal = createJumpCoordinatorHandler({ getHostSessionId: () => "sess-host-1" });
+    const internalOut = await run(internal, "POST", {});
+    expect(internalOut.json).toMatchObject({ ok: true, mode: "internal", coordinatorSessionId: "sess-host-1", activated: true });
+
+    expect((await run(internal, "GET")).status).toBe(405);
+    expect((await run(internal, "POST", { action: "explode" })).status).toBe(400);
+  });
+
+  it("infers the external client window, honours a registered title, and reports activation honestly", async () => {
+    expect(inferClientTitle("external:antigravity")).toBe("Antigravity");
+    expect(inferClientTitle("external:codex")).toBe("Codex");
+    expect(inferClientTitle("external:some-client")).toBe("some-client");
+    expect(inferClientTitle("external:cursor", { clientTitle: "Cursor 主控", updatedAt: "" })).toBe("Cursor 主控");
+
+    const focused: string[] = [];
+    const handler = createJumpCoordinatorHandler({
+      getHostSessionId: () => "external:claude",
+      focusWindow: (title) => { focused.push(title); return true; },
+    });
+    // register an explicit window title first
+    const registered = await run(handler, "POST", { action: "register", clientTitle: "Claude 桌面端", clientPid: 4242 });
+    expect(registered.status).toBe(200);
+    expect(registered.json).toMatchObject({ ok: true, registered: { clientTitle: "Claude 桌面端", clientPid: 4242 } });
+
+    const jumped = await run(handler, "POST", { action: "jump" });
+    expect(jumped.json).toMatchObject({ ok: true, mode: "external", coordinatorSessionId: "external:claude", clientTitle: "Claude 桌面端", activated: true });
+    expect(focused).toEqual(["Claude 桌面端"]);
+  });
+
+  it("never steals OS focus under VITEST and still answers the jump", async () => {
+    const handler = createJumpCoordinatorHandler({
+      getHostSessionId: () => "external:antigravity",
+      focusWindow: () => false,
+    });
+    const out = await run(handler, "POST", { action: "jump" });
+    expect(out.json).toMatchObject({ ok: true, mode: "external", clientTitle: "Antigravity", activated: false });
   });
 });

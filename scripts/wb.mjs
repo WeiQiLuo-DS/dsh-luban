@@ -88,6 +88,30 @@ async function reqJson(apiBase, path, ws, method = "GET", body) {
   return json;
 }
 
+function inferTitleFromActor(actor) {
+  const a = String(actor || "").trim().toLowerCase();
+  if (!a) return "";
+  if (a.includes("antigravity")) return "Antigravity";
+  if (a.includes("claude")) return "Claude";
+  if (a.includes("codex")) return "Codex";
+  if (a.includes("cursor")) return "Cursor";
+  return "";
+}
+
+/** Best effort: tell the workbench which external client window this operator runs in. */
+async function registerJumpClient(apiBase, ws, flags, actor) {
+  const explicit = typeof flags["client-title"] === "string" ? flags["client-title"].trim() : "";
+  const fromEnv = (process.env.WB_CLIENT_WINDOW || "").trim();
+  const clientTitle = explicit || fromEnv || inferTitleFromActor(actor);
+  try {
+    await reqJson(apiBase, "/jump-coordinator", ws, "POST", {
+      action: "register",
+      ...(clientTitle ? { clientTitle } : {}),
+      clientPid: process.ppid,
+    });
+  } catch { /* older kernels have no jump route: stay silent */ }
+}
+
 async function callTool(apiBase, ws, name, args, actor = defaultActor()) {
   return reqJson(apiBase, "/tool", ws, "POST", {
     name,
@@ -350,6 +374,7 @@ async function main() {
 
   if (cmd === "bind") {
     const out = await reqJson(apiBase, "/bind", ws, "POST", { external: true, sessionId: actor, workspaceDir: ws });
+    await registerJumpClient(apiBase, ws, flags, actor);
     console.log(JSON.stringify(out, null, 2));
     return;
   }
@@ -530,6 +555,7 @@ async function main() {
     return;
   }
   if (cmd === "watch") {
+    await registerJumpClient(apiBase, ws, flags, actor);
     await watchEvents(apiBase, ws, flags, actor);
     return;
   }

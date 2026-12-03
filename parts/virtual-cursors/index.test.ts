@@ -201,6 +201,9 @@ type Internals = {
       miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } } | null;
       events: unknown[];
       coordinatorOnline?: boolean;
+      autoJumpCoordinator?: boolean;
+      drawerOpen?: boolean;
+      notice?: string;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -223,16 +226,32 @@ type Internals = {
   ensureStyle: () => void;
   disconnectEvents: () => void;
   toggleInlinePreview: (secKey: string) => void;
+  setHostContext: (ctx: Record<string, unknown>) => void;
+  toggleAutoJumpCoordinator: (force?: boolean) => boolean;
+  jumpToCoordinator: (opts?: Record<string, unknown>) => void;
+  clearTransientSurfaces: () => void;
+  maybeAutoJumpCoordinator: () => void;
+  approvePreview: (versionId: string) => void;
+  resolveQuestion: (questionId: string, answer: string) => void;
   resolvePreviewItem: (
     state: { previews?: { versions?: Array<{ versionId: string; filePath?: string; label?: string }> } },
     verId: string,
   ) => { versionId: string; filePath: string; label: string };
 };
 
-const loadOverlay = (options: { statePayload?: unknown; existingStyle?: { id: string; textContent: string } } = {}) => {
+const loadOverlay = (options: {
+  statePayload?: unknown;
+  existingStyle?: { id: string; textContent: string };
+  fetchImpl?: (url: string, init?: { method?: string; body?: string }) => Promise<unknown>;
+  initialStorage?: Record<string, string>;
+} = {}) => {
   const source = bundleClientSource();
+  const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
   let registration: Registration | undefined;
   const storage = new Map<string, string>();
+  if (options.initialStorage) {
+    for (const key of Object.keys(options.initialStorage)) storage.set(key, options.initialStorage[key]);
+  }
   const listeners: Record<string, Array<(payload: unknown) => void>> = {};
   const windowObj: Record<string, unknown> = {
     innerWidth: 1440,
@@ -296,15 +315,103 @@ const loadOverlay = (options: { statePayload?: unknown; existingStyle?: { id: st
       return 0;
     }) as unknown as typeof setInterval,
     clearInterval: (() => undefined) as unknown as typeof clearInterval,
-    fetch: options.statePayload === undefined
+    fetch: options.statePayload === undefined && !options.fetchImpl
       ? undefined
-      : () => Promise.resolve({ ok: true, json: () => Promise.resolve(options.statePayload) }),
+      : (url: string, init?: { method?: string; body?: string }) => {
+        fetchCalls.push({ url: String(url), method: init?.method ?? "GET", body: init?.body });
+        if (options.fetchImpl) return options.fetchImpl(String(url), init) as Promise<unknown>;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(options.statePayload) });
+      },
   };
   new Script(source);
   runInNewContext(source, sandbox);
   if (!registration) throw new Error("client bundle did not register with __ModuleLoader__");
-  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls, windowObj, appendedStyles };
+  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls, windowObj, appendedStyles, fetchCalls };
 };
+
+describe("feedback → back-to-coordinator jump (T-0005)", () => {
+  it("defaults the auto-jump switch off, persists an explicit toggle, and keeps it across reloads", () => {
+    const first = mountOverlay();
+    expect(first.internals.store.get().autoJumpCoordinator).toBe(false);
+    expect(first.internals.toggleAutoJumpCoordinator()).toBe(true);
+    expect(first.storage.get("dsh-workbench-v2.autoJump.v1")).toBe("true");
+    expect(first.internals.store.get().autoJumpCoordinator).toBe(true);
+    expect(first.internals.toggleAutoJumpCoordinator(false)).toBe(false);
+    expect(first.storage.get("dsh-workbench-v2.autoJump.v1")).toBe("false");
+
+    first.storage.set("dsh-workbench-v2.autoJump.v1", "true");
+    const reloaded = mountOverlay({ initialStorage: { "dsh-workbench-v2.autoJump.v1": "true" } });
+    expect(reloaded.internals.store.get().autoJumpCoordinator).toBe(true);
+  });
+
+  it("clears occluding surfaces but keeps pinned windows, then switches the built-in session", async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const opened: string[] = [];
+    const loaded = mountOverlay({
+      fetchImpl: (url) => {
+        calls.push({ url, method: "POST" });
+        if (url.includes("/jump-coordinator")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, mode: "internal", coordinatorSessionId: "sess-42", activated: true }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+      },
+    });
+    const { internals, storage } = loaded;
+    internals.setHostContext({
+      get: (name: string) => (name === "sessions" ? { setActiveSession: (id: string) => opened.push(id) } : undefined),
+    });
+    internals.store.set({
+      drawerOpen: true,
+      panels: {
+        "task-board": { rect: { x: 10, y: 60, w: 300, h: 300 }, pinned: false, z: 1, auto: false, origin: "user" },
+        blueprint: { rect: { x: 400, y: 60, w: 300, h: 300 }, pinned: true, z: 2, auto: false, origin: "user" },
+      },
+      miniTicket: { ticketId: "T-0005", tab: "feed", loading: false, data: {}, error: null, pos: { x: 200, y: 120 } },
+    });
+
+    internals.jumpToCoordinator({ fromAuto: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // transient surfaces went away, the 📌 pinned panel stayed
+    expect(Object.keys(internals.store.get().panels)).toEqual(["blueprint"]);
+    expect(internals.store.get().miniTicket).toBeNull();
+    expect(internals.store.get().drawerOpen).toBe(false);
+    expect(calls.some((c) => c.url.includes("/jump-coordinator"))).toBe(true);
+    expect(opened).toEqual(["sess-42"]);
+    expect(String(internals.store.get().notice || "")).toContain("主控");
+    expect(storage).toBeDefined();
+  });
+
+  it("reports unbound honestly and auto-jumps after a feedback success only when enabled", async () => {
+    const jumpCalls: string[] = [];
+    const { internals } = mountOverlay({
+      fetchImpl: (url) => {
+        if (url.includes("/jump-coordinator")) {
+          jumpCalls.push(url);
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, mode: "unbound", coordinatorSessionId: null, activated: false }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, data: {} }) });
+      },
+    });
+
+    internals.jumpToCoordinator({ fromAuto: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(jumpCalls).toHaveLength(1);
+    expect(String(internals.store.get().notice || "")).toContain("绑定");
+
+    // switch off → no jump after feedback
+    internals.toggleAutoJumpCoordinator(false);
+    internals.approvePreview("v1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(jumpCalls).toHaveLength(1);
+
+    // switch on → the same feedback success now jumps
+    internals.toggleAutoJumpCoordinator(true);
+    internals.resolveQuestion("Q-1", "JWT");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(jumpCalls.length).toBeGreaterThan(1);
+  });
+});
 
 describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
   it("ships zero ESM syntax, registers both native slots, and never renders the old four-grid modal", () => {
@@ -602,8 +709,11 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(textOf(disabledCursorTree)).toContain("已完成 (0)");
     expect(textOf(disabledCursorTree)).toContain("T-0010");
 
-    // Stage B UI: floating TicketMiniWindow (4 tabs + prefixed append), preview approve/compare, held release, pending questions, and zero openSession
-    expect(source).not.toContain("openSession");
+    // Stage B UI: floating TicketMiniWindow (4 tabs + prefixed append), preview approve/compare, held release, pending questions.
+    // T-0005 sanctions *switching back* to the coordinator session, but creating sessions stays forbidden.
+    expect(source).toContain("setActiveSession");
+    expect(source).not.toContain("createSession");
+    expect(source).not.toContain("startNewSession");
     expect(source).not.toContain("dsh-client-ui-workspace");
     internals.store.set({
       previews: {
@@ -649,7 +759,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
   });
 });
 
-const mountOverlay = (options: { statePayload?: unknown; existingStyle?: { id: string; textContent: string } } = {}) => {
+const mountOverlay = (options: Parameters<typeof loadOverlay>[0] = {}) => {
   const loaded = loadOverlay(options);
   const React = {
     createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({

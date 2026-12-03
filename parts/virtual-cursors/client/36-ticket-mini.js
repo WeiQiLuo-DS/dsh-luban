@@ -195,7 +195,12 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-mini-rework": "true",
         disabled: mt.sending ? true : undefined,
         onClick: submitRework,
-      }, "↩ 打回返工") : null)),
+      }, "↩ 打回返工") : null,
+      h("button", {
+        type: "button", className: "wb-btn", "data-mini-jump-coordinator": "true",
+        title: "收起小窗与遮挡浮窗，回到主控（内置会话或外部客户端窗口）",
+        onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+      }, "↗ 回到主控"))),
   h("div", {
     className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
     onPointerDown: function (e) { startResizeMini(mt, e); },

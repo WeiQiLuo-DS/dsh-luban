@@ -105,7 +105,8 @@
         "bind:session-role",
         "orchestrator:sessions",
         "driver:dsh-session",
-        "orchestrator:lazy-qa"
+        "orchestrator:lazy-qa",
+        "route:/jump-coordinator"
       ],
       "standalone": true,
       "path": "parts/session-orchestrator"
