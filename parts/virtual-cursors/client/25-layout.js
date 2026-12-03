@@ -33,12 +33,15 @@ function openPanel(id, opts) {
   var rect = opts.rect ? clampRect(opts.rect) : existing ? existing.rect : allocateRect(id);
   var z = cur.zTop + 1;
   var panels = Object.assign({}, cur.panels);
+  var keepMax = !!(existing && existing.maximized && !opts.rect);
   panels[id] = {
-    rect: rect,
+    rect: keepMax ? maximizedRect() : rect,
     pinned: opts.pinned === undefined ? (existing ? existing.pinned : true) : !!opts.pinned,
     z: z,
     auto: opts.auto === undefined ? (existing ? existing.auto : false) : !!opts.auto,
     origin: opts.origin || (existing ? existing.origin : "user"),
+    maximized: keepMax,
+    prevRect: keepMax ? existing.prevRect : null,
   };
   store.set({ panels: panels, zTop: z });
   return panels[id];
@@ -65,7 +68,7 @@ function pinPanel(id) {
   if (!panel) return;
   var nextPinned = !panel.pinned;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: nextPinned, z: panel.z, auto: !nextPinned, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { pinned: nextPinned, auto: !nextPinned });
   store.set({ panels: next });
   flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
   if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
@@ -76,7 +79,7 @@ function focusPanel(id) {
   if (!panel) return;
   var z = store.get().zTop + 1;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: panel.pinned, z: z, auto: panel.auto, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { z: z });
   store.set({ panels: next, zTop: z });
 }
 
@@ -110,7 +113,7 @@ function applySurface(payload) {
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
-      panels[raw.panelId] = { rect: prev.rect, pinned: raw.pinned === true, z: prev.z, auto: prev.auto, origin: prev.origin };
+      panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
     } else if (panelSpec(raw.panelId)) {
       zTop = Math.max(zTop, raw.zIndex || 0) + 1;
       panels[raw.panelId] = {
@@ -119,6 +122,8 @@ function applySurface(payload) {
         z: zTop,
         auto: raw.pinned !== true,
         origin: "server",
+        maximized: false,
+        prevRect: null,
       };
     }
   });
@@ -128,12 +133,64 @@ function applySurface(payload) {
   store.set({ panels: panels, zTop: zTop });
 }
 
+/** Any manual drag/resize drops the maximized flag: the user is taking the rect back. */
 function setPanelRect(id, rect) {
   var panel = store.get().panels[id];
   if (!panel) return;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: rect, pinned: panel.pinned, z: panel.z, auto: panel.auto, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { rect: rect, maximized: false, prevRect: null });
   store.set({ panels: next });
+}
+
+/** One-click full-bleed: first click fills the viewport, the next restores prevRect. */
+function toggleMaximizePanel(id) {
+  var panel = store.get().panels[id];
+  if (!panel) return;
+  var next = Object.assign({}, store.get().panels);
+  if (panel.maximized) {
+    next[id] = Object.assign({}, panel, {
+      maximized: false,
+      rect: clampRect(panel.prevRect || panel.rect),
+      prevRect: null,
+    });
+    store.set({ panels: next });
+    flash("已还原浮窗尺寸");
+  } else {
+    next[id] = Object.assign({}, panel, { maximized: true, prevRect: panel.rect, rect: maximizedRect() });
+    store.set({ panels: next });
+    flash("已铺满视口（再点 ⤡ 还原）");
+  }
+  persistLayout();
+}
+
+/** Keep the capsule on its edge and every open window inside a viewport that just changed. */
+function syncViewport() {
+  var cur = store.get();
+  var patch = {};
+  if (cur.capsulePos) {
+    var pos = resolveCapsulePos(cur.capsulePos);
+    if (pos) {
+      var record = anchorCapsulePos(pos);
+      patch.capsulePos = record;
+      saveCapsulePos(record);
+    }
+  }
+  var panels = null;
+  Object.keys(cur.panels).forEach(function (id) {
+    var panel = cur.panels[id];
+    if (panel.maximized) {
+      panels = panels || Object.assign({}, cur.panels);
+      panels[id] = Object.assign({}, panel, { rect: maximizedRect() });
+      return;
+    }
+    var fixed = clampRect(panel.rect);
+    if (fixed.x !== panel.rect.x || fixed.y !== panel.rect.y || fixed.w !== panel.rect.w || fixed.h !== panel.rect.h) {
+      panels = panels || Object.assign({}, cur.panels);
+      panels[id] = Object.assign({}, panel, { rect: fixed });
+    }
+  });
+  if (panels) patch.panels = panels;
+  if (Object.keys(patch).length) store.set(patch);
 }
 
 var capsuleDragMovedAt = 0;
@@ -165,8 +222,8 @@ function beginCapsuleDrag(ev) {
   function up() {
     if (moved) {
       capsuleDragMovedAt = Date.now();
-      saveCapsulePos(store.get().capsulePos);
-      store.set({ capsuleDragging: false });
+      var record = saveCapsulePos(store.get().capsulePos);
+      store.set(record ? { capsulePos: record, capsuleDragging: false } : { capsuleDragging: false });
     }
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);

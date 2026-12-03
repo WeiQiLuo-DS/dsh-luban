@@ -35,7 +35,7 @@ function previewBody(state) {
     var compareMode = state.previewMode === "compare" && versions.length >= 2;
     var leftV = versions.find(function (v) { return v.versionId === state.compareLeftId; }) || versions[0];
     var rightV = versions.find(function (v) { return v.versionId === state.compareRightId; }) || active;
-    return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
+    return h("div", { className: "wb-preview-body", "data-cursor-anchor": "preview" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", { className: "wb-row" }, versions.map(function (v) {
           var sel = v.versionId === active.versionId;
@@ -63,7 +63,7 @@ function previewBody(state) {
             { key: "left", ver: leftV, field: "compareLeftId" },
             { key: "right", ver: rightV, field: "compareRightId" },
           ].map(function (slot) {
-            return h("div", { key: slot.key, style: { display: "grid", gap: 4 } },
+            return h("div", { key: slot.key, className: "wb-compare-cell" },
               h("select", {
                 className: "wb-input", value: slot.ver.versionId,
                 onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
@@ -211,7 +211,7 @@ function boardBody(state) {
     if (!bpGroups[k]) bpGroups[k] = [];
     bpGroups[k].push(t);
   });
-  return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "board" },
+  return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
         tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
