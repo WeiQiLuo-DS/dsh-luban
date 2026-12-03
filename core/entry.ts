@@ -28,8 +28,9 @@ import type { BridgeDeps } from "../parts/overlay-drawer/index.ts";
 import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
 import { externalRouterPart, getExternalRouterHub } from "../parts/external-router/index.ts";
 import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
+import { clientBridgePart } from "../parts/client-bridge/index.ts";
 
-/** Canonical 13 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 14 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -44,6 +45,7 @@ export const ALL_PARTS: PartDefinition[] = [
   overlayDrawerPart,
   virtualCursorsPart,
   externalRouterPart,
+  clientBridgePart,
 ];
 
 const BRIDGE_EVENTS = [
@@ -71,6 +73,7 @@ const BRIDGE_EVENTS = [
   "session.spawned",
   "session.failed",
   "dropin.changed",
+  "bridge.updated",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -178,6 +181,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         group: p.group,
         icon: p.icon,
         whenToShow: p.whenToShow,
+        ...(p.defaultSize ? { size: p.defaultSize } : {}),
       })),
       parts: listAllParts(),
       tools: chassis.getTools().map((t) => ({
