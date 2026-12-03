@@ -72,7 +72,7 @@
     {
       "id": "blueprint-board",
       "name": "蓝图与工单看板",
-      "summary": "形状/图景/功能三面定稿蓝图、草稿本、原型版本、四目录工单流转（wb_plan/wb_ticket/wb_submit）与实时干预。",
+      "summary": "总纲红线/多级分节/原地批注与悬浮草稿蓝图、原型版本、四目录看板（wb_plan/wb_ticket/wb_submit）与实时干预。",
       "requires": [],
       "provides": [
         "tool:wb_plan",
@@ -263,39 +263,71 @@
     {
       "name": "wb_plan",
       "partId": "blueprint-board",
-      "description": "记录讨论草稿（draft）、定稿三面蓝图节点（commit）以及管理原型预览版本（preview）。",
+      "description": "管理活的设计蓝图（总纲与红线 overview / 分节 commit / 删除 remove / 批注 annotate）、关联草稿（draft / adopt_draft / discard_draft）与原型沙盘（preview）。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：draft | commit | preview",
+          "description": "操作类型：overview | draft | commit | remove | annotate | adopt_draft | discard_draft | preview",
           "required": true
+        },
+        "id": {
+          "type": "string",
+          "description": "蓝图章节 ID（commit / remove / annotate / adopt_draft 可选使用）。"
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "目标蓝图章节 ID。"
+        },
+        "parentId": {
+          "type": "string",
+          "description": "可选：父蓝图章节 ID，用于多级分节拆解。"
         },
         "topic": {
           "type": "string",
-          "description": "草稿主题标识（draft 时使用）。"
+          "description": "草稿关联的蓝图章节 ID 或主题标识（draft 时使用，匹配章节 ID 时会在对应章节旁亮出悬浮草稿钮）。"
         },
         "summary": {
           "type": "string",
-          "description": "写入 timeline.jsonl 的原始草稿文本（draft 时必填）。"
+          "description": "人话终态描述或草稿正文（draft / commit 时使用，避免塞具体源码实现）。"
+        },
+        "overview": {
+          "type": "string",
+          "description": "整套工程的全局简介（overview 时使用）。"
+        },
+        "principles": {
+          "type": "array",
+          "description": "设计哲学与不可妥协的红线列表（overview 时使用）。"
         },
         "node": {
           "type": "object",
-          "description": "三面蓝图节点对象，包含 id、title、form、scenario、capability 及可选 previewVersionId（commit 时使用）。"
+          "description": "蓝图章节对象，含 id、title、summary（或 form/scenario/capability）及可选 parentId、previewVersionId、dependsOn。"
         },
         "previewVersionId": {
           "type": "string",
-          "description": "可选：为本蓝图节点绑定的沙盘原型版本 ID（commit 时使用）。"
+          "description": "可选：关联的沙盘原型版本 ID（overview / commit 时使用）。"
         },
         "draftId": {
           "type": "string",
-          "description": "本次定稿所关闭的草稿事件 ID（可选）。"
+          "description": "草稿事件 ID（commit / adopt_draft / discard_draft 时使用）。"
+        },
+        "mode": {
+          "type": "string",
+          "description": "adopt_draft 收纳方式：merge（并入正文）| note（留作批注）| new（建为新节）。"
+        },
+        "title": {
+          "type": "string",
+          "description": "章节标题或蓝图总标题。"
+        },
+        "text": {
+          "type": "string",
+          "description": "批注正文（annotate 时使用）。"
         },
         "whyChanged": {
           "type": "string",
-          "description": "用户拍板确认该方案的决策依据（commit 时可选）。"
+          "description": "本次蓝图变更原因或人类拍板依据（可选）。"
         },
         "op": {
           "type": "string",
@@ -318,7 +350,7 @@
     {
       "name": "wb_ticket",
       "partId": "blueprint-board",
-      "description": "按定稿蓝图派发工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
+      "description": "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
       "roles": [
         "coordinator"
       ],
@@ -330,7 +362,7 @@
         },
         "nodeId": {
           "type": "string",
-          "description": "已定稿的蓝图节点 ID（dispatch 时必填）。"
+          "description": "引用的蓝图章节 ID（dispatch 时必填）。"
         },
         "title": {
           "type": "string",
@@ -338,7 +370,7 @@
         },
         "task": {
           "type": "string",
-          "description": "可选：同一蓝图节点拆多张单时，本单具体负责的施工任务与范围（dispatch 时使用）。"
+          "description": "可选：同一蓝图章节拆多张单时，本单具体负责的施工做法与范围（dispatch 时使用）。"
         },
         "goal": {
           "type": "string",

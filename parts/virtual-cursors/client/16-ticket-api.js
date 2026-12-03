@@ -120,3 +120,53 @@ function approvePreview(versionId) {
     flash("定稿失败：" + String((err && err.message) || err));
   });
 }
+
+function adoptBlueprintDraft(draftId, nodeId, mode, title) {
+  if (!draftId || typeof fetch !== "function") return;
+  callTool("wb_plan", {
+    action: "adopt_draft", draftId: draftId, mode: mode || "merge",
+    nodeId: nodeId || "", title: title || "",
+  }).then(function (res) {
+    var node = res && res.data && res.data.node;
+    var label = (node && node.title) || nodeId || "蓝图";
+    return callTool("wb_sync", {
+      to: "@coordinator", topic: "blueprint-draft-adopted",
+      message: "人类已将草稿 " + draftId + "（方式：" + (mode || "merge") + "）收纳进蓝图章节「" + label + "」。",
+    }).catch(function () {});
+  }).then(function () {
+    store.set({ openDraftPopoverId: null });
+    flash("已将草稿纳入蓝图并通知主控");
+    loadState();
+  }).catch(function (err) {
+    flash("操作草稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function discardBlueprintDraft(draftId) {
+  if (!draftId || typeof fetch !== "function") return;
+  callTool("wb_plan", { action: "discard_draft", draftId: draftId }).then(function () {
+    flash("已移除该条草稿");
+    loadState();
+  }).catch(function (err) {
+    flash("删除草稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function annotateBlueprintNode(nodeId, text) {
+  var clean = String(text || "").trim();
+  if (!nodeId || !clean || typeof fetch !== "function") return;
+  callTool("wb_plan", { action: "annotate", nodeId: nodeId, text: clean }).then(function () {
+    var nextDrafts = Object.assign({}, store.get().noteDrafts || {});
+    delete nextDrafts[nodeId];
+    store.set({ openNoteSectionId: null, noteDrafts: nextDrafts });
+    return callTool("wb_sync", {
+      to: "@coordinator", topic: "blueprint-annotated",
+      message: "人类在蓝图章节 " + nodeId + " 添加了批注：" + clean,
+    }).catch(function () {});
+  }).then(function () {
+    flash("已保存蓝图批注并通知主控");
+    loadState();
+  }).catch(function (err) {
+    flash("添加批注失败：" + String((err && err.message) || err));
+  });
+}

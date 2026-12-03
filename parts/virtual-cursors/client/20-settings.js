@@ -29,8 +29,7 @@ function controlsBody(state, expandedByDefault) {
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
-      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表"),
-      h("button", { type: "button", className: "wb-btn", onClick: function () { loadState(); loadParts(); } }, "刷新状态")),
+      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
     state.notice ? h("p", { className: "wb-muted", style: { color: C.link } }, state.notice) : null,
     h("div", { className: "wb-card" },
@@ -43,8 +42,7 @@ function controlsBody(state, expandedByDefault) {
             var n = Number(e.target.value);
             store.set({ maxConcurrentWorkers: isNaN(n) || n < 0 ? 0 : Math.floor(n) });
           },
-        }),
-        h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__workers__", onClick: saveMaxConcurrentWorkers }, "保存并发数"))),
+        }))),
     h("div", { className: "wb-card" },
       h("h4", { className: "wb-card-title" }, "角色模型覆盖（留空 = 自动沿用 DSH 当前模型）"),
       h("div", { className: "wb-form-grid" }, ROLE_SPECS.map(function (r) {
@@ -55,7 +53,7 @@ function controlsBody(state, expandedByDefault) {
             "data-role-model": r.id, onChange: function (e) { setRoleModelText(r.id, e.target.value); },
           }));
       })),
-      h("div", null, h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存模型设置"))),
+      h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
     h("div", null,
       !expandedByDefault
         ? h("button", {

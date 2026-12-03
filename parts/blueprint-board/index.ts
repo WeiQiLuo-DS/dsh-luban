@@ -1,5 +1,6 @@
 import type { PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
-import { BlueprintStore, type BlueprintNode, type PreviewOp } from "./blueprint.ts";
+import { BlueprintStore } from "./blueprint.ts";
+import { executePlanAction, optional, raw, text } from "./plan-actions.ts";
 import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
 import { deferQuestion, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
 import { createTicketDetailHandler } from "./ticket-route.ts";
@@ -7,13 +8,16 @@ import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
 export { BlueprintStore, TicketBoard, compileWorkerPacket };
 export type {
+  AdoptDraftInput,
   Blueprint,
   BlueprintNode,
+  BlueprintNote,
   CommitDraftInput,
   ManagePreviewInput,
   PreviewOp,
   PreviewState,
   PreviewVersion,
+  SetOverviewInput,
 } from "./blueprint.ts";
 export type {
   CompilePacketInput,
@@ -29,38 +33,6 @@ export type {
   TicketMeta,
   TicketSnapshot,
 } from "./tickets.ts";
-
-function text(args: Record<string, unknown>, key: string): string {
-  const value = args[key];
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function optional(args: Record<string, unknown>, key: string): string | undefined {
-  return text(args, key) || undefined;
-}
-
-function raw(args: Record<string, unknown>, key: string): string {
-  return typeof args[key] === "string" ? (args[key] as string) : "";
-}
-
-function nodeArg(args: Record<string, unknown>): BlueprintNode {
-  const base = args.node && typeof args.node === "object"
-    ? { ...(args.node as Record<string, unknown>) }
-    : typeof args.node === "string"
-      ? (JSON.parse(args.node) as Record<string, unknown>)
-      : {
-          id: text(args, "id"),
-          title: text(args, "title"),
-          form: text(args, "form"),
-          scenario: text(args, "scenario"),
-          capability: text(args, "capability"),
-        };
-  const pv = optional(args, "previewVersionId");
-  if (pv && (typeof base.previewVersionId !== "string" || !base.previewVersionId.trim())) {
-    base.previewVersionId = pv;
-  }
-  return base as unknown as BlueprintNode;
-}
 
 const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
   const blueprint = new BlueprintStore(env.workspaceDir);
@@ -91,95 +63,38 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 
   chassis.registerTool({
     name: "wb_plan",
-    description: "记录讨论草稿（draft）、定稿三面蓝图节点（commit）以及管理原型预览版本（preview）。",
+    description:
+      "管理活的设计蓝图（总纲与红线 overview / 分节 commit / 删除 remove / 批注 annotate）、关联草稿（draft / adopt_draft / discard_draft）与原型沙盘（preview）。",
     roles: ["coordinator"],
     parameters: {
-      action: { type: "string", description: "操作类型：draft | commit | preview", required: true },
-      topic: { type: "string", description: "草稿主题标识（draft 时使用）。" },
-      summary: { type: "string", description: "写入 timeline.jsonl 的原始草稿文本（draft 时必填）。" },
-      node: { type: "object", description: "三面蓝图节点对象，包含 id、title、form、scenario、capability 及可选 previewVersionId（commit 时使用）。" },
-      previewVersionId: { type: "string", description: "可选：为本蓝图节点绑定的沙盘原型版本 ID（commit 时使用）。" },
-      draftId: { type: "string", description: "本次定稿所关闭的草稿事件 ID（可选）。" },
-      whyChanged: { type: "string", description: "用户拍板确认该方案的决策依据（commit 时可选）。" },
+      action: { type: "string", description: "操作类型：overview | draft | commit | remove | annotate | adopt_draft | discard_draft | preview", required: true },
+      id: { type: "string", description: "蓝图章节 ID（commit / remove / annotate / adopt_draft 可选使用）。" },
+      nodeId: { type: "string", description: "目标蓝图章节 ID。" },
+      parentId: { type: "string", description: "可选：父蓝图章节 ID，用于多级分节拆解。" },
+      topic: { type: "string", description: "草稿关联的蓝图章节 ID 或主题标识（draft 时使用，匹配章节 ID 时会在对应章节旁亮出悬浮草稿钮）。" },
+      summary: { type: "string", description: "人话终态描述或草稿正文（draft / commit 时使用，避免塞具体源码实现）。" },
+      overview: { type: "string", description: "整套工程的全局简介（overview 时使用）。" },
+      principles: { type: "array", description: "设计哲学与不可妥协的红线列表（overview 时使用）。" },
+      node: { type: "object", description: "蓝图章节对象，含 id、title、summary（或 form/scenario/capability）及可选 parentId、previewVersionId、dependsOn。" },
+      previewVersionId: { type: "string", description: "可选：关联的沙盘原型版本 ID（overview / commit 时使用）。" },
+      draftId: { type: "string", description: "草稿事件 ID（commit / adopt_draft / discard_draft 时使用）。" },
+      mode: { type: "string", description: "adopt_draft 收纳方式：merge（并入正文）| note（留作批注）| new（建为新节）。" },
+      title: { type: "string", description: "章节标题或蓝图总标题。" },
+      text: { type: "string", description: "批注正文（annotate 时使用）。" },
+      whyChanged: { type: "string", description: "本次蓝图变更原因或人类拍板依据（可选）。" },
       op: { type: "string", description: "预览子操作：register | switch | approve（preview 时使用）。" },
       versionId: { type: "string", description: "原型预览版本 ID（preview 时使用）。" },
       filePath: { type: "string", description: "工作区内原型文件路径（register 时使用）。" },
       label: { type: "string", description: "供界面展示的可读预览标签（可选）。" },
     },
-    async execute(args, callCtx) {
-      const action = text(args, "action");
-      const actor = callCtx.actor?.trim() || text(args, "actor") || "coordinator";
-      if (action === "draft") {
-        const summary = raw(args, "summary") || raw(args, "content");
-        if (!summary.trim()) throw new Error("wb_plan(draft) 需要非空的 summary");
-        const ev = chassis.timeline.append({ kind: "draft", topic: text(args, "topic") || "scratchpad", actor, summary });
-        chassis.emit("plan.drafted", {
-          event: "plan.drafted",
-          draftId: ev.id,
-          topic: ev.topic,
-          summary: ev.summary,
-          actor,
-          at: ev.recordedAt,
-        });
-        return ev;
-      }
-      if (action === "commit") {
-        const node = nodeArg(args);
-        const event = blueprint.commitDraft(chassis.timeline, {
-          draftId: optional(args, "draftId"),
-          node,
-          whyChanged: text(args, "whyChanged") || text(args, "reason"),
-          actor,
-        });
-        const saved = blueprint.getNode(node.id);
-        chassis.emit("blueprint.updated", {
-          event: "blueprint.updated",
-          nodeId: node.id,
-          title: saved?.title ?? node.title,
-          ...(saved?.previewVersionId ? { previewVersionId: saved.previewVersionId } : {}),
-          summary: event.summary,
-          actor,
-          at: event.recordedAt,
-        });
-        return { node: saved, event };
-      }
-      if (action === "preview") {
-        const op = (text(args, "op") || text(args, "previewOp") || "register") as PreviewOp;
-        const versionId = text(args, "versionId");
-        const state = blueprint.managePreview({
-          op,
-          versionId,
-          filePath: optional(args, "filePath"),
-          label: optional(args, "label"),
-        });
-        if (op === "approve") {
-          chassis.emit("preview.approved", {
-            event: "preview.approved",
-            versionId,
-            approvedVersionId: state.approvedVersionId,
-            actor,
-            at: new Date().toISOString(),
-          });
-        } else {
-          chassis.emit("preview.updated", {
-            event: "preview.updated",
-            op,
-            versionId,
-            currentVersionId: state.currentVersionId,
-            approvedVersionId: state.approvedVersionId,
-            actor,
-            at: new Date().toISOString(),
-          });
-        }
-        return state;
-      }
-      throw new Error(`未知的 wb_plan 操作：${action}`);
+    execute(args, callCtx) {
+      return executePlanAction(chassis, blueprint, args, callCtx);
     },
   });
 
   chassis.registerTool({
     name: "wb_ticket",
-    description: "按定稿蓝图派发工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
+    description: "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
     roles: ["coordinator"],
     parameters: {
       action: {
@@ -187,9 +102,9 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
         description: "操作类型：dispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
         required: true,
       },
-      nodeId: { type: "string", description: "已定稿的蓝图节点 ID（dispatch 时必填）。" },
+      nodeId: { type: "string", description: "引用的蓝图章节 ID（dispatch 时必填）。" },
       title: { type: "string", description: "简短工单标题（quick 时必填；dispatch 时可选作该施工切片标题）。" },
-      task: { type: "string", description: "可选：同一蓝图节点拆多张单时，本单具体负责的施工任务与范围（dispatch 时使用）。" },
+      task: { type: "string", description: "可选：同一蓝图章节拆多张单时，本单具体负责的施工做法与范围（dispatch 时使用）。" },
       goal: { type: "string", description: "清晰具体的单步目标描述（quick 时必填）。" },
       verifyHint: { type: "string", description: "可选验收提示（quick 时使用）。" },
       roleId: { type: "string", description: "目标执行代理角色 ID（dispatch/quick 时使用，默认 worker.dev）。" },
@@ -274,7 +189,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 export const blueprintBoardPart: PartDefinition = {
   id: "blueprint-board",
   name: "蓝图与工单看板",
-  summary: "形状/图景/功能三面定稿蓝图、草稿本、原型版本、四目录工单流转（wb_plan/wb_ticket/wb_submit）与实时干预。",
+  summary: "总纲红线/多级分节/原地批注与悬浮草稿蓝图、原型版本、四目录看板（wb_plan/wb_ticket/wb_submit）与实时干预。",
   requires: [],
   provides: ["tool:wb_plan", "tool:wb_ticket", "tool:wb_submit", "blueprint:confirmed", "tickets:board"],
   standalone: true,

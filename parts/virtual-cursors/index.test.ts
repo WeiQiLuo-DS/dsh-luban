@@ -939,7 +939,7 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
 
     const bpChip = find(tree(), (n) => n.props?.["data-bp-preview"] === "client-bridge-v1");
     expect(bpChip).toBeDefined();
-    expect(textOf(bpChip)).toContain("🏔 原型：client-bridge-v1");
+    expect(textOf(bpChip)).toContain("🏔 client-bridge-v1");
 
     // Clicking the blueprint preview chip switches selectedPreviewId and opens prototype-preview
     (bpChip!.props!.onClick as () => void)();
@@ -950,5 +950,79 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     const groupedText = textOf(tree());
     expect(groupedText).toContain("跨端大脑触手 (bridge-1)");
     expect(groupedText).toContain("后端触手扫描");
+  });
+
+  it("renders living sectioned blueprint with in-place floating draft buttons, inline note editor, and simplified board/settings", () => {
+    const { internals, tree } = mountOverlay();
+    internals.store.set({
+      blueprint: {
+        version: 5,
+        title: "DSH 协作工作台",
+        overview: "日常零打扰，复杂项目按蓝图分节推进。",
+        principles: ["能量最低点", "蓝图不写源码"],
+        previewVersionId: "sandbox-v1",
+        nodes: [
+          {
+            id: "sec-main",
+            title: "桌面台面",
+            summary: "右下角轻胶囊与独立浮窗。",
+            notes: [{ id: "n1", text: "严禁四宫格弹窗", author: "甲方", at: "2026-12-03T00:00:00Z" }],
+          },
+          {
+            id: "sec-child",
+            parentId: "sec-main",
+            title: "浮窗缩放",
+            summary: "拖拽缩放与一键铺满。",
+          },
+        ],
+        scratchpad: [
+          { id: "d1", topic: "sec-main", summary: "保留抽屉外部插件区", recordedAt: "2026-12-03T01:00:00Z" },
+          { id: "d2", topic: "scratchpad", summary: "未归类新想法：夜间主题微调", recordedAt: "2026-12-03T01:05:00Z" },
+        ],
+      },
+      tickets: [{ ticketId: "T-0001", nodeId: "sec-main", title: "台面落地", column: "done" }],
+    });
+    internals.openPanel("blueprint", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+    internals.openPanel("workbench.settings", { pinned: true });
+
+    const t1 = tree();
+    const allText = textOf(t1);
+    expect(allText).toContain("DSH 协作工作台");
+    expect(allText).toContain("能量最低点");
+    expect(allText).toContain("严禁四宫格弹窗");
+    expect(allText).not.toContain("草稿本 ("); // old hidden tab removed
+
+    // Child indentation and per-section floating draft badges (only on sections with drafts + ungrouped)
+    expect(find(t1, (n) => n.props?.["data-bp-section"] === "sec-child")?.props?.["data-child"]).toBe("true");
+    expect(find(t1, (n) => n.props?.["data-bp-draft-btn"] === "sec-main")).toBeDefined();
+    expect(find(t1, (n) => n.props?.["data-bp-draft-btn"] === "sec-child")).toBeUndefined();
+    const ungroupedBtn = find(t1, (n) => n.props?.["data-bp-draft-btn"] === "__ungrouped__");
+    expect(ungroupedBtn).toBeDefined();
+
+    // Clicking sec-main floating draft badge opens floating popover with merge/note/discard actions
+    (find(t1, (n) => n.props?.["data-bp-draft-btn"] === "sec-main")!.props!.onClick as () => void)();
+    const popTree = tree();
+    expect(find(popTree, (n) => n.props?.["data-bp-draft-popover"] === "sec-main")).toBeDefined();
+    expect(find(popTree, (n) => n.props?.["data-draft-adopt-merge"] === "d1")).toBeDefined();
+    expect(find(popTree, (n) => n.props?.["data-draft-adopt-note"] === "d1")).toBeDefined();
+    expect(find(popTree, (n) => n.props?.["data-draft-discard"] === "d1")).toBeDefined();
+
+    // Clicking ungrouped draft button switches popover and exposes + 建为新节
+    (ungroupedBtn!.props!.onClick as () => void)();
+    const ungroupedPop = tree();
+    expect(find(ungroupedPop, (n) => n.props?.["data-bp-draft-popover"] === "__ungrouped__")).toBeDefined();
+    expect(find(ungroupedPop, (n) => n.props?.["data-draft-adopt-new"] === "d2")).toBeDefined();
+
+    // Clicking + 批注 expands inline note input
+    (find(tree(), (n) => n.props?.["data-bp-note-btn"] === "sec-child")!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-note-input"] === "sec-child")).toBeDefined();
+
+    // Duplicate bottom board intervention input is removed; settings has single unified 保存配置 button
+    const boardPanel = find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "task-board");
+    expect(find(boardPanel, (n) => n.props?.["aria-label"] === "实时干预")).toBeUndefined();
+    const settingsPanel = find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "workbench.settings");
+    expect(find(settingsPanel, (n) => n.props?.["data-save-config"] === "true")).toBeDefined();
+    expect(textOf(settingsPanel)).not.toContain("保存并发数");
   });
 });

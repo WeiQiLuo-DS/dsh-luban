@@ -83,52 +83,6 @@ function previewBody(state) {
     emptyState("🏔", "原型沙盘", "还没有定稿原型。让主控代理注册 HTML / 图片 / Markdown 后，会在这里直接交互预览。"));
 }
 
-function blueprintBody(state) {
-  var bp = state.blueprint || { nodes: [], scratchpad: [] };
-  var nodes = Array.isArray(bp.nodes) ? bp.nodes : [];
-  var scratchpad = Array.isArray(bp.scratchpad) ? bp.scratchpad : [];
-  var progressMap = (state.ticketsSnapshot && state.ticketsSnapshot.nodeProgress) || {};
-  var liveDrafts = Object.keys(state.drafts).map(function (id) { return state.drafts[id]; });
-  return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "blueprint" },
-    h("div", { className: "wb-tabs" },
-      tabBtn("蓝图 (" + nodes.length + ")", state.tab === "blueprint", function () { store.set({ tab: "blueprint" }); }),
-      tabBtn("草稿本 (" + (scratchpad.length + liveDrafts.length) + ")", state.tab === "draft", function () { store.set({ tab: "draft" }); })),
-    state.tab === "blueprint"
-      ? (nodes.length
-        ? h("div", { style: { display: "grid", gap: 6 } }, nodes.map(function (n) {
-          var prog = progressMap[n.id];
-          return h("div", { key: n.id, className: "wb-card", "data-cursor-anchor": "node:" + n.id },
-            h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-              h("h4", { className: "wb-card-title" }, "◆ " + (n.title || n.id)),
-              prog ? h("span", { className: "wb-chip" }, prog.done + "/" + prog.total + " 完成") : h("span", { className: "wb-muted" }, n.id)),
-            n.form ? h("p", { className: "wb-node-face" }, h("b", null, "形状："), n.form) : null,
-            n.scenario ? h("p", { className: "wb-node-face" }, h("b", null, "图景："), n.scenario) : null,
-            n.capability ? h("p", { className: "wb-node-face" }, h("b", null, "功能："), n.capability) : null,
-            n.previewVersionId ? h("div", { className: "wb-row" },
-              h("button", {
-                type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
-                onClick: function () {
-                  store.set({ selectedPreviewId: n.previewVersionId });
-                  openPanel("prototype-preview", { pinned: true });
-                },
-              }, "🏔 原型：" + n.previewVersionId)) : null);
-        }))
-        : emptyState("📐", "还没有定稿蓝图", "在对话里和主控代理聊清楚目标，确认后会自动落在这里。"))
-      : (scratchpad.length || liveDrafts.length
-        ? h("div", { style: { display: "grid", gap: 6 }, "data-cursor-anchor": "ticket.md" },
-          scratchpad.map(function (d) {
-            return h("div", { key: d.id, className: "wb-card" },
-              h("strong", { style: { fontSize: 11, color: C.link } }, "📝 " + (d.topic || "草稿") + " · " + tsLabel(d.recordedAt)),
-              h("p", { className: "wb-muted" }, d.summary));
-          }),
-          liveDrafts.map(function (d) {
-            return h("div", { key: d.ticketId, className: "wb-card" },
-              h("strong", { style: { fontSize: 11, color: C.link } }, "✍ 正在填单：" + d.ticketId),
-              Object.keys(d.fields).map(function (k) { return h("p", { key: k, className: "wb-muted" }, k + "：" + d.fields[k]); }));
-          }))
-        : emptyState("📝", "草稿本还是空的", "主控边聊边填的草稿会实时同步到这里。")));
-}
-
 function collectTickets(state) {
   var map = {};
   (state.tickets || []).forEach(function (t) { if (t && t.ticketId) map[t.ticketId] = Object.assign({}, t); });
@@ -211,7 +165,6 @@ function boardBody(state) {
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
-  var selected = tickets.find(function (t) { return t.ticketId === state.selectedTicketId; }) || null;
   var groupByBp = state.boardGroupBy === "blueprint";
   var bpGroups = {};
   var bpNodesById = {};
@@ -250,17 +203,9 @@ function boardBody(state) {
           h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
           list.map(function (t) { return renderTicketCard(state, t); }));
       })),
-    selected ? h("div", { className: "wb-muted", "data-cursor-anchor": "ticket.md" },
-      "已选工单：", h("b", null, selected.ticketId), " · ", selected.title || "", selected.roleId ? " (" + selected.roleId + ")" : "") : null,
-    h("div", { className: "wb-row", "data-cursor-anchor": "ticket.md" },
-      h("input", {
-        className: "wb-input", style: { flex: 1 }, value: state.intervention, "aria-label": "实时干预",
-        placeholder: selected ? ("实时干预 " + selected.ticketId + "：输入最新要求…") : "实时干预：选中工单后说一句…",
-        onChange: function (e) { store.set({ intervention: e.target.value }); },
-        onKeyDown: function (e) { if (e && e.key === "Enter") intervene(); },
-      }),
-      h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: intervene }, "发送")),
-    tickets.length ? null : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
+    tickets.length
+      ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
+      : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
 }
 
 function eventsBody(state) {

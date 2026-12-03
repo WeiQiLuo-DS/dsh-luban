@@ -125,7 +125,8 @@ export class TicketBoard {
     const roleId = typeof input?.roleId === "string" ? input.roleId.trim() : "";
     if (!nodeId) throw new Error("dispatch 需要非空的 nodeId");
     if (!roleId) throw new Error("dispatch 需要非空的 roleId");
-    const node = this.blueprint.getNode(nodeId);
+    const bp = this.blueprint.load();
+    const node = bp.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw new Error(`未知的蓝图节点：${nodeId}`);
     const ticketId = this.nextId();
     const dir = join(this.ticketsRoot, "backlog", ticketId);
@@ -135,8 +136,8 @@ export class TicketBoard {
     const task = typeof input?.task === "string" && input.task.trim() ? input.task.trim() : undefined;
     const displayTitle = sliceTitle ?? node.title;
     const packet = compileWorkerPacket({
-      node, roleId, title: sliceTitle, task,
-      previewRef: input.previewRef ?? this.previewRef(node.previewVersionId), extraNote: input.extraNote,
+      node, roleId, title: sliceTitle, task, principles: bp.principles,
+      previewRef: input.previewRef ?? this.previewRef(node.previewVersionId ?? bp.previewVersionId), extraNote: input.extraNote,
     });
     writeFileSync(join(dir, "ticket.md"), packet, "utf8");
     const actor = input.actor?.trim() || "coordinator";

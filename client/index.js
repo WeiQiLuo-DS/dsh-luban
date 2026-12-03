@@ -261,8 +261,22 @@ var CSS_TEXT = [
   ".wb-preview-body>.wb-row,.wb-board-body>.wb-row{flex-shrink:0}",
   ".wb-preview-frame{width:100%;flex:1;min-height:220px;height:100%;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-preview-img{flex:1;width:100%;height:100%;max-height:none;object-fit:contain;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
-  ".wb-node-face{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#646a73);margin:0}",
+  ".wb-node-face{font-size:11px;line-height:1.55;white-space:pre-wrap;color:var(--dsw-alias-label-secondary,#646a73);margin:0}",
   ".wb-node-face b{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}",
+  ".wb-bp-doc{display:grid;gap:8px}",
+  ".wb-bp-head{position:relative;display:grid;gap:6px;padding:10px;border:1px solid rgba(51,112,255,.22);border-radius:9px;background:rgba(51,112,255,.04)}",
+  ".wb-bp-principles{display:grid;gap:3px;padding-left:16px;margin:0;font-size:11px;line-height:1.55;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-bp-sec{position:relative;display:grid;gap:6px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:9px;background:rgba(255,255,255,.5)}",
+  ".wb-bp-sec[data-child=true]{margin-left:14px;border-left:2px solid rgba(51,112,255,.35)}",
+  ".wb-bp-sec-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}",
+  ".wb-bp-text{font-size:11.5px;line-height:1.65;white-space:pre-wrap;color:var(--dsw-alias-label-primary,#1f2329);margin:0}",
+  ".wb-bp-note{font-size:10.5px;line-height:1.5;padding:4px 8px;border-left:2px solid rgba(217,119,6,.65);background:rgba(245,158,11,.08);border-radius:0 6px 6px 0;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-draft-fab{border:1px solid rgba(51,112,255,.4);background:rgba(51,112,255,.1);color:var(--dsw-alias-label-link,#3370ff);border-radius:999px;padding:1px 8px;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer}",
+  ".wb-draft-fab[data-active=true]{background:var(--dsw-alias-label-link,#3370ff);color:#fff}",
+  ".wb-note-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:10.5px;cursor:pointer;padding:1px 5px;border-radius:5px;opacity:.75}",
+  ".wb-note-btn:hover{opacity:1;background:rgba(0,0,0,.05)}",
+  ".wb-draft-pop{display:grid;gap:6px;padding:8px;border:1px solid rgba(51,112,255,.35);border-radius:8px;background:rgba(255,255,255,.98);box-shadow:0 10px 26px rgba(16,24,40,.14)}",
+  ".wb-draft-item{display:grid;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));border-radius:7px;background:rgba(0,0,0,.02)}",
   ".wb-chip{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(22,163,74,.12);color:#16a34a;font-weight:600}",
   ".wb-event{display:flex;gap:5px;font-size:10.5px;line-height:1.45;border-left:2px solid rgba(51,112,255,.5);padding-left:6px;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-event b{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}",
@@ -297,6 +311,9 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-mini,body[data-theme=dark] .wb-mini,body.dark .wb-mini{background:rgba(24,26,32,.97);border-color:rgba(255,255,255,.14)}",
   "html[data-theme=dark] .wb-mini-head,body[data-theme=dark] .wb-mini-head,body.dark .wb-mini-head,html[data-theme=dark] .wb-mini-foot,body[data-theme=dark] .wb-mini-foot,body.dark .wb-mini-foot{background:rgba(255,255,255,.04)}",
   "html[data-theme=dark] .wb-question-bar,body[data-theme=dark] .wb-question-bar,body.dark .wb-question-bar{background:rgba(245,158,11,.12)}",
+  "html[data-theme=dark] .wb-bp-sec,body[data-theme=dark] .wb-bp-sec,body.dark .wb-bp-sec{background:rgba(255,255,255,.04)}",
+  "html[data-theme=dark] .wb-draft-pop,body[data-theme=dark] .wb-draft-pop,body.dark .wb-draft-pop{background:rgba(28,30,36,.98);border-color:rgba(51,112,255,.45)}",
+  "html[data-theme=dark] .wb-bp-note,body[data-theme=dark] .wb-bp-note,body.dark .wb-bp-note{background:rgba(245,158,11,.14)}",
 ].join("\n");
 
 /** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
@@ -369,11 +386,10 @@ var store = (function () {
     events: [],
     tickets: [],
     ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
-    blueprint: { version: 1, updatedAt: "", nodes: [], scratchpad: [] },
+    blueprint: { version: 1, updatedAt: "", title: "", overview: "", principles: [], previewVersionId: "", nodes: [], scratchpad: [] },
     previews: { currentVersionId: null, approvedVersionId: null, versions: [] },
     selectedPreviewId: null,
     selectedTicketId: null,
-    intervention: "",
     questions: [],
     boardGroupBy: "column",
     boardQuestionsOpen: true,
@@ -382,7 +398,10 @@ var store = (function () {
     compareLeftId: null,
     compareRightId: null,
     miniTicket: null,
-    tab: "blueprint",
+    openDraftPopoverId: null,
+    openNoteSectionId: null,
+    noteDrafts: {},
+    collapsedSections: {},
     preview: null,
     toast: null,
   };
@@ -657,6 +676,10 @@ function loadState() {
       patch.blueprint = {
         version: b.blueprint.version || 1,
         updatedAt: b.blueprint.updatedAt || "",
+        title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
+        overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
+        principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
+        previewVersionId: typeof b.blueprint.previewVersionId === "string" ? b.blueprint.previewVersionId : "",
         nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
         scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
       };
@@ -727,18 +750,12 @@ function seedExamples() {
 }
 function saveRoleModels() {
   var cur = store.get();
-  store.set({ busyId: "__models__", notice: "" });
-  postJson(withContextQuery(URLS.config), { roleModels: cur.roleModels, maxConcurrentWorkers: cur.maxConcurrentWorkers }).then(function () {
-    store.set({ busyId: null, notice: "角色模型与并发数配置已保存并热生效。" });
+  var raw = Number(cur.maxConcurrentWorkers);
+  var workers = isNaN(raw) || raw < 0 ? 2 : Math.floor(raw);
+  store.set({ busyId: "__models__", maxConcurrentWorkers: workers, notice: "" });
+  postJson(withContextQuery(URLS.config), { roleModels: cur.roleModels, maxConcurrentWorkers: workers }).then(function () {
+    store.set({ busyId: null, notice: "配置已保存并热生效。" });
   }).catch(function (err) { store.set({ busyId: null, notice: "保存失败：" + String((err && err.message) || err) }); });
-}
-function saveMaxConcurrentWorkers() {
-  var raw = Number(store.get().maxConcurrentWorkers);
-  var val = isNaN(raw) || raw < 0 ? 2 : Math.floor(raw);
-  store.set({ busyId: "__workers__", maxConcurrentWorkers: val, notice: "" });
-  postJson(withContextQuery(URLS.config), { maxConcurrentWorkers: val }).then(function () {
-    store.set({ busyId: null, notice: "最大并行执行代理数已更新为：" + val + (val === 0 ? "（不限并发）" : "") });
-  }).catch(function (err) { store.set({ busyId: null, notice: "保存并发数失败：" + String((err && err.message) || err) }); });
 }
 function refreshExternalModels() {
   store.set({ busyId: "__refresh_models__", notice: "" });
@@ -756,42 +773,12 @@ function setRoleModelText(roleId, text) {
   else next[roleId] = { model: t };
   store.set({ roleModels: next });
 }
-function intervene() {
-  var cur = store.get();
-  var text = String(cur.intervention || "").trim();
-  if (!text || typeof fetch !== "function") return;
-  var ticketId = cur.selectedTicketId;
-  if (!ticketId) {
-    var list = cur.tickets || [];
-    var active = list.find(function (t) { return t && (t.column === "inProgress" || t.column === "in-progress"); }) || list[0];
-    if (active && active.ticketId) ticketId = active.ticketId;
-  }
-  if (!ticketId) { flash("请先在看板里选中一张工单"); return; }
-  var ctx = activeContext();
-  var body = { name: "wb_ticket", args: { action: "intervene", ticketId: ticketId, text: text }, actor: "user", role: "coordinator" };
-  if (ctx.sessionId) body.sessionId = ctx.sessionId;
-  if (ctx.workspaceDir) body.workspaceDir = ctx.workspaceDir;
-  postJson(withContextQuery(URLS.tool), body).then(function (res) {
-    var data = res && res.data && typeof res.data === "object" ? res.data : {};
-    var msg = data.delivered === false
-      ? ("已写入工单文件（" + ticketId + "），当前无运行中执行代理可实时推送" + (data.reason ? "：" + data.reason : ""))
-      : (data.delivered === true ? ("已实时追加并推送给执行代理：" + ticketId) : ("已写入工单追加记录：" + ticketId));
-    store.set({ intervention: "", selectedTicketId: ticketId, notice: msg });
-    flash(msg);
-    loadState();
-  }).catch(function (err) {
-    var msg = "干预发送失败：" + String((err && err.message) || err);
-    store.set({ notice: msg });
-    flash(msg);
-  });
-}
 
 var api = {
   postSurface: postSurface,
   loadState: loadState,
   loadParts: loadParts,
   refreshExternalModels: refreshExternalModels,
-  saveMaxConcurrentWorkers: saveMaxConcurrentWorkers,
 };
 var eventSource = null;
 var eventSourceUrl = "";
@@ -963,6 +950,56 @@ function approvePreview(versionId) {
   });
 }
 
+function adoptBlueprintDraft(draftId, nodeId, mode, title) {
+  if (!draftId || typeof fetch !== "function") return;
+  callTool("wb_plan", {
+    action: "adopt_draft", draftId: draftId, mode: mode || "merge",
+    nodeId: nodeId || "", title: title || "",
+  }).then(function (res) {
+    var node = res && res.data && res.data.node;
+    var label = (node && node.title) || nodeId || "蓝图";
+    return callTool("wb_sync", {
+      to: "@coordinator", topic: "blueprint-draft-adopted",
+      message: "人类已将草稿 " + draftId + "（方式：" + (mode || "merge") + "）收纳进蓝图章节「" + label + "」。",
+    }).catch(function () {});
+  }).then(function () {
+    store.set({ openDraftPopoverId: null });
+    flash("已将草稿纳入蓝图并通知主控");
+    loadState();
+  }).catch(function (err) {
+    flash("操作草稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function discardBlueprintDraft(draftId) {
+  if (!draftId || typeof fetch !== "function") return;
+  callTool("wb_plan", { action: "discard_draft", draftId: draftId }).then(function () {
+    flash("已移除该条草稿");
+    loadState();
+  }).catch(function (err) {
+    flash("删除草稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function annotateBlueprintNode(nodeId, text) {
+  var clean = String(text || "").trim();
+  if (!nodeId || !clean || typeof fetch !== "function") return;
+  callTool("wb_plan", { action: "annotate", nodeId: nodeId, text: clean }).then(function () {
+    var nextDrafts = Object.assign({}, store.get().noteDrafts || {});
+    delete nextDrafts[nodeId];
+    store.set({ openNoteSectionId: null, noteDrafts: nextDrafts });
+    return callTool("wb_sync", {
+      to: "@coordinator", topic: "blueprint-annotated",
+      message: "人类在蓝图章节 " + nodeId + " 添加了批注：" + clean,
+    }).catch(function () {});
+  }).then(function () {
+    flash("已保存蓝图批注并通知主控");
+    loadState();
+  }).catch(function (err) {
+    flash("添加批注失败：" + String((err && err.message) || err));
+  });
+}
+
 /* Human control panel body: part toggles, project binding, concurrency, model overrides. */
 var ROLE_SPECS = [
   { id: "coordinator", label: "主控代理（规划与派单）" },
@@ -994,8 +1031,7 @@ function controlsBody(state, expandedByDefault) {
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
-      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表"),
-      h("button", { type: "button", className: "wb-btn", onClick: function () { loadState(); loadParts(); } }, "刷新状态")),
+      h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
     state.notice ? h("p", { className: "wb-muted", style: { color: C.link } }, state.notice) : null,
     h("div", { className: "wb-card" },
@@ -1008,8 +1044,7 @@ function controlsBody(state, expandedByDefault) {
             var n = Number(e.target.value);
             store.set({ maxConcurrentWorkers: isNaN(n) || n < 0 ? 0 : Math.floor(n) });
           },
-        }),
-        h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__workers__", onClick: saveMaxConcurrentWorkers }, "保存并发数"))),
+        }))),
     h("div", { className: "wb-card" },
       h("h4", { className: "wb-card-title" }, "角色模型覆盖（留空 = 自动沿用 DSH 当前模型）"),
       h("div", { className: "wb-form-grid" }, ROLE_SPECS.map(function (r) {
@@ -1020,7 +1055,7 @@ function controlsBody(state, expandedByDefault) {
             "data-role-model": r.id, onChange: function (e) { setRoleModelText(r.id, e.target.value); },
           }));
       })),
-      h("div", null, h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存模型设置"))),
+      h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
     h("div", null,
       !expandedByDefault
         ? h("button", {
@@ -1442,6 +1477,208 @@ function capsule(state) {
   }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null);
 }
 
+/* Living sectioned blueprint: overview, principles, section tree, inline notes, and per-section floating draft popovers. */
+function toggleSectionCollapse(secId) {
+  var next = Object.assign({}, store.get().collapsedSections || {});
+  next[secId] = !next[secId];
+  store.set({ collapsedSections: next });
+}
+
+function toggleDraftPopover(secId) {
+  var cur = store.get().openDraftPopoverId;
+  store.set({ openDraftPopoverId: cur === secId ? null : secId });
+}
+
+function toggleNoteEditor(secId) {
+  var cur = store.get().openNoteSectionId;
+  store.set({ openNoteSectionId: cur === secId ? null : secId });
+}
+
+function setSectionNoteDraft(secId, val) {
+  var next = Object.assign({}, store.get().noteDrafts || {});
+  next[secId] = val;
+  store.set({ noteDrafts: next });
+}
+
+function openPreviewVersion(verId) {
+  if (!verId) return;
+  store.set({ selectedPreviewId: verId });
+  openPanel("prototype-preview", { pinned: true });
+}
+
+function draftPopover(popId, drafts, isUngrouped) {
+  if (!drafts.length) return null;
+  return h("div", { className: "wb-draft-pop", "data-bp-draft-popover": popId },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("strong", { style: { fontSize: 11, color: C.link } }, isUngrouped ? "📝 待归类讨论草稿" : "📝 本节待定草稿"),
+      h("button", {
+        type: "button", className: "wb-note-btn", onClick: function () { store.set({ openDraftPopoverId: null }); },
+      }, "收起")),
+    drafts.map(function (d) {
+      return h("div", { key: d.id, className: "wb-draft-item" },
+        h("p", { className: "wb-bp-text", style: { fontSize: 11 } }, d.summary),
+        h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+          h("span", { className: "wb-muted", style: { fontSize: 10 } }, (d.actor || "主控") + " · " + tsLabel(d.recordedAt)),
+          h("div", { className: "wb-row", style: { gap: 4 } },
+            isUngrouped
+              ? h("button", {
+                type: "button", className: "wb-pill", "data-draft-adopt-new": d.id,
+                onClick: function () { adoptBlueprintDraft(d.id, "", "new", d.topic && d.topic !== "scratchpad" ? d.topic : ""); },
+              }, "+ 建为新节")
+              : [
+                h("button", {
+                  key: "m", type: "button", className: "wb-pill", "data-draft-adopt-merge": d.id,
+                  onClick: function () { adoptBlueprintDraft(d.id, popId, "merge"); },
+                }, "↳ 并入正文"),
+                h("button", {
+                  key: "n", type: "button", className: "wb-pill", "data-draft-adopt-note": d.id,
+                  onClick: function () { adoptBlueprintDraft(d.id, popId, "note"); },
+                }, "💬 留作批注"),
+              ],
+            h("button", {
+              type: "button", className: "wb-pill", "data-draft-discard": d.id,
+              onClick: function () { discardBlueprintDraft(d.id); },
+            }, "× 删除"))));
+    }));
+}
+
+function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
+  var collapsedMap = state.collapsedSections || {};
+  var collapsed = !!collapsedMap[n.id];
+  var secDrafts = draftsBySec[n.id] || [];
+  var popOpen = state.openDraftPopoverId === n.id && secDrafts.length > 0;
+  var noteOpen = state.openNoteSectionId === n.id;
+  var noteDrafts = state.noteDrafts || {};
+  var noteDraft = noteDrafts[n.id] || "";
+  var prog = progressMap[n.id];
+  var notes = Array.isArray(n.notes) ? n.notes : [];
+  var deps = Array.isArray(n.dependsOn) ? n.dependsOn : [];
+
+  return h("div", {
+    key: n.id, className: "wb-bp-sec", "data-child": isChild ? "true" : "false",
+    "data-bp-section": n.id, "data-cursor-anchor": "node:" + n.id,
+  },
+  h("div", { className: "wb-bp-sec-head" },
+    h("div", { className: "wb-row", style: { gap: 4, minWidth: 0 } },
+      h("button", {
+        type: "button", className: "wb-note-btn", title: collapsed ? "展开本节" : "折叠本节",
+        onClick: function () { toggleSectionCollapse(n.id); },
+      }, collapsed ? "▸" : "▾"),
+      h("h4", { className: "wb-card-title" }, (isChild ? "◇ " : "◆ ") + (n.title || n.id)),
+      n.previewVersionId ? h("button", {
+        type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
+        onClick: function () { openPreviewVersion(n.previewVersionId); },
+      }, "🏔 " + n.previewVersionId) : null,
+      deps.length ? h("span", { className: "wb-muted", style: { fontSize: 10 } }, "依赖：" + deps.join(", ")) : null),
+    h("div", { className: "wb-row", style: { gap: 4 } },
+      secDrafts.length > 0 ? h("button", {
+        type: "button", className: "wb-draft-fab", "data-bp-draft-btn": n.id,
+        "data-active": popOpen ? "true" : "false",
+        title: "查看与本节相关的草稿并决定并入、批注或删除",
+        onClick: function () { toggleDraftPopover(n.id); },
+      }, "📝 " + secDrafts.length) : null,
+      h("button", {
+        type: "button", className: "wb-note-btn", "data-bp-note-btn": n.id,
+        onClick: function () { toggleNoteEditor(n.id); },
+      }, "+ 批注"),
+      prog
+        ? h("span", { className: "wb-chip" }, prog.done + "/" + prog.total + " 完成")
+        : h("span", { className: "wb-muted", style: { fontSize: 10 } }, "未拆单"))),
+  popOpen ? draftPopover(n.id, secDrafts, false) : null,
+  !collapsed ? [
+    n.summary ? h("p", { key: "sum", className: "wb-bp-text" }, n.summary) : null,
+    n.form ? h("p", { key: "form", className: "wb-node-face" }, h("b", null, "形状："), n.form) : null,
+    n.scenario ? h("p", { key: "scen", className: "wb-node-face" }, h("b", null, "图景："), n.scenario) : null,
+    n.capability ? h("p", { key: "cap", className: "wb-node-face" }, h("b", null, "功能："), n.capability) : null,
+    notes.map(function (nt, idx) {
+      return h("div", { key: nt.id || ("nt-" + idx), className: "wb-bp-note" },
+        "💬 ", h("b", null, nt.author || "甲方"), "：", nt.text);
+    }),
+    noteOpen ? h("div", { key: "note-ed", className: "wb-row" },
+      h("input", {
+        className: "wb-input", style: { flex: 1 }, "data-bp-note-input": n.id,
+        value: noteDraft, placeholder: "记录原话、边界或纠偏，回车挂到本节下并通知主控…",
+        onChange: function (e) { setSectionNoteDraft(n.id, e.target.value); },
+        onKeyDown: function (e) { if (e && e.key === "Enter" && String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
+      }),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link",
+        onClick: function () { if (String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
+      }, "保存")) : null,
+  ] : null);
+}
+
+function blueprintBody(state) {
+  var bp = state.blueprint || { nodes: [], scratchpad: [] };
+  var nodes = Array.isArray(bp.nodes) ? bp.nodes : [];
+  var scratchpad = Array.isArray(bp.scratchpad) ? bp.scratchpad : [];
+  var principles = Array.isArray(bp.principles) ? bp.principles : [];
+  var progressMap = (state.ticketsSnapshot && state.ticketsSnapshot.nodeProgress) || {};
+
+  var nodeById = {};
+  var childrenByParent = {};
+  nodes.forEach(function (n) { if (n && n.id) nodeById[n.id] = n; });
+  nodes.forEach(function (n) {
+    if (n && n.parentId && nodeById[n.parentId] && n.parentId !== n.id) {
+      if (!childrenByParent[n.parentId]) childrenByParent[n.parentId] = [];
+      childrenByParent[n.parentId].push(n);
+    }
+  });
+
+  var draftsBySec = {};
+  var ungroupedDrafts = [];
+  scratchpad.forEach(function (d) {
+    if (!d) return;
+    if (d.topic && nodeById[d.topic]) {
+      if (!draftsBySec[d.topic]) draftsBySec[d.topic] = [];
+      draftsBySec[d.topic].push(d);
+    } else {
+      ungroupedDrafts.push(d);
+    }
+  });
+
+  var hasHead = !!(bp.title || bp.overview || principles.length || bp.previewVersionId || ungroupedDrafts.length);
+  if (!hasHead && !nodes.length) {
+    return h("div", { className: "wb-bp-doc", "data-cursor-anchor": "blueprint" },
+      emptyState("📐", "活蓝图还是空的", "和主控代理聊清楚目标与分节后，总纲、分节与讨论草稿会实时长在这里。"));
+  }
+
+  var ungroupedOpen = state.openDraftPopoverId === "__ungrouped__" && ungroupedDrafts.length > 0;
+  var renderedIds = {};
+  var sectionEls = [];
+  var appendNodeAndChildren = function (n, depth) {
+    if (!n || !n.id || renderedIds[n.id]) return;
+    renderedIds[n.id] = true;
+    sectionEls.push(renderBlueprintSection(state, n, depth > 0, draftsBySec, progressMap));
+    (childrenByParent[n.id] || []).forEach(function (child) { appendNodeAndChildren(child, depth + 1); });
+  };
+  nodes.forEach(function (n) {
+    if (n && (!n.parentId || !nodeById[n.parentId] || n.parentId === n.id)) appendNodeAndChildren(n, 0);
+  });
+  nodes.forEach(function (n) { appendNodeAndChildren(n, n && n.parentId ? 1 : 0); });
+
+  return h("div", { className: "wb-bp-doc", "data-cursor-anchor": "blueprint" },
+    hasHead ? h("div", { className: "wb-bp-head" },
+      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("div", { className: "wb-row", style: { gap: 6 } },
+          h("strong", { style: { fontSize: 12.5 } }, bp.title || "工程总纲与红线"),
+          bp.previewVersionId ? h("button", {
+            type: "button", className: "wb-pill", "data-bp-preview": bp.previewVersionId,
+            onClick: function () { openPreviewVersion(bp.previewVersionId); },
+          }, "🏔 总沙盘：" + bp.previewVersionId) : null),
+        ungroupedDrafts.length > 0 ? h("button", {
+          type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
+          "data-active": ungroupedOpen ? "true" : "false",
+          onClick: function () { toggleDraftPopover("__ungrouped__"); },
+        }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null),
+      ungroupedOpen ? draftPopover("__ungrouped__", ungroupedDrafts, true) : null,
+      bp.overview ? h("p", { className: "wb-bp-text" }, bp.overview) : null,
+      principles.length > 0 ? h("div", { style: { display: "grid", gap: 3 } },
+        h("strong", { style: { fontSize: 10.5, color: C.link } }, "🎯 设计哲学与红线"),
+        h("ul", { className: "wb-bp-principles" }, principles.map(function (p, i) { return h("li", { key: i }, p); }))) : null) : null,
+    sectionEls);
+}
+
 /* Panel bodies: preview, blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
   return h("div", { className: "wb-empty" },
@@ -1527,52 +1764,6 @@ function previewBody(state) {
     emptyState("🏔", "原型沙盘", "还没有定稿原型。让主控代理注册 HTML / 图片 / Markdown 后，会在这里直接交互预览。"));
 }
 
-function blueprintBody(state) {
-  var bp = state.blueprint || { nodes: [], scratchpad: [] };
-  var nodes = Array.isArray(bp.nodes) ? bp.nodes : [];
-  var scratchpad = Array.isArray(bp.scratchpad) ? bp.scratchpad : [];
-  var progressMap = (state.ticketsSnapshot && state.ticketsSnapshot.nodeProgress) || {};
-  var liveDrafts = Object.keys(state.drafts).map(function (id) { return state.drafts[id]; });
-  return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "blueprint" },
-    h("div", { className: "wb-tabs" },
-      tabBtn("蓝图 (" + nodes.length + ")", state.tab === "blueprint", function () { store.set({ tab: "blueprint" }); }),
-      tabBtn("草稿本 (" + (scratchpad.length + liveDrafts.length) + ")", state.tab === "draft", function () { store.set({ tab: "draft" }); })),
-    state.tab === "blueprint"
-      ? (nodes.length
-        ? h("div", { style: { display: "grid", gap: 6 } }, nodes.map(function (n) {
-          var prog = progressMap[n.id];
-          return h("div", { key: n.id, className: "wb-card", "data-cursor-anchor": "node:" + n.id },
-            h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-              h("h4", { className: "wb-card-title" }, "◆ " + (n.title || n.id)),
-              prog ? h("span", { className: "wb-chip" }, prog.done + "/" + prog.total + " 完成") : h("span", { className: "wb-muted" }, n.id)),
-            n.form ? h("p", { className: "wb-node-face" }, h("b", null, "形状："), n.form) : null,
-            n.scenario ? h("p", { className: "wb-node-face" }, h("b", null, "图景："), n.scenario) : null,
-            n.capability ? h("p", { className: "wb-node-face" }, h("b", null, "功能："), n.capability) : null,
-            n.previewVersionId ? h("div", { className: "wb-row" },
-              h("button", {
-                type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
-                onClick: function () {
-                  store.set({ selectedPreviewId: n.previewVersionId });
-                  openPanel("prototype-preview", { pinned: true });
-                },
-              }, "🏔 原型：" + n.previewVersionId)) : null);
-        }))
-        : emptyState("📐", "还没有定稿蓝图", "在对话里和主控代理聊清楚目标，确认后会自动落在这里。"))
-      : (scratchpad.length || liveDrafts.length
-        ? h("div", { style: { display: "grid", gap: 6 }, "data-cursor-anchor": "ticket.md" },
-          scratchpad.map(function (d) {
-            return h("div", { key: d.id, className: "wb-card" },
-              h("strong", { style: { fontSize: 11, color: C.link } }, "📝 " + (d.topic || "草稿") + " · " + tsLabel(d.recordedAt)),
-              h("p", { className: "wb-muted" }, d.summary));
-          }),
-          liveDrafts.map(function (d) {
-            return h("div", { key: d.ticketId, className: "wb-card" },
-              h("strong", { style: { fontSize: 11, color: C.link } }, "✍ 正在填单：" + d.ticketId),
-              Object.keys(d.fields).map(function (k) { return h("p", { key: k, className: "wb-muted" }, k + "：" + d.fields[k]); }));
-          }))
-        : emptyState("📝", "草稿本还是空的", "主控边聊边填的草稿会实时同步到这里。")));
-}
-
 function collectTickets(state) {
   var map = {};
   (state.tickets || []).forEach(function (t) { if (t && t.ticketId) map[t.ticketId] = Object.assign({}, t); });
@@ -1655,7 +1846,6 @@ function boardBody(state) {
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
-  var selected = tickets.find(function (t) { return t.ticketId === state.selectedTicketId; }) || null;
   var groupByBp = state.boardGroupBy === "blueprint";
   var bpGroups = {};
   var bpNodesById = {};
@@ -1694,17 +1884,9 @@ function boardBody(state) {
           h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
           list.map(function (t) { return renderTicketCard(state, t); }));
       })),
-    selected ? h("div", { className: "wb-muted", "data-cursor-anchor": "ticket.md" },
-      "已选工单：", h("b", null, selected.ticketId), " · ", selected.title || "", selected.roleId ? " (" + selected.roleId + ")" : "") : null,
-    h("div", { className: "wb-row", "data-cursor-anchor": "ticket.md" },
-      h("input", {
-        className: "wb-input", style: { flex: 1 }, value: state.intervention, "aria-label": "实时干预",
-        placeholder: selected ? ("实时干预 " + selected.ticketId + "：输入最新要求…") : "实时干预：选中工单后说一句…",
-        onChange: function (e) { store.set({ intervention: e.target.value }); },
-        onKeyDown: function (e) { if (e && e.key === "Enter") intervene(); },
-      }),
-      h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: intervene }, "发送")),
-    tickets.length ? null : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
+    tickets.length
+      ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
+      : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
 }
 
 function eventsBody(state) {

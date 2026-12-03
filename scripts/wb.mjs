@@ -261,18 +261,42 @@ async function main() {
   }
   if (cmd === "plan") {
     const sub = positional[1];
+    if (sub === "overview") {
+      const payload = typeof flags.file === "string"
+        ? JSON.parse(readFileSync(resolve(flags.file), "utf8"))
+        : {
+            ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+            ...(typeof flags.overview === "string" ? { overview: flags.overview } : {}),
+            ...(typeof flags.principles === "string"
+              ? { principles: flags.principles.split(/\r?\n|\|/).map((x) => x.trim()).filter(Boolean) }
+              : {}),
+            ...(typeof flags.preview === "string" ? { previewVersionId: flags.preview } : {}),
+          };
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "overview", ...payload }, actor), null, 2));
+      return;
+    }
     if (sub === "draft") {
       console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "draft", topic: positional[2] || "scratchpad", summary: positional[3] || "" }, actor), null, 2));
       return;
     }
     if (sub === "commit") {
+      const deps = typeof flags.depends === "string" ? flags.depends.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
       const node = typeof flags["node-file"] === "string"
         ? JSON.parse(readFileSync(resolve(flags["node-file"]), "utf8"))
         : typeof flags.node === "string"
           ? JSON.parse(flags.node)
           : typeof flags.json === "string"
             ? JSON.parse(flags.json)
-            : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
+            : {
+                id: flags.id || positional[2],
+                title: flags.title,
+                ...(typeof flags.parent === "string" ? { parentId: flags.parent } : {}),
+                ...(typeof flags.summary === "string" ? { summary: flags.summary } : {}),
+                ...(typeof flags.form === "string" ? { form: flags.form } : {}),
+                ...(typeof flags.scenario === "string" ? { scenario: flags.scenario } : {}),
+                ...(typeof flags.capability === "string" ? { capability: flags.capability } : {}),
+                ...(deps ? { dependsOn: deps } : {}),
+              };
       if (typeof flags.preview === "string" && flags.preview.trim() && !node.previewVersionId) {
         node.previewVersionId = flags.preview.trim();
       }
@@ -282,6 +306,28 @@ async function main() {
         ...(typeof flags.draft === "string" ? { draftId: flags.draft } : {}),
         ...(typeof flags.why === "string" ? { whyChanged: flags.why } : {}),
       }, actor), null, 2));
+      return;
+    }
+    if (sub === "remove") {
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "remove", id: positional[2] || flags.id }, actor), null, 2));
+      return;
+    }
+    if (sub === "annotate") {
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "annotate", nodeId: positional[2] || flags.id, text: positional[3] || flags.text }, actor), null, 2));
+      return;
+    }
+    if (sub === "adopt") {
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", {
+        action: "adopt_draft",
+        draftId: positional[2],
+        ...(typeof flags.node === "string" ? { nodeId: flags.node } : {}),
+        ...(typeof flags.mode === "string" ? { mode: flags.mode } : {}),
+        ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+      }, actor), null, 2));
+      return;
+    }
+    if (sub === "discard") {
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "discard_draft", draftId: positional[2] }, actor), null, 2));
       return;
     }
     if (sub === "preview") {
@@ -295,7 +341,7 @@ async function main() {
       }, actor), null, 2));
       return;
     }
-    throw new Error("wb plan <draft|commit|preview>");
+    throw new Error("wb plan <overview|draft|commit|remove|annotate|adopt|discard|preview>");
   }
   if (cmd === "dispatch") {
     const deps = typeof flags.depends === "string" ? flags.depends.split(",").map((x) => x.trim()).filter(Boolean) : undefined;

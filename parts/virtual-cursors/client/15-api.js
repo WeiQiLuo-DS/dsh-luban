@@ -131,6 +131,10 @@ function loadState() {
       patch.blueprint = {
         version: b.blueprint.version || 1,
         updatedAt: b.blueprint.updatedAt || "",
+        title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
+        overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
+        principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
+        previewVersionId: typeof b.blueprint.previewVersionId === "string" ? b.blueprint.previewVersionId : "",
         nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
         scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
       };
@@ -201,18 +205,12 @@ function seedExamples() {
 }
 function saveRoleModels() {
   var cur = store.get();
-  store.set({ busyId: "__models__", notice: "" });
-  postJson(withContextQuery(URLS.config), { roleModels: cur.roleModels, maxConcurrentWorkers: cur.maxConcurrentWorkers }).then(function () {
-    store.set({ busyId: null, notice: "角色模型与并发数配置已保存并热生效。" });
+  var raw = Number(cur.maxConcurrentWorkers);
+  var workers = isNaN(raw) || raw < 0 ? 2 : Math.floor(raw);
+  store.set({ busyId: "__models__", maxConcurrentWorkers: workers, notice: "" });
+  postJson(withContextQuery(URLS.config), { roleModels: cur.roleModels, maxConcurrentWorkers: workers }).then(function () {
+    store.set({ busyId: null, notice: "配置已保存并热生效。" });
   }).catch(function (err) { store.set({ busyId: null, notice: "保存失败：" + String((err && err.message) || err) }); });
-}
-function saveMaxConcurrentWorkers() {
-  var raw = Number(store.get().maxConcurrentWorkers);
-  var val = isNaN(raw) || raw < 0 ? 2 : Math.floor(raw);
-  store.set({ busyId: "__workers__", maxConcurrentWorkers: val, notice: "" });
-  postJson(withContextQuery(URLS.config), { maxConcurrentWorkers: val }).then(function () {
-    store.set({ busyId: null, notice: "最大并行执行代理数已更新为：" + val + (val === 0 ? "（不限并发）" : "") });
-  }).catch(function (err) { store.set({ busyId: null, notice: "保存并发数失败：" + String((err && err.message) || err) }); });
 }
 function refreshExternalModels() {
   store.set({ busyId: "__refresh_models__", notice: "" });
@@ -230,42 +228,12 @@ function setRoleModelText(roleId, text) {
   else next[roleId] = { model: t };
   store.set({ roleModels: next });
 }
-function intervene() {
-  var cur = store.get();
-  var text = String(cur.intervention || "").trim();
-  if (!text || typeof fetch !== "function") return;
-  var ticketId = cur.selectedTicketId;
-  if (!ticketId) {
-    var list = cur.tickets || [];
-    var active = list.find(function (t) { return t && (t.column === "inProgress" || t.column === "in-progress"); }) || list[0];
-    if (active && active.ticketId) ticketId = active.ticketId;
-  }
-  if (!ticketId) { flash("请先在看板里选中一张工单"); return; }
-  var ctx = activeContext();
-  var body = { name: "wb_ticket", args: { action: "intervene", ticketId: ticketId, text: text }, actor: "user", role: "coordinator" };
-  if (ctx.sessionId) body.sessionId = ctx.sessionId;
-  if (ctx.workspaceDir) body.workspaceDir = ctx.workspaceDir;
-  postJson(withContextQuery(URLS.tool), body).then(function (res) {
-    var data = res && res.data && typeof res.data === "object" ? res.data : {};
-    var msg = data.delivered === false
-      ? ("已写入工单文件（" + ticketId + "），当前无运行中执行代理可实时推送" + (data.reason ? "：" + data.reason : ""))
-      : (data.delivered === true ? ("已实时追加并推送给执行代理：" + ticketId) : ("已写入工单追加记录：" + ticketId));
-    store.set({ intervention: "", selectedTicketId: ticketId, notice: msg });
-    flash(msg);
-    loadState();
-  }).catch(function (err) {
-    var msg = "干预发送失败：" + String((err && err.message) || err);
-    store.set({ notice: msg });
-    flash(msg);
-  });
-}
 
 var api = {
   postSurface: postSurface,
   loadState: loadState,
   loadParts: loadParts,
   refreshExternalModels: refreshExternalModels,
-  saveMaxConcurrentWorkers: saveMaxConcurrentWorkers,
 };
 var eventSource = null;
 var eventSourceUrl = "";

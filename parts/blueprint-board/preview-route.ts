@@ -29,6 +29,10 @@ export function collectOpenDrafts(timeline: TimelineReaderWriter): TimelineEvent
     if (ev.supersedes) closed.add(ev.supersedes);
     const closedId = ev.data?.closedDraftId;
     if (typeof closedId === "string" && closedId) closed.add(closedId);
+    const closedIds = ev.data?.closedDraftIds;
+    if (Array.isArray(closedIds)) {
+      for (const id of closedIds) if (typeof id === "string" && id) closed.add(id);
+    }
   }
   return all.filter((ev) => ev.kind === "draft" && !closed.has(ev.id));
 }

@@ -90,13 +90,13 @@ describe("blueprint truth", () => {
     ]);
   });
 
-  it("rejects a node missing any one of the three faces and never persists status", () => {
+  it("requires id, title, and at least one description while allowing summary-only nodes and never persisting status", () => {
     const dir = makeTemp();
     const store = new BlueprintStore(join(dir, "blueprint.json"));
 
-    for (const field of ["id", "title", "form", "scenario", "capability"] as const) {
-      expect(() => store.addNode({ ...NODE, [field]: "   " } as BlueprintNode)).toThrow(field);
-    }
+    expect(() => store.addNode({ id: "   ", title: "X", summary: "ok" } as BlueprintNode)).toThrow("id");
+    expect(() => store.addNode({ id: "x", title: "   ", summary: "ok" } as BlueprintNode)).toThrow("title");
+    expect(() => store.addNode({ id: "x", title: "X" } as BlueprintNode)).toThrow(/描述/);
     expect(store.load().nodes).toEqual([]);
     expect(existsSync(join(dir, "blueprint.json"))).toBe(false);
 
@@ -104,21 +104,28 @@ describe("blueprint truth", () => {
     const raw = readFileSync(join(dir, "blueprint.json"), "utf8");
     expect(raw).not.toContain('"status"');
     expect(store.getNode(NODE.id)).toEqual(NODE);
+
+    store.addNode({ id: "human-sec", title: "Human Section", summary: "Clean plain-language final state." });
+    expect(store.getNode("human-sec")).toEqual({
+      id: "human-sec",
+      title: "Human Section",
+      summary: "Clean plain-language final state.",
+    });
     expect(new BlueprintStore(join(dir, ".workbench", "blueprint.json")).workspaceDir).toBe(resolve(dir));
   });
 
-  it("refuses a decision when a face is missing and leaves the timeline untouched", () => {
+  it("refuses a decision when all descriptions are missing and leaves the timeline untouched", () => {
     const dir = makeTemp();
     const store = new BlueprintStore(dir);
     const timeline = new TimelineStore(join(dir, "timeline.jsonl"));
 
     expect(() =>
       store.commitDraft(timeline, {
-        node: { ...NODE, scenario: "" },
+        node: { id: "auth", title: "Token auth", summary: "  ", form: "", scenario: "", capability: "" },
         whyChanged: "Broken",
         actor: "coordinator",
       }),
-    ).toThrow("scenario");
+    ).toThrow(/描述/);
     expect(timeline.readAll()).toEqual([]);
   });
 });
@@ -672,5 +679,91 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
     expect(seen[1].payload).toMatchObject({ op: "switch", versionId: "v1", currentVersionId: "v1" });
     expect(seen[2].payload).toMatchObject({ draftId: draft.id, topic: "ux" });
     expect(seen[3].payload).toMatchObject({ nodeId: NODE.id, previewVersionId: "v1" });
+  });
+
+  it("supports overview, hierarchical sections, inline notes, remove, and injects principles/notes into packets", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+
+    await kernel.handleTool("wb_plan", {
+      action: "overview",
+      title: "桌面协作工作台",
+      overview: "平时零打扰，按需铺开蓝图与看板。",
+      principles: ["懒与能量最低点", "蓝图只写终态不写源码"],
+    });
+    await kernel.handleTool("wb_plan", {
+      action: "commit",
+      id: "tabletop",
+      title: "桌面台面",
+      summary: "右下角轻胶囊点开弹出选单抽屉。",
+    });
+    await kernel.handleTool("wb_plan", {
+      action: "commit",
+      id: "tabletop-zoom",
+      parentId: "tabletop",
+      title: "浮窗缩放",
+      summary: "所有浮窗支持拖拽缩放与一键铺满。",
+    });
+    await kernel.handleTool("wb_plan", {
+      action: "annotate",
+      nodeId: "tabletop-zoom",
+      text: "工单小窗同样需要拖角缩放。",
+    }, { actor: "human" });
+
+    // Upserting summary preserves existing notes when notes isn't explicitly passed
+    await kernel.handleTool("wb_plan", {
+      action: "commit",
+      id: "tabletop-zoom",
+      parentId: "tabletop",
+      title: "浮窗缩放",
+      summary: "所有浮窗与工单小窗支持拖角缩放与一键铺满。",
+    });
+
+    const t = (await kernel.handleTool("wb_ticket", {
+      action: "dispatch",
+      nodeId: "tabletop-zoom",
+      roleId: "worker.dev",
+      title: "前端缩放手柄",
+      task: "为 .wb-mini 添加右下角拖拽手柄",
+    })) as TicketMeta;
+    const md = readFileSync(join(dir, t.ticketPath), "utf8");
+    expect(md).toContain("## 全局设计红线\n\n- 懒与能量最低点\n- 蓝图只写终态不写源码");
+    expect(md).toContain("## 所属蓝图章节\n\n所有浮窗与工单小窗支持拖角缩放与一键铺满。");
+    expect(md).toContain("## 蓝图批注与原话\n\n- [human] 工单小窗同样需要拖角缩放。");
+    expect(md).toContain("## 本单施工任务\n\n为 .wb-mini 添加右下角拖拽手柄");
+    expect(md).not.toContain("## 形状 · Form");
+
+    // Removing a parent unlinks its child's parentId cleanly
+    const rem = (await kernel.handleTool("wb_plan", { action: "remove", id: "tabletop" })) as { removed: boolean; blueprint: { nodes: BlueprintNode[] } };
+    expect(rem.removed).toBe(true);
+    expect(rem.blueprint.nodes.map((n) => n.id)).toEqual(["tabletop-zoom"]);
+    expect(rem.blueprint.nodes[0].parentId).toBeUndefined();
+  });
+
+  it("adopts/discards floating drafts (merge, note, new) and auto-closes matching topic drafts on commit", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    await kernel.handleTool("wb_plan", { action: "commit", id: "sec-1", title: "跨端触手", summary: "自动连通外部客户端。" });
+
+    const dMerge = (await kernel.handleTool("wb_plan", { action: "draft", topic: "sec-1", summary: "支持扫描 Antigravity 与 Claude Code。" })) as TimelineEvent;
+    const dNote = (await kernel.handleTool("wb_plan", { action: "draft", topic: "sec-1", summary: "不得修改受保护内置二进制。" })) as TimelineEvent;
+    const dDiscard = (await kernel.handleTool("wb_plan", { action: "draft", topic: "sec-1", summary: "废弃想法：手填端口" })) as TimelineEvent;
+    const dNew = (await kernel.handleTool("wb_plan", { action: "draft", topic: "manual-panel", summary: "胶囊内自带双入口说明书。" })) as TimelineEvent;
+
+    await kernel.handleTool("wb_plan", { action: "adopt_draft", draftId: dMerge.id, nodeId: "sec-1", mode: "merge" }, { actor: "human" });
+    await kernel.handleTool("wb_plan", { action: "adopt_draft", draftId: dNote.id, nodeId: "sec-1", mode: "note" }, { actor: "human" });
+    await kernel.handleTool("wb_plan", { action: "discard_draft", draftId: dDiscard.id }, { actor: "human" });
+    await kernel.handleTool("wb_plan", { action: "adopt_draft", draftId: dNew.id, mode: "new", title: "内置说明书" }, { actor: "human" });
+
+    // Auto-close drafts sharing topic === node.id on direct commit without explicit draftId
+    await kernel.handleTool("wb_plan", { action: "draft", topic: "sec-1", summary: "待整合补充" });
+    await kernel.handleTool("wb_plan", { action: "commit", id: "sec-1", title: "跨端触手", summary: "含待整合补充后的终态。" });
+
+    const contribs = kernel.getChassis().getStateContributions?.() ?? {};
+    const bpState = contribs.blueprint?.() as { nodes: BlueprintNode[]; scratchpad: TimelineEvent[] };
+    expect(bpState.scratchpad).toEqual([]);
+    const sec1 = bpState.nodes.find((n) => n.id === "sec-1")!;
+    expect(sec1.notes?.map((n) => n.text)).toContain("不得修改受保护内置二进制。");
+    expect(bpState.nodes.some((n) => n.id === "manual-panel" && n.title === "内置说明书")).toBe(true);
   });
 });
