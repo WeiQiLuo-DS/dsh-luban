@@ -6,10 +6,12 @@ import type { AgentRuntimeDriver, PartDefinition, PartEnv, WorkbenchChassis } fr
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
 import { SessionOrchestrator } from "./engine.ts";
 import { steerTicketIntervention } from "./intervene.ts";
+import { createJumpCoordinatorHandler } from "./jump-coordinator.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
 export * from "./driver.ts";
 export * from "./engine.ts";
+export * from "./jump-coordinator.ts";
 export * from "./roles.ts";
 export * from "./spawn.ts";
 export * from "./state.ts";
@@ -78,6 +80,15 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     return;
   }
 
+  chassis.registerRoute?.(
+    "/jump-coordinator",
+    createJumpCoordinatorHandler({
+      getHostSessionId: () => engine.snapshot().hostSessionId,
+      disableOsFocus: env.config?.disableOsWindowFocus === true,
+    }),
+    { kind: "exact" },
+  );
+
   const workerRoleId = typeof env.config.workerRoleId === "string" && env.config.workerRoleId.trim()
     ? env.config.workerRoleId.trim()
     : "worker.dev";
@@ -136,6 +147,7 @@ export const sessionOrchestratorPart: PartDefinition = {
     "orchestrator:sessions",
     "driver:dsh-session",
     "orchestrator:lazy-qa",
+    "route:/jump-coordinator",
   ],
   standalone: true,
   mount,

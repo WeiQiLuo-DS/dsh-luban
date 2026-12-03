@@ -74,6 +74,7 @@ var store = (function () {
     noteDrafts: {},
     collapsedSections: {},
     inlinePreviewSections: {},
+    autoJumpCoordinator: loadAutoJump(),
     preview: null,
     toast: null,
   };

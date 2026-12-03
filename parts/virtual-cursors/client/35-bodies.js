@@ -54,6 +54,17 @@ function previewBody(state) {
             type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
             onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
           }, "↩ 提意见"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-jump-coordinator": "true",
+            title: "收起遮挡浮窗并回到主控（内置会话或外部客户端窗口）",
+            onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+          }, "↗ 回到主控"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-auto-jump": "true",
+            "data-active": state.autoJumpCoordinator ? "true" : "false",
+            title: "开启后，拍板定稿或发送意见成功即自动回到主控",
+            onClick: function () { toggleAutoJumpCoordinator(); },
+          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });

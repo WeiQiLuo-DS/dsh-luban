@@ -25,10 +25,12 @@ var URLS = {
   tool: API + "/tool",
   ticket: API + "/ticket",
   preview: API + "/preview",
+  jumpCoordinator: API + "/jump-coordinator",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
 var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
+var AUTO_JUMP_KEY = "dsh-workbench-v2.autoJump.v1";
 var Z_BASE = 2147483001;
 var MIN_W = 280;
 var MIN_H = 200;
@@ -180,8 +182,16 @@ function saveCapsulePos(pos) {
     return record;
   } catch (e) { return null; }
 }
-function tsLabel(v) {
-  var d = new Date(timeOf(v, Date.now()));
+/** Auto-jump preference: off by default so a long review pass is never interrupted. */
+function loadAutoJump() {
+  if (typeof localStorage === "undefined") return false;
+  try { return localStorage.getItem(AUTO_JUMP_KEY) === "true"; } catch (e) { return false; }
+}
+function saveAutoJump(on) {
+  if (typeof localStorage === "undefined") return;
+  try { localStorage.setItem(AUTO_JUMP_KEY, on ? "true" : "false"); } catch (e) {}
+}
+function tsLabel(v) {  var d = new Date(timeOf(v, Date.now()));
   var p = function (n) { return (n < 10 ? "0" : "") + n; };
   return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
@@ -410,6 +420,7 @@ var store = (function () {
     noteDrafts: {},
     collapsedSections: {},
     inlinePreviewSections: {},
+    autoJumpCoordinator: loadAutoJump(),
     preview: null,
     toast: null,
   };
@@ -556,6 +567,12 @@ function drawerPanels() {
 }
 
 /* Host bridge: state/parts/config/bind/toggle/tool/surface + live SSE stream & session context. */
+var hostCtx = null;
+
+/** Keep the host context so "↗ 回到主控" can switch the built-in session like a native action. */
+function setHostContext(ctx) {
+  if (ctx && typeof ctx.get === "function") hostCtx = ctx;
+}
 var SSE_EVENT_NAMES = [
   "agent.cursor", "ticket.draft.field", "surface.changed", "surface.cursor", "surface.draft",
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
@@ -942,6 +959,7 @@ function resolveQuestion(questionId, answer) {
   callTool("wb_ticket", { action: "resolve_question", questionId: questionId, answer: text }).then(function () {
     flash("已提交裁决，正在通知主控继续推进");
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("提交裁决失败：" + String((err && err.message) || err));
   });
@@ -962,6 +980,7 @@ function approvePreview(versionId) {
   }).then(function () {
     flash("已拍板定稿版本 " + versionId + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("定稿失败：" + String((err && err.message) || err));
   });
@@ -978,6 +997,7 @@ function sendPreviewFeedback(versionId, text) {
     store.set({ previewFeedbackOpen: false, previewFeedbackText: "" });
     flash("已发送原型修改意见" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("发送原型意见失败：" + String((err && err.message) || err));
   });
@@ -998,6 +1018,7 @@ function reworkTicket(ticketId, reason, onDone) {
     flash(msg);
     loadState();
     fetchTicketDetail(ticketId);
+    maybeAutoJumpCoordinator();
     if (typeof onDone === "function") onDone(true);
   }).catch(function (err) {
     var msg = "打回返工失败：" + String((err && err.message) || err);
@@ -1023,6 +1044,7 @@ function adoptBlueprintDraft(draftId, nodeId, mode, title) {
     store.set({ openDraftPopoverId: null });
     flash("已将草稿纳入蓝图" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("操作草稿失败：" + String((err && err.message) || err));
   });
@@ -1052,9 +1074,103 @@ function annotateBlueprintNode(nodeId, text) {
   }).then(function () {
     flash("已保存蓝图批注" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("添加批注失败：" + String((err && err.message) || err));
   });
+}
+
+/* "Back to coordinator" jump: clear occluding surfaces, ask the host, switch session / raise the client window. */
+function toggleAutoJumpCoordinator(force) {
+  var next = typeof force === "boolean" ? force : !store.get().autoJumpCoordinator;
+  saveAutoJump(next);
+  store.set({ autoJumpCoordinator: next });
+  flash(next ? "已开启：发反馈后自动跳回主控" : "已关闭：可安心批量审阅，稍后手动「↗ 回到主控」");
+  return next;
+}
+
+/** Dismiss what covers the chat surface, but never touch 📌 pinned windows the human placed. */
+function clearTransientSurfaces() {
+  if (store.get().miniTicket) closeMiniTicket();
+  if (store.get().drawerOpen) store.set({ drawerOpen: false });
+  var panels = store.get().panels || {};
+  var kept = {};
+  var dropped = 0;
+  Object.keys(panels).forEach(function (id) {
+    if (panels[id] && panels[id].pinned) kept[id] = panels[id];
+    else dropped += 1;
+  });
+  if (dropped > 0) store.set({ panels: kept });
+  api.postSurface({ action: "dismiss" }).catch(function () {});
+}
+
+/** Focus the native conversation input so the human can type immediately. */
+function focusCoordinatorInput() {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+  var selectors = ["textarea[data-dsh-conversation-input]", "[data-dsh-conversation-input]", "textarea", "[contenteditable=true]"];
+  for (var i = 0; i < selectors.length; i += 1) {
+    var el = null;
+    try { el = document.querySelector(selectors[i]); } catch (e) { el = null; }
+    if (el && typeof el.focus === "function") { try { el.focus(); } catch (e) {} return true; }
+  }
+  return false;
+}
+
+/** Try the host surfaces that can activate a built-in session, in decreasing specificity. */
+function switchHostSession(sessionId) {
+  if (!hostCtx || typeof hostCtx.get !== "function" || !sessionId) return false;
+  var candidates = [];
+  try { candidates.push(hostCtx.get("uiWorkspace")); } catch (e) {}
+  try { candidates.push(hostCtx.get("sessions")); } catch (e) {}
+  var setters = ["setActiveSession", "selectSession", "openSession", "open"];
+  for (var i = 0; i < candidates.length; i += 1) {
+    var target = candidates[i];
+    if (!target) continue;
+    for (var j = 0; j < setters.length; j += 1) {
+      var fn = target[setters[j]];
+      if (typeof fn === "function") {
+        try { fn.call(target, sessionId); return true; } catch (e) {}
+      }
+    }
+  }
+  return false;
+}
+
+function jumpToCoordinator(opts) {
+  var options = opts || {};
+  var notify = function (msg) {
+    store.set({ notice: msg });
+    flash(msg);
+  };
+  clearTransientSurfaces();
+  if (typeof fetch !== "function") { notify("当前环境无法联系工作台后端"); return; }
+  postJson(withContextQuery(URLS.jumpCoordinator), { action: "jump" }).then(function (res) {
+    var mode = res && res.mode;
+    var sid = res && res.coordinatorSessionId;
+    if (mode === "unbound" || !sid) {
+      notify("还没有绑定主控会话：先在设置里「一键绑定当前工程为主控」");
+      return;
+    }
+    if (mode === "internal") {
+      var switched = switchHostSession(sid);
+      focusCoordinatorInput();
+      notify(switched ? "已切回主控会话，直接继续对话即可" : "已请求宿主切回主控会话 " + sid);
+      return;
+    }
+    var title = res.clientTitle || "外部主控";
+    var hint = res.activated === true
+      ? "已切回外部主控窗口：" + title
+      : "主控在外部客户端「" + title + "」，请点一下该窗口继续（当前环境未抢占前台）";
+    notify(hint + (options.fromAuto ? "（反馈已发出，自动跳回）" : ""));
+  }).catch(function (err) {
+    notify("跳回主控失败：" + String((err && err.message) || err));
+  });
+}
+
+/** Called by every "human feedback" success path; no-op unless the switch is on. */
+function maybeAutoJumpCoordinator() {
+  if (!store.get().autoJumpCoordinator) return;
+  jumpToCoordinator({ fromAuto: true });
 }
 
 /* Human control panel body: part toggles, project binding, concurrency, model overrides. */
@@ -1701,7 +1817,15 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",
         onClick: function () { if (String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
-      }, "保存")) : null,
+      }, "保存"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-bp-note-save-jump": n.id,
+        title: "保存本节批注并立即回到主控会话",
+        onClick: function () {
+          if (String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft);
+          jumpToCoordinator({ fromAuto: false });
+        },
+      }, "保存并回主控 ↗")) : null,
   ] : null);
 }
 
@@ -1766,11 +1890,23 @@ function blueprintBody(state) {
             title: overviewInline ? "收起总纲内嵌沙盘" : "在总纲正文上方原地展开总沙盘",
             onClick: function () { toggleInlinePreview("__overview__"); },
           }, (overviewInline ? "▾ 收起沙盘：" : "🏔 展开沙盘：") + bp.previewVersionId) : null),
-        ungroupedDrafts.length > 0 ? h("button", {
-          type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
-          "data-active": ungroupedOpen ? "true" : "false",
-          onClick: function () { toggleDraftPopover("__ungrouped__"); },
-        }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null),
+        h("div", { className: "wb-row", style: { gap: 4 } },
+          ungroupedDrafts.length > 0 ? h("button", {
+            type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
+            "data-active": ungroupedOpen ? "true" : "false",
+            onClick: function () { toggleDraftPopover("__ungrouped__"); },
+          }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null,
+          h("button", {
+            type: "button", className: "wb-pill", "data-bp-auto-jump": "true",
+            "data-active": state.autoJumpCoordinator ? "true" : "false",
+            title: "开启后，发反馈（批注 / 采纳草稿 / 提意见 / 打回）成功即自动回到主控",
+            onClick: function () { toggleAutoJumpCoordinator(); },
+          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
+          h("button", {
+            type: "button", className: "wb-pill", "data-bp-jump-coordinator": "true",
+            title: "收起遮挡浮窗并回到主控（内置 DSH 会话或外部客户端窗口）",
+            onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+          }, "↗ 回到主控"))),
       ungroupedOpen ? draftPopover("__ungrouped__", ungroupedDrafts, true) : null,
       overviewInline && bp.previewVersionId ? inlinePreviewBlock(state, "__overview__", bp.previewVersionId) : null,
       bp.overview ? h("p", { className: "wb-bp-text" }, bp.overview) : null,
@@ -1836,6 +1972,17 @@ function previewBody(state) {
             type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
             onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
           }, "↩ 提意见"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-jump-coordinator": "true",
+            title: "收起遮挡浮窗并回到主控（内置会话或外部客户端窗口）",
+            onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+          }, "↗ 回到主控"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-auto-jump": "true",
+            "data-active": state.autoJumpCoordinator ? "true" : "false",
+            title: "开启后，拍板定稿或发送意见成功即自动回到主控",
+            onClick: function () { toggleAutoJumpCoordinator(); },
+          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
@@ -2234,7 +2381,12 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-mini-rework": "true",
         disabled: mt.sending ? true : undefined,
         onClick: submitRework,
-      }, "↩ 打回返工") : null)),
+      }, "↩ 打回返工") : null,
+      h("button", {
+        type: "button", className: "wb-btn", "data-mini-jump-coordinator": "true",
+        title: "收起小窗与遮挡浮窗，回到主控（内置会话或外部客户端窗口）",
+        onClick: function () { jumpToCoordinator({ fromAuto: false }); },
+      }, "↗ 回到主控"))),
   h("div", {
     className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
     onPointerDown: function (e) { startResizeMini(mt, e); },
@@ -2399,6 +2551,7 @@ function SettingsSection() {
 /* Entry fragment (concatenated last): slot wiring + public module surface. */
 function apply(ctx) {
   ensureStyle();
+  setHostContext(ctx);
   var slots = ctx && ctx.slots;
   if (!slots && ctx && typeof ctx.get === "function") {
     try { slots = ctx.get("slots"); } catch (e) { slots = null; }
@@ -2446,6 +2599,12 @@ module.exports = {
     beginCapsuleDrag: beginCapsuleDrag,
     toggleMaximizePanel: toggleMaximizePanel, syncViewport: syncViewport,
     toggleInlinePreview: toggleInlinePreview, resolvePreviewItem: resolvePreviewItem,
+    setHostContext: setHostContext, getHostContext: function () { return hostCtx; },
+    toggleAutoJumpCoordinator: toggleAutoJumpCoordinator,
+    jumpToCoordinator: jumpToCoordinator, maybeAutoJumpCoordinator: maybeAutoJumpCoordinator,
+    clearTransientSurfaces: clearTransientSurfaces, loadAutoJump: loadAutoJump, AUTO_JUMP_KEY: AUTO_JUMP_KEY,
+    approvePreview: approvePreview, sendPreviewFeedback: sendPreviewFeedback, reworkTicket: reworkTicket,
+    adoptBlueprintDraft: adoptBlueprintDraft, annotateBlueprintNode: annotateBlueprintNode, resolveQuestion: resolveQuestion,
     maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
     loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,

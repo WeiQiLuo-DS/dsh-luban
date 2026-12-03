@@ -100,6 +100,7 @@ function resolveQuestion(questionId, answer) {
   callTool("wb_ticket", { action: "resolve_question", questionId: questionId, answer: text }).then(function () {
     flash("已提交裁决，正在通知主控继续推进");
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("提交裁决失败：" + String((err && err.message) || err));
   });
@@ -120,6 +121,7 @@ function approvePreview(versionId) {
   }).then(function () {
     flash("已拍板定稿版本 " + versionId + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("定稿失败：" + String((err && err.message) || err));
   });
@@ -136,6 +138,7 @@ function sendPreviewFeedback(versionId, text) {
     store.set({ previewFeedbackOpen: false, previewFeedbackText: "" });
     flash("已发送原型修改意见" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("发送原型意见失败：" + String((err && err.message) || err));
   });
@@ -156,6 +159,7 @@ function reworkTicket(ticketId, reason, onDone) {
     flash(msg);
     loadState();
     fetchTicketDetail(ticketId);
+    maybeAutoJumpCoordinator();
     if (typeof onDone === "function") onDone(true);
   }).catch(function (err) {
     var msg = "打回返工失败：" + String((err && err.message) || err);
@@ -181,6 +185,7 @@ function adoptBlueprintDraft(draftId, nodeId, mode, title) {
     store.set({ openDraftPopoverId: null });
     flash("已将草稿纳入蓝图" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("操作草稿失败：" + String((err && err.message) || err));
   });
@@ -210,6 +215,7 @@ function annotateBlueprintNode(nodeId, text) {
   }).then(function () {
     flash("已保存蓝图批注" + deliveryHint());
     loadState();
+    maybeAutoJumpCoordinator();
   }).catch(function (err) {
     flash("添加批注失败：" + String((err && err.message) || err));
   });
