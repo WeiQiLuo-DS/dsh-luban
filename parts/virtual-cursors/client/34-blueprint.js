@@ -27,6 +27,42 @@ function openPreviewVersion(verId) {
   openPanel("prototype-preview", { pinned: true });
 }
 
+/** In-place sandbox: toggle one section's embedded preview without leaving the blueprint. */
+function toggleInlinePreview(secKey) {
+  var next = Object.assign({}, store.get().inlinePreviewSections || {});
+  next[secKey] = !next[secKey];
+  store.set({ inlinePreviewSections: next });
+}
+
+/** Resolve a version record for an embedded frame; fall back to a stub before /state lands. */
+function resolvePreviewItem(state, verId) {
+  var versions = state.previews && Array.isArray(state.previews.versions) ? state.previews.versions : [];
+  for (var i = 0; i < versions.length; i += 1) {
+    if (versions[i] && versions[i].versionId === verId) return versions[i];
+  }
+  return { versionId: verId, filePath: "", label: verId };
+}
+
+/** Embedded sandbox block: title bar with a jump-out button, then the real preview surface. */
+function inlinePreviewBlock(state, secKey, verId) {
+  var verObj = resolvePreviewItem(state, verId);
+  var head = secKey === "__overview__" ? "🏔 总纲沙盘：" : "🏔 本节沙盘：";
+  return h("div", { key: "inline-pv-" + secKey, className: "wb-bp-inline-preview", "data-bp-inline-preview": secKey },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between", gap: 6 } },
+      h("span", { className: "wb-muted", style: { fontSize: 10.5 } }, head + (verObj.label || verId)),
+      h("div", { className: "wb-row", style: { gap: 4 } },
+        h("button", {
+          type: "button", className: "wb-pill", "data-bp-open-preview-panel": secKey,
+          title: "在独立沙盘大窗中打开，便于全屏比对",
+          onClick: function () { openPreviewVersion(verId); },
+        }, "↗ 独立沙盘大窗"),
+        h("button", {
+          type: "button", className: "wb-note-btn", "data-bp-inline-collapse": secKey,
+          onClick: function () { toggleInlinePreview(secKey); },
+        }, "收起"))),
+    previewBox(verObj, "wb-bp-inline-frame"));
+}
+
 function draftPopover(popId, drafts, isUngrouped) {
   if (!drafts.length) return null;
   return h("div", { className: "wb-draft-pop", "data-bp-draft-popover": popId },
@@ -74,6 +110,7 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
   var prog = progressMap[n.id];
   var notes = Array.isArray(n.notes) ? n.notes : [];
   var deps = Array.isArray(n.dependsOn) ? n.dependsOn : [];
+  var inlineOpen = !!(state.inlinePreviewSections || {})[n.id];
 
   return h("div", {
     key: n.id, className: "wb-bp-sec", "data-child": isChild ? "true" : "false",
@@ -88,8 +125,10 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
       h("h4", { className: "wb-card-title" }, (isChild ? "◇ " : "◆ ") + (n.title || n.id)),
       n.previewVersionId ? h("button", {
         type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
-        onClick: function () { openPreviewVersion(n.previewVersionId); },
-      }, "🏔 " + n.previewVersionId) : null,
+        "data-active": inlineOpen ? "true" : "false",
+        title: inlineOpen ? "收起本节内嵌沙盘" : "在本节正文上方原地展开沙盘，边读机制边点按原型",
+        onClick: function () { toggleInlinePreview(n.id); },
+      }, (inlineOpen ? "▾ 收起沙盘：" : "🏔 展开沙盘：") + n.previewVersionId) : null,
       deps.length ? h("span", { className: "wb-muted", style: { fontSize: 10 } }, "依赖：" + deps.join(", ")) : null),
     h("div", { className: "wb-row", style: { gap: 4 } },
       secDrafts.length > 0 ? h("button", {
@@ -107,6 +146,7 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
         : h("span", { className: "wb-muted", style: { fontSize: 10 } }, "未拆单"))),
   popOpen ? draftPopover(n.id, secDrafts, false) : null,
   !collapsed ? [
+    inlineOpen && n.previewVersionId ? inlinePreviewBlock(state, n.id, n.previewVersionId) : null,
     n.summary ? h("p", { key: "sum", className: "wb-bp-text" }, n.summary) : null,
     n.form ? h("p", { key: "form", className: "wb-node-face" }, h("b", null, "形状："), n.form) : null,
     n.scenario ? h("p", { key: "scen", className: "wb-node-face" }, h("b", null, "图景："), n.scenario) : null,
@@ -165,6 +205,7 @@ function blueprintBody(state) {
   }
 
   var ungroupedOpen = state.openDraftPopoverId === "__ungrouped__" && ungroupedDrafts.length > 0;
+  var overviewInline = !!(state.inlinePreviewSections || {})["__overview__"];
   var renderedIds = {};
   var sectionEls = [];
   var appendNodeAndChildren = function (n, depth) {
@@ -185,14 +226,17 @@ function blueprintBody(state) {
           h("strong", { style: { fontSize: 12.5 } }, bp.title || "工程总纲与红线"),
           bp.previewVersionId ? h("button", {
             type: "button", className: "wb-pill", "data-bp-preview": bp.previewVersionId,
-            onClick: function () { openPreviewVersion(bp.previewVersionId); },
-          }, "🏔 总沙盘：" + bp.previewVersionId) : null),
+            "data-active": overviewInline ? "true" : "false",
+            title: overviewInline ? "收起总纲内嵌沙盘" : "在总纲正文上方原地展开总沙盘",
+            onClick: function () { toggleInlinePreview("__overview__"); },
+          }, (overviewInline ? "▾ 收起沙盘：" : "🏔 展开沙盘：") + bp.previewVersionId) : null),
         ungroupedDrafts.length > 0 ? h("button", {
           type: "button", className: "wb-draft-fab", "data-bp-draft-btn": "__ungrouped__",
           "data-active": ungroupedOpen ? "true" : "false",
           onClick: function () { toggleDraftPopover("__ungrouped__"); },
         }, "📝 未归类草稿 (" + ungroupedDrafts.length + ")") : null),
       ungroupedOpen ? draftPopover("__ungrouped__", ungroupedDrafts, true) : null,
+      overviewInline && bp.previewVersionId ? inlinePreviewBlock(state, "__overview__", bp.previewVersionId) : null,
       bp.overview ? h("p", { className: "wb-bp-text" }, bp.overview) : null,
       principles.length > 0 ? h("div", { style: { display: "grid", gap: 3 } },
         h("strong", { style: { fontSize: 10.5, color: C.link } }, "🎯 设计哲学与红线"),

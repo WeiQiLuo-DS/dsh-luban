@@ -47,6 +47,7 @@ module.exports = {
     drawerPanels: drawerPanels, beginDrag: beginDrag, beginResize: beginResize,
     beginCapsuleDrag: beginCapsuleDrag,
     toggleMaximizePanel: toggleMaximizePanel, syncViewport: syncViewport,
+    toggleInlinePreview: toggleInlinePreview, resolvePreviewItem: resolvePreviewItem,
     maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
     loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,

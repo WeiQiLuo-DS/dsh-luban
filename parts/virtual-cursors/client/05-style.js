@@ -80,6 +80,8 @@ var CSS_TEXT = [
   ".wb-bp-principles{display:grid;gap:3px;padding-left:16px;margin:0;font-size:11px;line-height:1.55;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-bp-sec{position:relative;display:grid;gap:6px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:9px;background:rgba(255,255,255,.5)}",
   ".wb-bp-sec[data-child=true]{margin-left:14px;border-left:2px solid rgba(51,112,255,.35)}",
+  ".wb-bp-inline-preview{display:grid;gap:6px;padding:8px;border:1px solid rgba(51,112,255,.28);border-radius:8px;background:rgba(51,112,255,.03)}",
+  ".wb-bp-inline-frame{width:100%;height:280px;min-height:200px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:#fff}",
   ".wb-bp-sec-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}",
   ".wb-bp-text{font-size:11.5px;line-height:1.65;white-space:pre-wrap;color:var(--dsw-alias-label-primary,#1f2329);margin:0}",
   ".wb-bp-note{font-size:10.5px;line-height:1.5;padding:4px 8px;border-left:2px solid rgba(217,119,6,.65);background:rgba(245,158,11,.08);border-radius:0 6px 6px 0;color:var(--dsw-alias-label-secondary,#646a73)}",
@@ -126,6 +128,8 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-bp-sec,body[data-theme=dark] .wb-bp-sec,body.dark .wb-bp-sec{background:rgba(255,255,255,.04)}",
   "html[data-theme=dark] .wb-draft-pop,body[data-theme=dark] .wb-draft-pop,body.dark .wb-draft-pop{background:rgba(28,30,36,.98);border-color:rgba(51,112,255,.45)}",
   "html[data-theme=dark] .wb-bp-note,body[data-theme=dark] .wb-bp-note,body.dark .wb-bp-note{background:rgba(245,158,11,.14)}",
+  "html[data-theme=dark] .wb-bp-inline-preview,body[data-theme=dark] .wb-bp-inline-preview,body.dark .wb-bp-inline-preview{background:rgba(51,112,255,.09);border-color:rgba(51,112,255,.42)}",
+  "html[data-theme=dark] .wb-bp-inline-frame,body[data-theme=dark] .wb-bp-inline-frame,body.dark .wb-bp-inline-frame{border-color:rgba(255,255,255,.14)}",
 ].join("\n");
 
 /** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
