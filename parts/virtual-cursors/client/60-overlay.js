@@ -30,9 +30,18 @@ function Overlay() {
       };
     }
   }, []);
+  /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
+  useEffect(function () {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    var onResize = function () { syncViewport(); };
+    window.addEventListener("resize", onResize);
+    return function () {
+      if (typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
+    };
+  }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
-  var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;
+  var anchorPos = state.capsulePos ? resolveCapsulePos(state.capsulePos) : null;
   var anchorStyle = anchorPos
     ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
     : undefined;

@@ -90,6 +90,16 @@ function clampRect(r) {
     h: ht,
   };
 }
+/** Full-bleed rect for the one-click maximize: 16px side gutters, 52px top chrome, 16px bottom. */
+function maximizedRect() {
+  var vp = viewport();
+  return {
+    x: 16,
+    y: 52,
+    w: Math.max(MIN_W, vp.w - 32),
+    h: Math.max(MIN_H, vp.h - 68),
+  };
+}
 function overlaps(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
@@ -112,22 +122,63 @@ function clampCapsulePos(pos) {
     y: clamp(Math.round(pos.y), 8, Math.max(8, vp.h - 40)),
   };
 }
+/** Nearest-edge anchor: dx/dy are the distances kept when the viewport is resized. */
+function anchorCapsulePos(pos) {
+  var vp = viewport();
+  var p = clampCapsulePos(pos);
+  var toRight = p.x + 54 > vp.w / 2;
+  var toBottom = p.y + 18 > vp.h / 2;
+  return {
+    x: p.x,
+    y: p.y,
+    anchorX: toRight ? "right" : "left",
+    dx: toRight ? Math.max(0, vp.w - p.x) : p.x,
+    anchorY: toBottom ? "bottom" : "top",
+    dy: toBottom ? Math.max(0, vp.h - p.y) : p.y,
+    vw: vp.w,
+    vh: vp.h,
+  };
+}
+/** Re-derive the capsule rect from its stored edge anchor (falls back to a plain clamp). */
+function resolveCapsulePos(pos) {
+  if (!pos) return null;
+  if ((pos.anchorX !== "left" && pos.anchorX !== "right") || typeof pos.dx !== "number") return clampCapsulePos(pos);
+  var vp = viewport();
+  return clampCapsulePos({
+    x: pos.anchorX === "right" ? vp.w - pos.dx : pos.dx,
+    y: pos.anchorY === "bottom" ? vp.h - pos.dy : pos.dy,
+  });
+}
 function loadCapsulePos() {
   if (typeof localStorage === "undefined") return null;
   try {
     var raw = localStorage.getItem(CAPSULE_POS_KEY);
     if (!raw) return null;
     var p = JSON.parse(raw);
-    if (p && typeof p.x === "number" && typeof p.y === "number") return clampCapsulePos(p);
+    if (p && typeof p.x === "number" && typeof p.y === "number") {
+      var pos = clampCapsulePos(p);
+      if (p.anchorX === "left" || p.anchorX === "right") {
+        pos.anchorX = p.anchorX;
+        pos.anchorY = p.anchorY === "bottom" ? "bottom" : "top";
+        pos.dx = typeof p.dx === "number" ? p.dx : pos.x;
+        pos.dy = typeof p.dy === "number" ? p.dy : pos.y;
+        pos.vw = typeof p.vw === "number" ? p.vw : viewport().w;
+        pos.vh = typeof p.vh === "number" ? p.vh : viewport().h;
+      }
+      return pos;
+    }
   } catch (e) {}
   return null;
 }
+/** Persist {x,y} (legacy contract) plus the edge anchor; returns the stored record. */
 function saveCapsulePos(pos) {
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") return null;
   try {
-    if (pos) localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify({ x: pos.x, y: pos.y }));
-    else localStorage.removeItem(CAPSULE_POS_KEY);
-  } catch (e) {}
+    if (!pos) { localStorage.removeItem(CAPSULE_POS_KEY); return null; }
+    var record = anchorCapsulePos(pos);
+    localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify(record));
+    return record;
+  } catch (e) { return null; }
 }
 function tsLabel(v) {
   var d = new Date(timeOf(v, Date.now()));
@@ -197,15 +248,17 @@ var CSS_TEXT = [
   ".wb-state{font-size:9.5px;font-weight:500;padding:0 5px;border-radius:999px}",
   ".wb-state[data-on=true]{background:rgba(22,163,74,.12);color:#16a34a}",
   ".wb-state[data-on=false]{background:rgba(0,0,0,.06);color:var(--dsw-alias-label-secondary,#646a73)}",
-  ".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}",
-  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;min-height:64px;max-height:260px;overflow-y:auto;background:rgba(255,255,255,.35)}",
+  ".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:1;min-height:0;height:100%}",
+  ".wb-board-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}",
+  ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;flex:1;min-height:0;overflow-y:auto;background:rgba(255,255,255,.35)}",
   ".wb-col-title{font-size:10px;font-weight:600;margin-bottom:4px;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-ticket{display:block;width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:10px;padding:4px 5px;margin-bottom:3px;cursor:pointer;overflow:hidden}",
   ".wb-ticket[data-sel=true]{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06);color:var(--dsw-alias-label-link,#3370ff)}",
   ".wb-ticket-id{font-weight:600;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".wb-ticket-sub{font-size:9.5px;color:var(--dsw-alias-label-secondary,#646a73);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-  ".wb-preview-frame{width:100%;height:260px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
-  ".wb-preview-img{max-width:100%;max-height:260px;object-fit:contain;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
+  ".wb-preview-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}",
+  ".wb-preview-frame{width:100%;flex:1;min-height:220px;height:100%;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
+  ".wb-preview-img{flex:1;width:100%;height:100%;max-height:none;object-fit:contain;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-node-face{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#646a73);margin:0}",
   ".wb-node-face b{color:var(--dsw-alias-label-primary,#1f2329);font-weight:600}",
   ".wb-chip{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(22,163,74,.12);color:#16a34a;font-weight:600}",
@@ -217,12 +270,15 @@ var CSS_TEXT = [
   ".wb-cursor-name{padding:2px 7px;border-radius:999px;color:#fff;font-size:10.5px;font-weight:600;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.18)}",
   ".wb-status-dot{display:inline-block;width:6px;height:6px;border-radius:999px;background:#16a34a;flex-shrink:0}",
   ".wb-badge-warn{font-size:9.5px;padding:0 5px;border-radius:999px;background:rgba(217,119,6,.14);color:#d97706;font-weight:600}",
-  ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
+  ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;flex:1;min-height:220px;height:100%}",
+  ".wb-compare-cell{display:flex;flex-direction:column;gap:4px;flex:1;min-height:220px;height:100%}",
   ".wb-question-bar{display:grid;gap:6px;padding:8px;border:1px solid rgba(217,119,6,.35);border-radius:8px;background:rgba(245,158,11,.08)}",
   ".wb-mini{position:fixed;width:min(520px,92vw);max-height:min(76vh,620px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out}",
   ".wb-mini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-mini-tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}",
   ".wb-mini-body{flex:1;min-height:140px;max-height:330px;overflow:auto;padding:10px 12px;font-size:11.5px}",
+  ".wb-mini[data-maximized=true]{max-width:none;max-height:none}",
+  ".wb-mini[data-maximized=true] .wb-mini-body{flex:1;max-height:none}",
   ".wb-mini-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.55}",
   ".wb-mini-foot{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.02)}",
   ".wb-prefix-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}",
@@ -627,12 +683,11 @@ function loadState() {
         approvedVersionId: b.previews.approvedVersionId || null,
         versions: Array.isArray(b.previews.versions) ? b.previews.versions : [],
       };
-      if (!cur.selectedPreviewId) {
-        patch.selectedPreviewId =
-          patch.previews.approvedVersionId ||
-          patch.previews.currentVersionId ||
-          (patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null);
-      }
+      var newest = patch.previews.currentVersionId;
+      var prevNewest = cur.previews ? cur.previews.currentVersionId : null;
+      var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
+      if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
+      else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
@@ -1016,12 +1071,15 @@ function openPanel(id, opts) {
   var rect = opts.rect ? clampRect(opts.rect) : existing ? existing.rect : allocateRect(id);
   var z = cur.zTop + 1;
   var panels = Object.assign({}, cur.panels);
+  var keepMax = !!(existing && existing.maximized && !opts.rect);
   panels[id] = {
-    rect: rect,
+    rect: keepMax ? maximizedRect() : rect,
     pinned: opts.pinned === undefined ? (existing ? existing.pinned : true) : !!opts.pinned,
     z: z,
     auto: opts.auto === undefined ? (existing ? existing.auto : false) : !!opts.auto,
     origin: opts.origin || (existing ? existing.origin : "user"),
+    maximized: keepMax,
+    prevRect: keepMax ? existing.prevRect : null,
   };
   store.set({ panels: panels, zTop: z });
   return panels[id];
@@ -1048,7 +1106,7 @@ function pinPanel(id) {
   if (!panel) return;
   var nextPinned = !panel.pinned;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: nextPinned, z: panel.z, auto: !nextPinned, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { pinned: nextPinned, auto: !nextPinned });
   store.set({ panels: next });
   flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
   if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
@@ -1059,7 +1117,7 @@ function focusPanel(id) {
   if (!panel) return;
   var z = store.get().zTop + 1;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: panel.rect, pinned: panel.pinned, z: z, auto: panel.auto, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { z: z });
   store.set({ panels: next, zTop: z });
 }
 
@@ -1093,7 +1151,7 @@ function applySurface(payload) {
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
-      panels[raw.panelId] = { rect: prev.rect, pinned: raw.pinned === true, z: prev.z, auto: prev.auto, origin: prev.origin };
+      panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
     } else if (panelSpec(raw.panelId)) {
       zTop = Math.max(zTop, raw.zIndex || 0) + 1;
       panels[raw.panelId] = {
@@ -1102,6 +1160,8 @@ function applySurface(payload) {
         z: zTop,
         auto: raw.pinned !== true,
         origin: "server",
+        maximized: false,
+        prevRect: null,
       };
     }
   });
@@ -1111,12 +1171,64 @@ function applySurface(payload) {
   store.set({ panels: panels, zTop: zTop });
 }
 
+/** Any manual drag/resize drops the maximized flag: the user is taking the rect back. */
 function setPanelRect(id, rect) {
   var panel = store.get().panels[id];
   if (!panel) return;
   var next = Object.assign({}, store.get().panels);
-  next[id] = { rect: rect, pinned: panel.pinned, z: panel.z, auto: panel.auto, origin: panel.origin };
+  next[id] = Object.assign({}, panel, { rect: rect, maximized: false, prevRect: null });
   store.set({ panels: next });
+}
+
+/** One-click full-bleed: first click fills the viewport, the next restores prevRect. */
+function toggleMaximizePanel(id) {
+  var panel = store.get().panels[id];
+  if (!panel) return;
+  var next = Object.assign({}, store.get().panels);
+  if (panel.maximized) {
+    next[id] = Object.assign({}, panel, {
+      maximized: false,
+      rect: clampRect(panel.prevRect || panel.rect),
+      prevRect: null,
+    });
+    store.set({ panels: next });
+    flash("已还原浮窗尺寸");
+  } else {
+    next[id] = Object.assign({}, panel, { maximized: true, prevRect: panel.rect, rect: maximizedRect() });
+    store.set({ panels: next });
+    flash("已铺满视口（再点 ⤡ 还原）");
+  }
+  persistLayout();
+}
+
+/** Keep the capsule on its edge and every open window inside a viewport that just changed. */
+function syncViewport() {
+  var cur = store.get();
+  var patch = {};
+  if (cur.capsulePos) {
+    var pos = resolveCapsulePos(cur.capsulePos);
+    if (pos) {
+      var record = anchorCapsulePos(pos);
+      patch.capsulePos = record;
+      saveCapsulePos(record);
+    }
+  }
+  var panels = null;
+  Object.keys(cur.panels).forEach(function (id) {
+    var panel = cur.panels[id];
+    if (panel.maximized) {
+      panels = panels || Object.assign({}, cur.panels);
+      panels[id] = Object.assign({}, panel, { rect: maximizedRect() });
+      return;
+    }
+    var fixed = clampRect(panel.rect);
+    if (fixed.x !== panel.rect.x || fixed.y !== panel.rect.y || fixed.w !== panel.rect.w || fixed.h !== panel.rect.h) {
+      panels = panels || Object.assign({}, cur.panels);
+      panels[id] = Object.assign({}, panel, { rect: fixed });
+    }
+  });
+  if (panels) patch.panels = panels;
+  if (Object.keys(patch).length) store.set(patch);
 }
 
 var capsuleDragMovedAt = 0;
@@ -1148,8 +1260,8 @@ function beginCapsuleDrag(ev) {
   function up() {
     if (moved) {
       capsuleDragMovedAt = Date.now();
-      saveCapsulePos(store.get().capsulePos);
-      store.set({ capsuleDragging: false });
+      var record = saveCapsulePos(store.get().capsulePos);
+      store.set(record ? { capsulePos: record, capsuleDragging: false } : { capsuleDragging: false });
     }
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
@@ -1355,7 +1467,7 @@ function previewBody(state) {
     var compareMode = state.previewMode === "compare" && versions.length >= 2;
     var leftV = versions.find(function (v) { return v.versionId === state.compareLeftId; }) || versions[0];
     var rightV = versions.find(function (v) { return v.versionId === state.compareRightId; }) || active;
-    return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "preview" },
+    return h("div", { className: "wb-preview-body", "data-cursor-anchor": "preview" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", { className: "wb-row" }, versions.map(function (v) {
           var sel = v.versionId === active.versionId;
@@ -1383,7 +1495,7 @@ function previewBody(state) {
             { key: "left", ver: leftV, field: "compareLeftId" },
             { key: "right", ver: rightV, field: "compareRightId" },
           ].map(function (slot) {
-            return h("div", { key: slot.key, style: { display: "grid", gap: 4 } },
+            return h("div", { key: slot.key, className: "wb-compare-cell" },
               h("select", {
                 className: "wb-input", value: slot.ver.versionId,
                 onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
@@ -1531,7 +1643,7 @@ function boardBody(state) {
     if (!bpGroups[k]) bpGroups[k] = [];
     bpGroups[k].push(t);
   });
-  return h("div", { style: { display: "grid", gap: 8 }, "data-cursor-anchor": "board" },
+  return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
         tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
@@ -1603,6 +1715,8 @@ var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "�
 
 function startDragMini(pos, ev) {
   if (ev && ev.button !== 0) return;
+  var live = store.get().miniTicket;
+  if (live && live.maximized === true) return;
   var sx = ev.clientX;
   var sy = ev.clientY;
   var ox = pos.x;
@@ -1670,10 +1784,18 @@ function ticketMiniWindow(state) {
     });
   };
   var pos = mt.pos || { x: 180, y: 96 };
+  var maxed = mt.maximized === true;
+  var miniStyle = maxed
+    ? {
+      left: "16px", top: "52px", width: "calc(100vw - 32px)", height: "calc(100vh - 68px)",
+      maxHeight: "none", zIndex: (state.zTop || Z_BASE) + 20,
+    }
+    : { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 };
 
   return h("div", {
     className: "wb-mini", "data-dsh-ticket-mini": "true", "data-ticket-id": mt.ticketId,
-    style: { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+    "data-maximized": maxed ? "true" : "false",
+    style: miniStyle,
   },
   h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragMini(pos, e); } },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
@@ -1682,6 +1804,12 @@ function ticketMiniWindow(state) {
       meta.slotId ? h("span", { className: "wb-muted" }, meta.slotId) : null,
       meta.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + meta.reworkCount) : null),
     h("div", { className: "wb-panel-actions" },
+      h("button", {
+        type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
+        "aria-pressed": maxed ? "true" : "false",
+        title: maxed ? "还原小窗" : "一键铺满阅读工单长报告",
+        onClick: function () { setMt({ maximized: !maxed }); },
+      }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
   h("div", { className: "wb-mini-tabs" },
@@ -1733,6 +1861,7 @@ function panelFrame(state, id, maxZ) {
     "data-focused": panel.z >= maxZ ? "true" : "false",
     "data-drag": state.dragging === id ? "true" : "false",
     "data-resize": state.resizing === id ? "true" : "false",
+    "data-maximized": panel.maximized ? "true" : "false",
     style: {
       left: panel.rect.x + "px", top: panel.rect.y + "px",
       width: panel.rect.w + "px", height: panel.rect.h + "px", zIndex: panel.z,
@@ -1741,6 +1870,7 @@ function panelFrame(state, id, maxZ) {
   },
   h("header", {
     className: "wb-panel-header", "data-dsh-panel-drag": id,
+    onDoubleClick: function () { toggleMaximizePanel(id); },
     onPointerDown: function (e) {
       if (e && e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
       beginDrag(id, e);
@@ -1752,6 +1882,12 @@ function panelFrame(state, id, maxZ) {
     spec.group && spec.group !== "core" ? h("span", { className: "wb-badge" }, "插件") : null,
     panel.pinned ? null : h("span", { className: "wb-auto" }, "· 临时呈递")),
   h("div", { className: "wb-panel-actions" },
+    h("button", {
+      type: "button", className: "wb-icon-btn", "data-dsh-maximize": id,
+      "data-maximized": panel.maximized ? "true" : "false",
+      title: panel.maximized ? "还原浮窗大小（双击标题栏亦可）" : "一键铺满视口（双击标题栏亦可）",
+      onClick: function () { toggleMaximizePanel(id); },
+    }, panel.maximized ? "⤡" : "⤢"),
     h("button", {
       type: "button", className: "wb-icon-btn", "data-dsh-pin": id, "data-pinned": panel.pinned ? "true" : "false",
       "aria-pressed": panel.pinned ? "true" : "false",
@@ -1828,9 +1964,18 @@ function Overlay() {
       };
     }
   }, []);
+  /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
+  useEffect(function () {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    var onResize = function () { syncViewport(); };
+    window.addEventListener("resize", onResize);
+    return function () {
+      if (typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
+    };
+  }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
-  var anchorPos = state.capsulePos ? clampCapsulePos(state.capsulePos) : null;
+  var anchorPos = state.capsulePos ? resolveCapsulePos(state.capsulePos) : null;
   var anchorStyle = anchorPos
     ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
     : undefined;
@@ -1903,6 +2048,10 @@ module.exports = {
     freeRectFor: freeRectFor,
     drawerPanels: drawerPanels, beginDrag: beginDrag, beginResize: beginResize,
     beginCapsuleDrag: beginCapsuleDrag,
+    toggleMaximizePanel: toggleMaximizePanel, syncViewport: syncViewport,
+    maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
+    anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
+    loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
   },
 };

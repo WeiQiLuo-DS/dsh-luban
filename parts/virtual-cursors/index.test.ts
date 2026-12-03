@@ -193,8 +193,12 @@ type Internals = {
   store: {
     get: () => {
       pressure: number;
-      panels: Record<string, { pinned: boolean; rect: { x: number; y: number; w: number; h: number } }>;
+      panels: Record<string, { pinned: boolean; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
       cursors: Record<string, { roleName: string; color: string }>;
+      selectedPreviewId?: string | null;
+      previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
+      capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
+      miniTicket?: { maximized?: boolean } | null;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -207,9 +211,16 @@ type Internals = {
   restoreLayout: () => void;
   panelSpec: (id: string) => { title: string } | null;
   freeRectFor: (id: string, preferred: { x: number; y: number; w: number; h: number }) => { x: number; y: number; w: number; h: number };
+  loadState: () => void;
+  toggleMaximizePanel: (id: string) => void;
+  syncViewport: () => void;
+  maximizedRect: () => { x: number; y: number; w: number; h: number };
+  resolveCapsulePos: (pos: Record<string, unknown> | null) => { x: number; y: number } | null;
+  anchorCapsulePos: (pos: { x: number; y: number }) => Record<string, number | string>;
+  saveCapsulePos: (pos: { x: number; y: number } | null) => Record<string, number | string> | null;
 };
 
-const loadOverlay = () => {
+const loadOverlay = (options: { statePayload?: unknown } = {}) => {
   const source = bundleClientSource();
   let registration: Registration | undefined;
   const storage = new Map<string, string>();
@@ -261,11 +272,14 @@ const loadOverlay = () => {
       return 0;
     }) as unknown as typeof setInterval,
     clearInterval: (() => undefined) as unknown as typeof clearInterval,
+    fetch: options.statePayload === undefined
+      ? undefined
+      : () => Promise.resolve({ ok: true, json: () => Promise.resolve(options.statePayload) }),
   };
   new Script(source);
   runInNewContext(source, sandbox);
   if (!registration) throw new Error("client bundle did not register with __ModuleLoader__");
-  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls };
+  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls, windowObj };
 };
 
 describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
@@ -608,5 +622,212 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(stageBText).toContain("▶ 全部开闸 (1)");
     expect(stageBText).toContain("⏳ 等 T-0001");
     expect(stageBText).toContain("Cookie or JWT?");
+  });
+});
+
+const mountOverlay = (options: { statePayload?: unknown } = {}) => {
+  const loaded = loadOverlay(options);
+  const React = {
+    createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
+      type,
+      props: { ...(props ?? {}) },
+      children,
+    }),
+    useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+    useEffect: (fn: () => unknown) => {
+      fn();
+    },
+  };
+  const mod = loaded.registration.factory(() => React);
+  const registered: Array<{ component: () => VNode }> = [];
+  let overlay: (() => VNode) | null = null;
+  const apply = mod.apply as (ctx: Record<string, unknown>) => unknown;
+  apply({
+    slots: {
+      register(_meta: Record<string, unknown>, component: () => VNode) {
+        registered.push({ component });
+        return "mounted";
+      },
+      inject(slot: string, fn: () => unknown) {
+        const out = typeof fn === "function" ? fn() : fn;
+        const hit = registered[registered.length - 1];
+        if (slot === "shell.overlay" && !overlay) overlay = hit ? hit.component : (fn as () => VNode);
+        return out;
+      },
+    },
+  });
+  const root = overlay as (() => VNode) | null;
+  if (!root) throw new Error("shell.overlay was never injected");
+  return {
+    ...loaded,
+    internals: mod.__internals as unknown as Internals,
+    tree: (): VNode => root(),
+  };
+};
+
+describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring, preview version sync", () => {
+  it("geometry ships flex fill instead of the hard-coded 260px preview/column caps", () => {
+    const { source } = loadOverlay();
+    expect(source).toContain(".wb-preview-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}");
+    expect(source).toContain(".wb-preview-frame{width:100%;flex:1;min-height:220px;height:100%");
+    expect(source).toContain(
+      ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;flex:1;min-height:220px;height:100%}",
+    );
+    expect(source).toContain(".wb-compare-cell{display:flex;flex-direction:column;gap:4px;flex:1;min-height:220px;height:100%}");
+    expect(source).toContain(".wb-preview-img{flex:1;width:100%;height:100%;max-height:none");
+    expect(source).toContain(".wb-board-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}");
+    expect(source).toContain(".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:1;min-height:0;height:100%}");
+    // no fixed 260px preview height and no board column cap survive
+    expect(source).not.toContain("height:260px");
+    expect(source).not.toContain("max-height:260px");
+    expect(source).toMatch(/\.wb-col\{[^}]*flex:1;min-height:0/);
+  });
+
+  it("one-click maximize fills the viewport, restores prevRect, and yields to drag / double-click", () => {
+    const { internals, tree, listeners } = mountOverlay();
+    internals.openPanel("prototype-preview", { pinned: true });
+    const panelOf = () => find(tree(), (node) => node.props?.["data-dsh-panel-id"] === "prototype-preview");
+    const before = rectOf(panelOf()!);
+    const maxBtn = () => find(tree(), (node) => node.props?.["data-dsh-maximize"] === "prototype-preview");
+
+    expect(maxBtn()).toBeDefined();
+    expect(maxBtn()?.props?.["data-maximized"]).toBe("false");
+    expect(textOf(maxBtn())).toBe("⤢");
+    (maxBtn()!.props!.onClick as () => void)();
+    expect(rectOf(panelOf()!)).toEqual({ x: 16, y: 52, w: 1440 - 32, h: 900 - 68 });
+    expect(panelOf()?.props?.["data-maximized"]).toBe("true");
+    expect(textOf(maxBtn())).toBe("⤡");
+    expect(internals.store.get().panels["prototype-preview"].maximized).toBe(true);
+
+    (maxBtn()!.props!.onClick as () => void)();
+    expect(rectOf(panelOf()!)).toEqual(before);
+    expect(panelOf()?.props?.["data-maximized"]).toBe("false");
+
+    // double-clicking the title bar is the same toggle
+    const header = () => find(tree(), (node) => node.props?.["data-dsh-panel-drag"] === "prototype-preview");
+    (header()!.props!.onDoubleClick as () => void)();
+    expect(rectOf(panelOf()!)).toEqual({ x: 16, y: 52, w: 1440 - 32, h: 900 - 68 });
+    (header()!.props!.onDoubleClick as () => void)();
+    expect(rectOf(panelOf()!)).toEqual(before);
+
+    // dragging a maximized window clears the flag instead of fighting the pointer
+    (maxBtn()!.props!.onClick as () => void)();
+    const stop = { preventDefault: () => undefined, stopPropagation: () => undefined };
+    (header()!.props!.onPointerDown as (event: unknown) => void)({ clientX: 100, clientY: 100, target: null, ...stop });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 130, clientY: 120 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+    expect(panelOf()?.props?.["data-maximized"]).toBe("false");
+    expect(internals.store.get().panels["prototype-preview"].maximized).toBe(false);
+    // it stays inside the viewport after the clamp, and is no longer the full-bleed rect
+    const dragged = rectOf(panelOf()!);
+    expect(dragged.x + dragged.w).toBeLessThanOrEqual(1440 - 12);
+    expect(dragged.y + dragged.h).toBeLessThanOrEqual(900 - 16);
+    expect(dragged).not.toEqual({ x: 16, y: 52, w: 1440 - 32, h: 900 - 68 });
+  });
+
+  it("gives the ticket mini-window its own one-click maximize without losing its drag position", () => {
+    const { internals, tree } = mountOverlay();
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0002", tab: "feed", loading: false, data: {}, error: null,
+        prefix: "用户追加", customPrefix: "", note: "", sending: false,
+        pos: { x: 200, y: 120 }, maximized: false,
+      },
+    });
+    const mini = () => find(tree(), (node) => node.props?.["data-dsh-ticket-mini"] === "true");
+    const miniBtn = () => find(tree(), (node) => node.props?.["data-mini-maximize"] === "true");
+    expect(mini()?.props?.["data-maximized"]).toBe("false");
+    expect(miniBtn()).toBeDefined();
+    expect(textOf(miniBtn())).toBe("⤢");
+
+    (miniBtn()!.props!.onClick as () => void)();
+    expect(mini()?.props?.["data-maximized"]).toBe("true");
+    expect(mini()?.props?.style).toMatchObject({
+      left: "16px", top: "52px",
+      width: "calc(100vw - 32px)", height: "calc(100vh - 68px)", maxHeight: "none",
+    });
+    expect(textOf(miniBtn())).toBe("⤡");
+
+    (miniBtn()!.props!.onClick as () => void)();
+    expect(mini()?.props?.["data-maximized"]).toBe("false");
+    expect(mini()?.props?.style).toMatchObject({ left: "200px", top: "120px" });
+  });
+
+  it("keeps the capsule on its nearest edge and stretches maximized panels when the viewport grows", () => {
+    const { internals, tree, listeners, storage, windowObj } = mountOverlay();
+    const key = "dsh-workbench-v2.capsule.pos.v1";
+    const record = internals.saveCapsulePos({ x: 1300, y: 800 })!;
+    // the legacy {x,y} contract survives alongside the new edge anchor
+    expect(record).toMatchObject({ x: 1300, y: 800, anchorX: "right", anchorY: "bottom", dx: 140, dy: 100, vw: 1440, vh: 900 });
+    expect(JSON.parse(storage.get(key)!)).toMatchObject({ x: 1300, y: 800, anchorX: "right", anchorY: "bottom", dx: 140, dy: 100 });
+    expect(internals.resolveCapsulePos(record)).toEqual({ x: 1300, y: 800 });
+
+    internals.store.set({ capsulePos: record });
+    internals.openPanel("prototype-preview", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+    internals.toggleMaximizePanel("prototype-preview");
+    const boardBefore = { ...internals.store.get().panels["task-board"].rect };
+    tree(); // mount the overlay so the resize listener is wired
+
+    // OS window grows 1440x900 -> 1920x1080 (maximize / monitor change)
+    windowObj.innerWidth = 1920;
+    windowObj.innerHeight = 1080;
+    listeners.resize.forEach((fn) => fn({}));
+
+    expect(internals.store.get().capsulePos).toMatchObject({ x: 1780, y: 980, anchorX: "right", anchorY: "bottom" });
+    expect(JSON.parse(storage.get(key)!)).toMatchObject({ x: 1780, y: 980, vw: 1920, vh: 1080 });
+    const anchorEl = find(tree(), (node) => node.props?.["data-dsh-capsule-anchor"] === "true");
+    expect(anchorEl?.props?.style).toMatchObject({ left: "1780px", top: "980px" });
+
+    const panels = internals.store.get().panels;
+    expect(panels["prototype-preview"].rect).toEqual({ x: 16, y: 52, w: 1920 - 32, h: 1080 - 68 });
+    expect(panels["task-board"].rect).toEqual(boardBefore);
+  });
+
+  it("prefers the backend currentVersionId on first load and follows a live backend switch", async () => {
+    const options: { statePayload: unknown } = {
+      statePayload: {
+        previews: {
+          currentVersionId: "sandbox-v2",
+          approvedVersionId: "sandbox-v1",
+          versions: [
+            { versionId: "sandbox-v1", filePath: "sandbox/v1.html", label: "初版" },
+            { versionId: "sandbox-v2", filePath: "sandbox/tabletop-v2-sandbox.html", label: "已定稿" },
+          ],
+        },
+      },
+    };
+    const { internals, tree } = mountOverlay(options);
+    internals.loadState();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(internals.store.get().previews?.currentVersionId).toBe("sandbox-v2");
+    // currentVersionId wins over approvedVersionId on first paint
+    expect(internals.store.get().selectedPreviewId).toBe("sandbox-v2");
+
+    // a manual pick survives loadState while the backend version has not moved
+    internals.store.set({ selectedPreviewId: "sandbox-v1" });
+    internals.loadState();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(internals.store.get().selectedPreviewId).toBe("sandbox-v1");
+
+    // backend registers a newer current version -> the sandbox follows it
+    options.statePayload = {
+      previews: {
+        currentVersionId: "sandbox-v3",
+        approvedVersionId: "sandbox-v2",
+        versions: [
+          { versionId: "sandbox-v1", filePath: "sandbox/v1.html", label: "初版" },
+          { versionId: "sandbox-v2", filePath: "sandbox/tabletop-v2-sandbox.html", label: "已定稿" },
+          { versionId: "sandbox-v3", filePath: "sandbox/client-bridge-v1.html", label: "新桥接" },
+        ],
+      },
+    };
+    internals.loadState();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(internals.store.get().selectedPreviewId).toBe("sandbox-v3");
+    internals.openPanel("prototype-preview", { pinned: true });
+    expect(
+      find(tree(), (node) => node.type === "iframe" && String(node.props?.src).includes("/api/workbench-v2/preview/sandbox-v3/")),
+    ).toBeDefined();
   });
 });

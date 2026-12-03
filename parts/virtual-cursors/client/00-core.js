@@ -77,6 +77,16 @@ function clampRect(r) {
     h: ht,
   };
 }
+/** Full-bleed rect for the one-click maximize: 16px side gutters, 52px top chrome, 16px bottom. */
+function maximizedRect() {
+  var vp = viewport();
+  return {
+    x: 16,
+    y: 52,
+    w: Math.max(MIN_W, vp.w - 32),
+    h: Math.max(MIN_H, vp.h - 68),
+  };
+}
 function overlaps(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
@@ -99,22 +109,63 @@ function clampCapsulePos(pos) {
     y: clamp(Math.round(pos.y), 8, Math.max(8, vp.h - 40)),
   };
 }
+/** Nearest-edge anchor: dx/dy are the distances kept when the viewport is resized. */
+function anchorCapsulePos(pos) {
+  var vp = viewport();
+  var p = clampCapsulePos(pos);
+  var toRight = p.x + 54 > vp.w / 2;
+  var toBottom = p.y + 18 > vp.h / 2;
+  return {
+    x: p.x,
+    y: p.y,
+    anchorX: toRight ? "right" : "left",
+    dx: toRight ? Math.max(0, vp.w - p.x) : p.x,
+    anchorY: toBottom ? "bottom" : "top",
+    dy: toBottom ? Math.max(0, vp.h - p.y) : p.y,
+    vw: vp.w,
+    vh: vp.h,
+  };
+}
+/** Re-derive the capsule rect from its stored edge anchor (falls back to a plain clamp). */
+function resolveCapsulePos(pos) {
+  if (!pos) return null;
+  if ((pos.anchorX !== "left" && pos.anchorX !== "right") || typeof pos.dx !== "number") return clampCapsulePos(pos);
+  var vp = viewport();
+  return clampCapsulePos({
+    x: pos.anchorX === "right" ? vp.w - pos.dx : pos.dx,
+    y: pos.anchorY === "bottom" ? vp.h - pos.dy : pos.dy,
+  });
+}
 function loadCapsulePos() {
   if (typeof localStorage === "undefined") return null;
   try {
     var raw = localStorage.getItem(CAPSULE_POS_KEY);
     if (!raw) return null;
     var p = JSON.parse(raw);
-    if (p && typeof p.x === "number" && typeof p.y === "number") return clampCapsulePos(p);
+    if (p && typeof p.x === "number" && typeof p.y === "number") {
+      var pos = clampCapsulePos(p);
+      if (p.anchorX === "left" || p.anchorX === "right") {
+        pos.anchorX = p.anchorX;
+        pos.anchorY = p.anchorY === "bottom" ? "bottom" : "top";
+        pos.dx = typeof p.dx === "number" ? p.dx : pos.x;
+        pos.dy = typeof p.dy === "number" ? p.dy : pos.y;
+        pos.vw = typeof p.vw === "number" ? p.vw : viewport().w;
+        pos.vh = typeof p.vh === "number" ? p.vh : viewport().h;
+      }
+      return pos;
+    }
   } catch (e) {}
   return null;
 }
+/** Persist {x,y} (legacy contract) plus the edge anchor; returns the stored record. */
 function saveCapsulePos(pos) {
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") return null;
   try {
-    if (pos) localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify({ x: pos.x, y: pos.y }));
-    else localStorage.removeItem(CAPSULE_POS_KEY);
-  } catch (e) {}
+    if (!pos) { localStorage.removeItem(CAPSULE_POS_KEY); return null; }
+    var record = anchorCapsulePos(pos);
+    localStorage.setItem(CAPSULE_POS_KEY, JSON.stringify(record));
+    return record;
+  } catch (e) { return null; }
 }
 function tsLabel(v) {
   var d = new Date(timeOf(v, Date.now()));

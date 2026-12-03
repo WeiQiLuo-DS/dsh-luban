@@ -4,6 +4,8 @@ var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "�
 
 function startDragMini(pos, ev) {
   if (ev && ev.button !== 0) return;
+  var live = store.get().miniTicket;
+  if (live && live.maximized === true) return;
   var sx = ev.clientX;
   var sy = ev.clientY;
   var ox = pos.x;
@@ -71,10 +73,18 @@ function ticketMiniWindow(state) {
     });
   };
   var pos = mt.pos || { x: 180, y: 96 };
+  var maxed = mt.maximized === true;
+  var miniStyle = maxed
+    ? {
+      left: "16px", top: "52px", width: "calc(100vw - 32px)", height: "calc(100vh - 68px)",
+      maxHeight: "none", zIndex: (state.zTop || Z_BASE) + 20,
+    }
+    : { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 };
 
   return h("div", {
     className: "wb-mini", "data-dsh-ticket-mini": "true", "data-ticket-id": mt.ticketId,
-    style: { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+    "data-maximized": maxed ? "true" : "false",
+    style: miniStyle,
   },
   h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragMini(pos, e); } },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
@@ -83,6 +93,12 @@ function ticketMiniWindow(state) {
       meta.slotId ? h("span", { className: "wb-muted" }, meta.slotId) : null,
       meta.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + meta.reworkCount) : null),
     h("div", { className: "wb-panel-actions" },
+      h("button", {
+        type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
+        "aria-pressed": maxed ? "true" : "false",
+        title: maxed ? "还原小窗" : "一键铺满阅读工单长报告",
+        onClick: function () { setMt({ maximized: !maxed }); },
+      }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
   h("div", { className: "wb-mini-tabs" },

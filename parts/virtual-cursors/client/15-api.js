@@ -164,12 +164,11 @@ function loadState() {
         approvedVersionId: b.previews.approvedVersionId || null,
         versions: Array.isArray(b.previews.versions) ? b.previews.versions : [],
       };
-      if (!cur.selectedPreviewId) {
-        patch.selectedPreviewId =
-          patch.previews.approvedVersionId ||
-          patch.previews.currentVersionId ||
-          (patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null);
-      }
+      var newest = patch.previews.currentVersionId;
+      var prevNewest = cur.previews ? cur.previews.currentVersionId : null;
+      var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
+      if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
+      else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;

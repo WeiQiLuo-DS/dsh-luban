@@ -46,6 +46,10 @@ module.exports = {
     freeRectFor: freeRectFor,
     drawerPanels: drawerPanels, beginDrag: beginDrag, beginResize: beginResize,
     beginCapsuleDrag: beginCapsuleDrag,
+    toggleMaximizePanel: toggleMaximizePanel, syncViewport: syncViewport,
+    maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
+    anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
+    loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
   },
 };
