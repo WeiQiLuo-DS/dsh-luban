@@ -127,9 +127,9 @@ export function mountWebServerBridge(
   const computeOnline = (raw: unknown, wsKey: string): { coordinatorWatching: boolean; coordinatorOnline: boolean } => {
     const rec = isRecord(raw) ? raw : {};
     const watching = isCoordinatorWatching(wsKey);
-    const coordSid = typeof rec.coordinatorSessionId === "string" ? rec.coordinatorSessionId.trim() : "";
-    let hasNative = coordSid.length > 0 && !coordSid.startsWith("external:");
-    if (!hasNative && isRecord(rec.sessions)) {
+    const hasCoordId = typeof rec.coordinatorSessionId === "string" && rec.coordinatorSessionId.trim().length > 0;
+    let hasNative = hasCoordId && !String(rec.coordinatorSessionId).trim().startsWith("external:");
+    if (!hasCoordId && isRecord(rec.sessions)) {
       hasNative = Object.entries(rec.sessions).some(([sid, b]) =>
         isRecord(b) && b.roleId === "coordinator" && !sid.startsWith("external:"));
     }

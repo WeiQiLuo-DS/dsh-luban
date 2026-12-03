@@ -556,6 +556,19 @@ describe("webServer bridge", () => {
     await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), stOff.res);
     expect(JSON.parse(stOff.body())).toMatchObject({ coordinatorWatching: false, coordinatorOnline: false });
 
+    // Stale historical native coordinator entries in sessions must not override an active external coordinatorSessionId
+    const staleBridge = mountWebServerBridge(host.server, {
+      ...makeDeps(abort.signal).deps,
+      getState: () => ({
+        coordinatorSessionId: "external:client",
+        sessions: { "old-native": { roleId: "coordinator" } },
+      }),
+    });
+    const stExt = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), stExt.res);
+    expect(JSON.parse(stExt.body())).toMatchObject({ coordinatorWatching: false, coordinatorOnline: false });
+    staleBridge.dispose();
+
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const wbSrc = readFileSync(resolve(process.cwd(), "scripts", "wb.mjs"), "utf8");
