@@ -1,43 +1,18 @@
 /* Host bridge: state/parts/config/bind/toggle/tool/surface + live SSE stream & session context. */
 var SSE_EVENT_NAMES = [
-  "agent.cursor",
-  "ticket.draft.field",
-  "surface.changed",
-  "surface.cursor",
-  "surface.draft",
-  "agent.sync",
-  "ticket.dispatched",
-  "ticket.released",
-  "ticket.submitted",
-  "ticket.reworked",
-  "ticket.intervene",
-  "question.opened",
-  "question.resolved",
-  "worktree.merged",
-  "worktree.conflict",
-  "qa.reviewed",
-  "preview.approved",
-  "session.bound",
-  "session.spawned",
-  "session.failed",
+  "agent.cursor", "ticket.draft.field", "surface.changed", "surface.cursor", "surface.draft",
+  "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
+  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
+  "session.bound", "session.spawned", "session.failed",
 ];
-var STATE_REFRESH_EVENTS = {
-  "ticket.draft.field": true,
-  "ticket.dispatched": true,
-  "ticket.released": true,
-  "ticket.submitted": true,
-  "ticket.reworked": true,
-  "ticket.intervene": true,
-  "question.opened": true,
-  "question.resolved": true,
-  "worktree.merged": true,
-  "worktree.conflict": true,
-  "qa.reviewed": true,
-  "preview.approved": true,
-  "agent.sync": true,
-  "session.bound": true,
-  "session.spawned": true,
-};
+var STATE_REFRESH_EVENTS = {};
+[
+  "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
+  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
+  "agent.sync", "session.bound", "session.spawned",
+].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
   if (!search) return "";

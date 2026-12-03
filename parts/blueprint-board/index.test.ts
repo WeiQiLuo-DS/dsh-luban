@@ -566,3 +566,111 @@ describe("Stage B autonomy: hold/release, dependsOn, prefixed intervene, defer/r
     expect(approvedEvents[0].approvedVersionId).toBe("v1");
   });
 });
+
+describe("three-layer restoration: per-node preview binding, 1-to-N ticket slicing, and live wb_plan SSE", () => {
+  it("persists previewVersionId only when provided and binds dispatch previewRef to the node's own version", async () => {
+    const dir = makeTemp();
+    mkdirSync(join(dir, ".workbench", "preview"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "v1.html"), "<h1>V1</h1>", "utf8");
+    writeFileSync(join(dir, ".workbench", "preview", "v2.html"), "<h1>V2</h1>", "utf8");
+    const kernel = await makeKernel(dir);
+
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/v1.html", label: "Old" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "approve", versionId: "v1" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v2", filePath: ".workbench/preview/v2.html", label: "Bridge" });
+
+    // Omitting previewVersionId keeps the node JSON clean (no undefined/blank key)
+    const plainRes = (await kernel.handleTool("wb_plan", { action: "commit", node: { ...NODE, previewVersionId: "   " } })) as { node: BlueprintNode };
+    expect(plainRes.node).toEqual(NODE);
+    expect(plainRes.node).not.toHaveProperty("previewVersionId");
+
+    // Committing with previewVersionId stores it and binds dispatched tickets to v2 even though v1 is approved globally
+    const boundNode: BlueprintNode = {
+      id: "bridge-node",
+      title: "跨端大脑触手",
+      form: "独立的后端零件 + 抽屉插件面板",
+      scenario: "用户在 DSH 桌面一键连通外部客户端",
+      capability: "扫描本机客户端并发放托管 skill",
+      previewVersionId: "v2",
+    };
+    const boundRes = (await kernel.handleTool("wb_plan", { action: "commit", node: boundNode })) as { node: BlueprintNode };
+    expect(boundRes.node.previewVersionId).toBe("v2");
+
+    const t = (await kernel.handleTool("wb_ticket", {
+      action: "dispatch",
+      nodeId: "bridge-node",
+      roleId: "worker.dev",
+    })) as TicketMeta;
+    const packet = readFileSync(join(dir, t.ticketPath), "utf8");
+    expect(packet).toContain("- 版本：v2");
+    expect(packet).toContain("- 直链：.workbench/preview/v2.html");
+    expect(packet).toContain("- 状态：当前版本（未定稿）");
+  });
+
+  it("slices 1 blueprint node into 2 worker tickets with distinct title/task and aggregates nodeProgress", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    await kernel.handleTool("wb_plan", { action: "commit", node: NODE });
+
+    const t1 = (await kernel.handleTool("wb_ticket", {
+      action: "dispatch",
+      nodeId: NODE.id,
+      roleId: "worker.dev",
+      title: "后端路由与签发",
+      task: "实现 /login 与刷新令牌轮转接口",
+    })) as TicketMeta;
+    const t2 = (await kernel.handleTool("wb_ticket", {
+      action: "dispatch",
+      nodeId: NODE.id,
+      roleId: "worker.dev",
+      title: "前端登录面板",
+      task: "对接 /login 表单与过期重登提示",
+    })) as TicketMeta;
+
+    expect(t1.title).toBe("后端路由与签发");
+    expect(t2.title).toBe("前端登录面板");
+
+    const md1 = readFileSync(join(dir, t1.ticketPath), "utf8");
+    expect(md1).toContain("# 执行工单 · 后端路由与签发");
+    expect(md1).toContain(`- 节点：\`${NODE.id}\`（所属蓝图：${NODE.title}）`);
+    expect(md1).toContain(NODE.form);
+    expect(md1).toContain("## 本单施工任务\n\n实现 /login 与刷新令牌轮转接口");
+
+    const md2 = readFileSync(join(dir, t2.ticketPath), "utf8");
+    expect(md2).toContain("# 执行工单 · 前端登录面板");
+    expect(md2).toContain("## 本单施工任务\n\n对接 /login 表单与过期重登提示");
+
+    const snap = (await kernel.handleTool("wb_ticket", { action: "snapshot" })) as {
+      nodeProgress: Record<string, { total: number; backlog: number }>;
+    };
+    expect(snap.nodeProgress[NODE.id]).toMatchObject({ total: 2, backlog: 2 });
+  });
+
+  it("emits plan.drafted, blueprint.updated, and preview.updated for live overlay updates", async () => {
+    const dir = makeTemp();
+    mkdirSync(join(dir, ".workbench", "preview"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "p.html"), "<h1>ok</h1>", "utf8");
+    const kernel = await makeKernel(dir);
+
+    const seen: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    for (const ev of ["plan.drafted", "blueprint.updated", "preview.updated"]) {
+      kernel.getChassis().on(ev, (payload) => seen.push({ event: ev, payload: payload as Record<string, unknown> }));
+    }
+
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/p.html" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "switch", versionId: "v1" });
+    const draft = (await kernel.handleTool("wb_plan", { action: "draft", topic: "ux", summary: "保持右下角抽屉轻量" })) as TimelineEvent;
+    await kernel.handleTool("wb_plan", {
+      action: "commit",
+      draftId: draft.id,
+      node: { ...NODE },
+      previewVersionId: "v1",
+    });
+
+    expect(seen.map((x) => x.event)).toEqual(["preview.updated", "preview.updated", "plan.drafted", "blueprint.updated"]);
+    expect(seen[0].payload).toMatchObject({ op: "register", versionId: "v1" });
+    expect(seen[1].payload).toMatchObject({ op: "switch", versionId: "v1", currentVersionId: "v1" });
+    expect(seen[2].payload).toMatchObject({ draftId: draft.id, topic: "ux" });
+    expect(seen[3].payload).toMatchObject({ nodeId: NODE.id, previewVersionId: "v1" });
+  });
+});

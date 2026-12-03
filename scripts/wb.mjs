@@ -266,12 +266,22 @@ async function main() {
       return;
     }
     if (sub === "commit") {
-      const node = typeof flags.node === "string"
-        ? JSON.parse(flags.node)
-        : typeof flags.json === "string"
-          ? JSON.parse(flags.json)
-          : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
-      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", { action: "commit", node, whyChanged: flags.why }, actor), null, 2));
+      const node = typeof flags["node-file"] === "string"
+        ? JSON.parse(readFileSync(resolve(flags["node-file"]), "utf8"))
+        : typeof flags.node === "string"
+          ? JSON.parse(flags.node)
+          : typeof flags.json === "string"
+            ? JSON.parse(flags.json)
+            : { id: flags.id, title: flags.title, form: flags.form, scenario: flags.scenario, capability: flags.capability };
+      if (typeof flags.preview === "string" && flags.preview.trim() && !node.previewVersionId) {
+        node.previewVersionId = flags.preview.trim();
+      }
+      console.log(JSON.stringify(await callTool(apiBase, ws, "wb_plan", {
+        action: "commit",
+        node,
+        ...(typeof flags.draft === "string" ? { draftId: flags.draft } : {}),
+        ...(typeof flags.why === "string" ? { whyChanged: flags.why } : {}),
+      }, actor), null, 2));
       return;
     }
     if (sub === "preview") {
@@ -289,10 +299,15 @@ async function main() {
   }
   if (cmd === "dispatch") {
     const deps = typeof flags.depends === "string" ? flags.depends.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    const task = typeof flags["task-file"] === "string"
+      ? readFileSync(resolve(flags["task-file"]), "utf8")
+      : (typeof flags.task === "string" ? flags.task : undefined);
     console.log(JSON.stringify(await callTool(apiBase, ws, "wb_ticket", {
       action: "dispatch",
       nodeId: positional[1],
       roleId: positional[2] || (typeof flags.role === "string" ? flags.role : "worker.dev"),
+      ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+      ...(task ? { task } : {}),
       ...(flags.hold ? { hold: true } : {}),
       ...(deps ? { dependsOn: deps } : {}),
       ...(typeof flags.note === "string" ? { extraNote: flags.note } : {}),

@@ -13,7 +13,7 @@ import {
  * each locked by the three positive faces. Progress is never stored here: the
  * four ticket directories under `.workbench/tickets/` are the single status source.
  */
-export interface BlueprintNode { id: string; title: string; form: string; scenario: string; capability: string; }
+export interface BlueprintNode { id: string; title: string; form: string; scenario: string; capability: string; previewVersionId?: string; }
 export interface Blueprint { version: number; updatedAt: string; nodes: BlueprintNode[]; }
 export interface CommitDraftInput { draftId?: string; node: BlueprintNode; whyChanged: string; actor: string; }
 export interface PreviewVersion { versionId: string; filePath: string; label: string; registeredAt: string; approvedAt?: string; }
@@ -37,6 +37,9 @@ export function validateNode(value: unknown): BlueprintNode {
       throw new Error(`蓝图节点缺少非空字段 "${field}"`);
     }
     node[field] = text;
+  }
+  if (typeof raw.previewVersionId === "string" && raw.previewVersionId.trim().length > 0) {
+    node.previewVersionId = raw.previewVersionId.trim();
   }
   return node;
 }
@@ -127,7 +130,14 @@ export class BlueprintStore {
         : `定稿蓝图节点「${node.title}」`,
       ...(draftId ? { supersedes: draftId } : {}),
       ...(whyChanged ? { whyChanged } : {}),
-      data: { nodeId: node.id, title: node.title, form: node.form, scenario: node.scenario, capability: node.capability },
+      data: {
+        nodeId: node.id,
+        title: node.title,
+        form: node.form,
+        scenario: node.scenario,
+        capability: node.capability,
+        ...(node.previewVersionId ? { previewVersionId: node.previewVersionId } : {}),
+      },
     });
   }
 

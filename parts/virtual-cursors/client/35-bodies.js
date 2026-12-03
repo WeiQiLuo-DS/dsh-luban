@@ -103,7 +103,15 @@ function blueprintBody(state) {
               prog ? h("span", { className: "wb-chip" }, prog.done + "/" + prog.total + " 完成") : h("span", { className: "wb-muted" }, n.id)),
             n.form ? h("p", { className: "wb-node-face" }, h("b", null, "形状："), n.form) : null,
             n.scenario ? h("p", { className: "wb-node-face" }, h("b", null, "图景："), n.scenario) : null,
-            n.capability ? h("p", { className: "wb-node-face" }, h("b", null, "功能："), n.capability) : null);
+            n.capability ? h("p", { className: "wb-node-face" }, h("b", null, "功能："), n.capability) : null,
+            n.previewVersionId ? h("div", { className: "wb-row" },
+              h("button", {
+                type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
+                onClick: function () {
+                  store.set({ selectedPreviewId: n.previewVersionId });
+                  openPanel("prototype-preview", { pinned: true });
+                },
+              }, "🏔 原型：" + n.previewVersionId)) : null);
         }))
         : emptyState("📐", "还没有定稿蓝图", "在对话里和主控代理聊清楚目标，确认后会自动落在这里。"))
       : (scratchpad.length || liveDrafts.length
@@ -206,6 +214,8 @@ function boardBody(state) {
   var selected = tickets.find(function (t) { return t.ticketId === state.selectedTicketId; }) || null;
   var groupByBp = state.boardGroupBy === "blueprint";
   var bpGroups = {};
+  var bpNodesById = {};
+  ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
   tickets.forEach(function (t) {
     var k = t.nodeId || "quick";
     if (!bpGroups[k]) bpGroups[k] = [];
@@ -228,8 +238,10 @@ function boardBody(state) {
     questionsBar(state),
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
+        var bpNode = bpNodesById[nid];
+        var groupLabel = nid === "quick" ? "轻量直派 (quick)" : (bpNode ? (bpNode.title + " (" + nid + ")") : ("蓝图节点：" + nid));
         return h("div", { key: nid, className: "wb-card" },
-          h("div", { className: "wb-col-title" }, nid === "quick" ? "轻量直派 (quick)" : ("蓝图节点：" + nid)),
+          h("div", { className: "wb-col-title" }, groupLabel),
           bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {

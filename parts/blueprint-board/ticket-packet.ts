@@ -5,8 +5,8 @@ import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts
 
 /** A prototype preview reference embedded verbatim into a worker packet. */
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
-export interface CompilePacketInput { node: BlueprintNode; roleId: string; previewRef?: string | PreviewRef; extraNote?: string; }
-export interface DispatchInput { nodeId: string; roleId: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
+export interface CompilePacketInput { node: BlueprintNode; roleId: string; title?: string; task?: string; previewRef?: string | PreviewRef; extraNote?: string; }
+export interface DispatchInput { nodeId: string; roleId: string; title?: string; task?: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
 export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
 export interface TicketMeta {
   ticketId: string;
@@ -99,6 +99,8 @@ export function compileWorkerPacket(input: CompilePacketInput): string {
   const roleId = typeof input?.roleId === "string" ? input.roleId.trim() : "";
   if (!roleId) throw new Error("compileWorkerPacket 需要非空的 roleId");
   const node = validateNode(input.node);
+  const heading = typeof input.title === "string" && input.title.trim() ? input.title.trim() : node.title;
+  const taskText = typeof input.task === "string" && input.task.trim() ? input.task.trim() : "";
   const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "（无额外前提）";
   const ref = input.previewRef;
   const preview = !ref
@@ -108,12 +110,13 @@ export function compileWorkerPacket(input: CompilePacketInput): string {
       : [`- 版本：${ref.versionId}`, `- 直链：${ref.filePath}`, ...(ref.label ? [`- 标签：${ref.label}`] : []), `- 状态：${ref.approved ? "已定稿" : "当前版本（未定稿）"}`].join("\n");
   const section = (title: string, body: string) => `## ${title}\n\n${body}`;
   return [
-    `# 执行工单 · ${node.title}`,
-    `- 节点：\`${node.id}\``,
+    `# 执行工单 · ${heading}`,
+    `- 节点：\`${node.id}\`${heading !== node.title ? `（所属蓝图：${node.title}）` : ""}`,
     `- 角色：\`${roleId}\``,
     section("形状 · Form", node.form),
     section("图景 · Scenario", node.scenario),
     section("功能 · Capability", node.capability),
+    ...(taskText ? [section("本单施工任务", taskText)] : []),
     section("原型直链", preview),
     section("前提", note),
     "",

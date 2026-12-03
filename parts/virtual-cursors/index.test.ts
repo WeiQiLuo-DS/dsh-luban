@@ -890,4 +890,65 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     (miniHead()!.props!.onDoubleClick as () => void)();
     expect(internals.store.get().miniTicket?.maximized).toBe(false);
   });
+
+  it("subscribes to plan.drafted/blueprint.updated/preview.updated and links blueprint nodes to preview & board groups", async () => {
+    const options: { statePayload: unknown } = {
+      statePayload: {
+        blueprint: {
+          version: 4,
+          nodes: [{
+            id: "bridge-1",
+            title: "跨端大脑触手",
+            form: "第 14 号独立零件 + 抽屉面板",
+            scenario: "在 DSH 一键连通外部客户端",
+            capability: "扫描并管理技能目录",
+            previewVersionId: "client-bridge-v1",
+          }],
+          scratchpad: [],
+        },
+        previews: {
+          currentVersionId: "sandbox-v1",
+          approvedVersionId: "sandbox-v1",
+          versions: [
+            { versionId: "sandbox-v1", filePath: "sandbox/v1.html", label: "主桌" },
+            { versionId: "client-bridge-v1", filePath: ".workbench/preview/client-bridge-v1.html", label: "触手" },
+          ],
+        },
+        tickets: [
+          { ticketId: "T-0003", nodeId: "bridge-1", title: "后端触手扫描", column: "backlog" },
+        ],
+      },
+    };
+    const loaded = mountOverlay(options);
+    const { FakeEventSource, internals, tree, source } = loaded;
+    const es = FakeEventSource.last!;
+    const registeredEvents = es.addEventListener.mock.calls.map((call) => call[0]);
+    expect(registeredEvents).toContain("plan.drafted");
+    expect(registeredEvents).toContain("blueprint.updated");
+    expect(registeredEvents).toContain("preview.updated");
+    expect(source).toContain('"plan.drafted"');
+    expect(source).toContain('"blueprint.updated"');
+    expect(source).toContain('"preview.updated"');
+
+    internals.loadState();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    internals.openPanel("blueprint", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+    internals.store.set({ boardGroupBy: "blueprint", selectedPreviewId: "sandbox-v1" });
+
+    const bpChip = find(tree(), (n) => n.props?.["data-bp-preview"] === "client-bridge-v1");
+    expect(bpChip).toBeDefined();
+    expect(textOf(bpChip)).toContain("🏔 原型：client-bridge-v1");
+
+    // Clicking the blueprint preview chip switches selectedPreviewId and opens prototype-preview
+    (bpChip!.props!.onClick as () => void)();
+    expect(internals.store.get().selectedPreviewId).toBe("client-bridge-v1");
+    expect(internals.store.get().panels["prototype-preview"]).toBeDefined();
+
+    // Board grouped by blueprint renders human node title + nodeId
+    const groupedText = textOf(tree());
+    expect(groupedText).toContain("跨端大脑触手 (bridge-1)");
+    expect(groupedText).toContain("后端触手扫描");
+  });
 });

@@ -283,7 +283,11 @@
         },
         "node": {
           "type": "object",
-          "description": "三面蓝图节点对象，包含 id、title、form、scenario、capability（commit 时使用）。"
+          "description": "三面蓝图节点对象，包含 id、title、form、scenario、capability 及可选 previewVersionId（commit 时使用）。"
+        },
+        "previewVersionId": {
+          "type": "string",
+          "description": "可选：为本蓝图节点绑定的沙盘原型版本 ID（commit 时使用）。"
         },
         "draftId": {
           "type": "string",
@@ -330,7 +334,11 @@
         },
         "title": {
           "type": "string",
-          "description": "简短工单标题（quick 时必填）。"
+          "description": "简短工单标题（quick 时必填；dispatch 时可选作该施工切片标题）。"
+        },
+        "task": {
+          "type": "string",
+          "description": "可选：同一蓝图节点拆多张单时，本单具体负责的施工任务与范围（dispatch 时使用）。"
         },
         "goal": {
           "type": "string",

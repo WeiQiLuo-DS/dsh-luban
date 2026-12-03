@@ -91,10 +91,12 @@ export class TicketBoard {
     return `T-${String(max + 1).padStart(4, "0")}`;
   }
 
-  private previewRef(): PreviewRef | undefined {
+  private previewRef(preferredVersionId?: string): PreviewRef | undefined {
     const state = this.blueprint.loadPreview();
-    const versionId = state.approvedVersionId ?? state.currentVersionId;
-    const version = versionId ? state.versions.find((candidate) => candidate.versionId === versionId) : undefined;
+    const preferred = typeof preferredVersionId === "string" ? preferredVersionId.trim() : "";
+    const fallbackId = state.approvedVersionId ?? state.currentVersionId;
+    const version = (preferred ? state.versions.find((v) => v.versionId === preferred) : undefined)
+      ?? (fallbackId ? state.versions.find((v) => v.versionId === fallbackId) : undefined);
     return version ? { versionId: version.versionId, filePath: version.filePath, label: version.label, approved: version.versionId === state.approvedVersionId } : undefined;
   }
 
@@ -129,11 +131,12 @@ export class TicketBoard {
     const dir = join(this.ticketsRoot, "backlog", ticketId);
     mkdirSync(dir, { recursive: true });
     const ticketPath = this.rel(join(dir, "ticket.md"));
+    const sliceTitle = typeof input?.title === "string" && input.title.trim() ? input.title.trim() : undefined;
+    const task = typeof input?.task === "string" && input.task.trim() ? input.task.trim() : undefined;
+    const displayTitle = sliceTitle ?? node.title;
     const packet = compileWorkerPacket({
-      node,
-      roleId,
-      previewRef: input.previewRef ?? this.previewRef(),
-      extraNote: input.extraNote,
+      node, roleId, title: sliceTitle, task,
+      previewRef: input.previewRef ?? this.previewRef(node.previewVersionId), extraNote: input.extraNote,
     });
     writeFileSync(join(dir, "ticket.md"), packet, "utf8");
     const actor = input.actor?.trim() || "coordinator";
@@ -141,11 +144,14 @@ export class TicketBoard {
     const dependsOn = validateDependsOn(ticketId, input.dependsOn);
     const held = input.hold === true ? true : undefined;
     const meta: TicketMeta = {
-      ticketId, nodeId, title: node.title, roleId, actor, createdAt: new Date().toISOString(), ticketPath,
+      ticketId, nodeId, title: displayTitle, roleId, actor, createdAt: new Date().toISOString(), ticketPath,
       ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
     writeMetaAtomic(join(dir, "meta.json"), meta);
-    this.log("dispatch", ticketId, actor, `派发蓝图节点「${node.title}」至 ${roleId}`, roleId, { nodeId, roleId, ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}) });
+    const logMsg = sliceTitle && sliceTitle !== node.title
+      ? `派发蓝图节点「${node.title}」切片「${sliceTitle}」至 ${roleId}`
+      : `派发蓝图节点「${node.title}」至 ${roleId}`;
+    this.log("dispatch", ticketId, actor, logMsg, roleId, { nodeId, roleId, ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}) });
     const payload = { ...meta, dir };
     this.emit("ticket.dispatched", payload);
     return payload;
@@ -328,14 +334,11 @@ export class TicketBoard {
     const bump = (cards: TicketCard[], key: "backlog" | "inProgress" | "inReview" | "done") => {
       for (const card of cards) {
         if (!card.nodeId) continue;
-        const progress = (nodeProgress[card.nodeId] ??= { total: 0, backlog: 0, inProgress: 0, inReview: 0, done: 0, doneRatio: 0 });
-        progress.total += 1; progress[key] += 1;
+        const p = (nodeProgress[card.nodeId] ??= { total: 0, backlog: 0, inProgress: 0, inReview: 0, done: 0, doneRatio: 0 });
+        p.total += 1; p[key] += 1;
       }
     };
-    bump(columns.backlog, "backlog");
-    bump(columns.inProgress, "inProgress");
-    bump(columns.inReview, "inReview");
-    bump(columns.done, "done");
+    for (const key of ["backlog", "inProgress", "inReview", "done"] as const) bump(columns[key], key);
     for (const progress of Object.values(nodeProgress)) progress.doneRatio = progress.total > 0 ? progress.done / progress.total : 0;
     return { columns, nodeProgress };
   }
