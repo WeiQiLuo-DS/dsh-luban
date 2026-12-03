@@ -190,6 +190,18 @@ function syncViewport() {
     }
   });
   if (panels) patch.panels = panels;
+  if (cur.miniTicket && !cur.miniTicket.maximized) {
+    var vp = viewport();
+    var mPos = cur.miniTicket.pos || { x: 180, y: 96 };
+    var mSize = cur.miniTicket.size;
+    var nw = mSize ? Math.max(360, Math.min(vp.w - 16, mSize.w)) : null;
+    var nh = mSize ? Math.max(260, Math.min(vp.h - 68, mSize.h)) : null;
+    var nx = Math.max(8, Math.min(vp.w - (nw || 360) - 8, mPos.x));
+    var ny = Math.max(8, Math.min(vp.h - (nh || 260) - 8, mPos.y));
+    patch.miniTicket = Object.assign({}, cur.miniTicket, {
+      pos: { x: nx, y: ny },
+    }, mSize ? { size: { w: nw, h: nh } } : null);
+  }
   if (Object.keys(patch).length) store.set(patch);
 }
 

@@ -147,64 +147,87 @@ function shouldWake(eventName, data, watchAll) {
 }
 
 function watchEvents(apiBase, ws, opts) {
-  return new Promise((resolveWatch, rejectWatch) => {
+  return new Promise((resolveWatch) => {
     let woke = false;
     const url = new URL(withWs(apiBase, "/events", ws));
     const transport = url.protocol === "https:" ? https : http;
     const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
     let timer;
-    const req = transport.get(url, { headers: { Accept: "text/event-stream" } }, (res) => {
-      if ((res.statusCode ?? 500) >= 400) {
-        rejectWatch(new Error(`SSE connection failed: HTTP ${res.statusCode}`));
-        return;
-      }
-      res.setTimeout(0);
-      const decoder = new TextDecoder();
-      let buf = "";
-      res.on("data", (chunk) => {
-        buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
-        let idx;
-        while ((idx = buf.indexOf("\n\n")) >= 0) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          let evName = "message";
-          const dataLines = [];
-          for (const line of block.split(/\r?\n/)) {
-            if (line.startsWith("event:")) evName = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-          }
-          if (dataLines.length === 0) continue;
-          let data;
-          try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
-          const effectiveName = data?.event || evName;
-          if (shouldWake(effectiveName, data, Boolean(opts.all))) {
-            woke = true;
-            if (timer) clearTimeout(timer);
-            console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
-            req.destroy();
-            resolveWatch();
-            process.exit(0);
-          }
+    let reconnectTimer;
+    let activeReq;
+    let delayMs = 1000;
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = undefined; }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = undefined; }
+      if (activeReq) { try { activeReq.destroy(); } catch { /* ignore */ } activeReq = undefined; }
+    };
+
+    const scheduleReconnect = () => {
+      if (woke || reconnectTimer) return;
+      const wait = delayMs;
+      delayMs = Math.min(5000, delayMs * 2);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        if (!woke) connect();
+      }, wait);
+    };
+
+    const connect = () => {
+      if (woke) return;
+      const req = transport.get(url, { headers: { Accept: "text/event-stream" } }, (res) => {
+        if ((res.statusCode ?? 500) >= 400) {
+          res.resume();
+          scheduleReconnect();
+          return;
         }
+        delayMs = 1000;
+        res.setTimeout(0);
+        const decoder = new TextDecoder();
+        let buf = "";
+        res.on("data", (chunk) => {
+          buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, "\n");
+          let idx;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            let evName = "message";
+            const dataLines = [];
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length === 0) continue;
+            let data;
+            try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
+            const effectiveName = data?.event || evName;
+            if (shouldWake(effectiveName, data, Boolean(opts.all))) {
+              woke = true;
+              console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
+              cleanup();
+              resolveWatch();
+              process.exit(0);
+            }
+          }
+        });
+        res.on("end", () => { if (!woke) scheduleReconnect(); });
+        res.on("error", () => { if (!woke) scheduleReconnect(); });
       });
-      res.on("end", () => {
-        if (!woke) {
-          if (timer) clearTimeout(timer);
-          resolveWatch();
-        }
-      });
-      res.on("error", (err) => { if (!woke) rejectWatch(err); });
-    });
-    req.setTimeout(0);
-    req.on("error", (err) => { if (!woke) rejectWatch(err); });
+      activeReq = req;
+      req.setTimeout(0);
+      req.on("error", () => { if (!woke) scheduleReconnect(); });
+    };
+
     if (timeoutSec > 0 && Number.isFinite(timeoutSec)) {
       timer = setTimeout(() => {
         woke = true;
         console.log(JSON.stringify({ timeout: true }));
-        req.destroy();
+        cleanup();
+        resolveWatch();
         process.exit(0);
       }, timeoutSec * 1000);
     }
+    connect();
   });
 }
 

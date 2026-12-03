@@ -214,6 +214,7 @@ var CSS_TEXT = [
   ".wb-panel{position:fixed;display:flex;flex-direction:column;overflow:hidden;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.87);backdrop-filter:blur(18px) saturate(1.55);-webkit-backdrop-filter:blur(18px) saturate(1.55);box-shadow:0 10px 28px rgba(16,24,40,.11),0 2px 6px rgba(16,24,40,.05);pointer-events:auto;animation:wb-in .16s ease-out}",
   ".wb-panel[data-focused=true]{box-shadow:0 22px 52px rgba(16,24,40,.2),0 4px 12px rgba(16,24,40,.08);border-color:rgba(51,112,255,.45)}",
   ".wb-panel[data-drag=true],.wb-panel[data-resize=true]{user-select:none;animation:none;transition:none}",
+  ".wb-panel[data-drag=true] iframe,.wb-panel[data-resize=true] iframe{pointer-events:none}",
   ".wb-panel-header{flex-shrink:0;height:36px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 8px 0 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-panel[data-drag=true] .wb-panel-header{cursor:grabbing}",
   ".wb-panel-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
@@ -257,6 +258,7 @@ var CSS_TEXT = [
   ".wb-ticket-id{font-weight:600;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".wb-ticket-sub{font-size:9.5px;color:var(--dsw-alias-label-secondary,#646a73);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".wb-preview-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}",
+  ".wb-preview-body>.wb-row,.wb-board-body>.wb-row{flex-shrink:0}",
   ".wb-preview-frame{width:100%;flex:1;min-height:220px;height:100%;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-preview-img{flex:1;width:100%;height:100%;max-height:none;object-fit:contain;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-node-face{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#646a73);margin:0}",
@@ -276,9 +278,10 @@ var CSS_TEXT = [
   ".wb-mini{position:fixed;width:min(520px,92vw);max-height:min(76vh,620px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out}",
   ".wb-mini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-mini-tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}",
-  ".wb-mini-body{flex:1;min-height:140px;max-height:330px;overflow:auto;padding:10px 12px;font-size:11.5px}",
+  ".wb-mini-body{flex:1;min-height:0;overflow:auto;padding:10px 12px;font-size:11.5px}",
   ".wb-mini[data-maximized=true]{max-width:none;max-height:none}",
   ".wb-mini[data-maximized=true] .wb-mini-body{flex:1;max-height:none}",
+  ".wb-mini[data-resize=true]{user-select:none;animation:none;transition:none}",
   ".wb-mini-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.55}",
   ".wb-mini-foot{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.02)}",
   ".wb-prefix-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}",
@@ -296,10 +299,14 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-question-bar,body[data-theme=dark] .wb-question-bar,body.dark .wb-question-bar{background:rgba(245,158,11,.12)}",
 ].join("\n");
 
-/** Inject once per document; no-op in non-DOM environments (SSR/unit sandbox). */
+/** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
 function ensureStyle() {
   if (typeof document === "undefined" || typeof document.createElement !== "function" || !document.head) return;
-  if (document.getElementById("dsh-workbench-v2-style")) return;
+  var existing = document.getElementById("dsh-workbench-v2-style");
+  if (existing) {
+    if (existing.textContent !== CSS_TEXT) existing.textContent = CSS_TEXT;
+    return;
+  }
   var tag = document.createElement("style");
   tag.id = "dsh-workbench-v2-style";
   tag.textContent = CSS_TEXT;
@@ -535,6 +542,7 @@ var SSE_EVENT_NAMES = [
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
+  "preview.approved",
   "session.bound",
   "session.spawned",
   "session.failed",
@@ -551,6 +559,7 @@ var STATE_REFRESH_EVENTS = {
   "worktree.merged": true,
   "worktree.conflict": true,
   "qa.reviewed": true,
+  "preview.approved": true,
   "agent.sync": true,
   "session.bound": true,
   "session.spawned": true,
@@ -818,6 +827,11 @@ function scheduleRefresh() {
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(function () { refreshTimer = null; loadState(); }, 250);
 }
+function disconnectEvents() {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  if (eventSource && typeof eventSource.close === "function") { try { eventSource.close(); } catch (e) {} }
+  eventSource = null; eventSourceUrl = "";
+}
 function connectEvents() {
   if (typeof EventSource !== "function") return null;
   var url = withContextQuery(URLS.events);
@@ -878,7 +892,15 @@ function fetchTicketDetail(ticketId) {
 
 function openMiniTicket(ticketId) {
   var prev = store.get().miniTicket;
-  var pos = (prev && prev.pos) || { x: Math.max(24, Math.floor((viewport().w - 520) / 2)), y: 96 };
+  var vp = viewport();
+  var size = (prev && prev.size) || {
+    w: Math.min(560, Math.max(360, vp.w - 48)),
+    h: Math.min(540, Math.max(300, vp.h - 140)),
+  };
+  var pos = (prev && prev.pos) || {
+    x: Math.max(16, Math.floor((vp.w - size.w) / 2)),
+    y: Math.max(56, Math.floor((vp.h - size.h) / 2)),
+  };
   store.set({
     selectedTicketId: ticketId,
     miniTicket: {
@@ -892,6 +914,9 @@ function openMiniTicket(ticketId) {
       note: "",
       sending: false,
       pos: pos,
+      size: size,
+      maximized: false,
+      resizing: false,
     },
   });
   fetchTicketDetail(ticketId);
@@ -1228,6 +1253,18 @@ function syncViewport() {
     }
   });
   if (panels) patch.panels = panels;
+  if (cur.miniTicket && !cur.miniTicket.maximized) {
+    var vp = viewport();
+    var mPos = cur.miniTicket.pos || { x: 180, y: 96 };
+    var mSize = cur.miniTicket.size;
+    var nw = mSize ? Math.max(360, Math.min(vp.w - 16, mSize.w)) : null;
+    var nh = mSize ? Math.max(260, Math.min(vp.h - 68, mSize.h)) : null;
+    var nx = Math.max(8, Math.min(vp.w - (nw || 360) - 8, mPos.x));
+    var ny = Math.max(8, Math.min(vp.h - (nh || 260) - 8, mPos.y));
+    patch.miniTicket = Object.assign({}, cur.miniTicket, {
+      pos: { x: nx, y: ny },
+    }, mSize ? { size: { w: nw, h: nh } } : null);
+  }
   if (Object.keys(patch).length) store.set(patch);
 }
 
@@ -1714,7 +1751,8 @@ var MINI_PRESETS = ["用户追加", "紧急纠偏", "范围调整", "验收补�
 var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "施工中", "in-review": "待验", inReview: "待验", done: "已完成" };
 
 function startDragMini(pos, ev) {
-  if (ev && ev.button !== 0) return;
+  if (!ev || (ev.button !== undefined && ev.button !== 0)) return;
+  if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("button")) return;
   var live = store.get().miniTicket;
   if (live && live.maximized === true) return;
   var sx = ev.clientX;
@@ -1725,8 +1763,9 @@ function startDragMini(pos, ev) {
     var cur = store.get().miniTicket;
     if (!cur) return;
     var vp = viewport();
-    var nx = Math.max(8, Math.min(vp.w - 300, ox + (e.clientX - sx)));
-    var ny = Math.max(8, Math.min(vp.h - 200, oy + (e.clientY - sy)));
+    var minW = Math.min(300, (cur.size && cur.size.w) || 300);
+    var nx = Math.max(8, Math.min(vp.w - minW, ox + (e.clientX - sx)));
+    var ny = Math.max(8, Math.min(vp.h - 140, oy + (e.clientY - sy)));
     store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
   };
   var up = function () {
@@ -1739,6 +1778,45 @@ function startDragMini(pos, ev) {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
+}
+
+function startResizeMini(mt, ev) {
+  if (!ev || (ev.button !== undefined && ev.button !== 0) || typeof window === "undefined" || !window.addEventListener) return;
+  if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+  if (typeof ev.preventDefault === "function") ev.preventDefault();
+  var vp = viewport();
+  var box = !mt.size && ev.currentTarget && ev.currentTarget.parentElement && typeof ev.currentTarget.parentElement.getBoundingClientRect === "function"
+    ? ev.currentTarget.parentElement.getBoundingClientRect()
+    : null;
+  var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
+  var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
+  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
+  var sx = ev.clientX;
+  var sy = ev.clientY;
+  store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
+  var move = function (e) {
+    var cur = store.get().miniTicket;
+    if (!cur) return;
+    var curVp = viewport();
+    var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
+    var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
+    store.set({
+      miniTicket: Object.assign({}, cur, {
+        pos: basePos,
+        size: { w: Math.round(nw), h: Math.round(nh) },
+        maximized: false,
+        resizing: true,
+      }),
+    });
+  };
+  var up = function () {
+    var cur = store.get().miniTicket;
+    if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
 }
 
 function miniTabContent(mt) {
@@ -1790,14 +1868,22 @@ function ticketMiniWindow(state) {
       left: "16px", top: "52px", width: "calc(100vw - 32px)", height: "calc(100vh - 68px)",
       maxHeight: "none", zIndex: (state.zTop || Z_BASE) + 20,
     }
-    : { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 };
+    : Object.assign(
+      { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null,
+    );
 
   return h("div", {
     className: "wb-mini", "data-dsh-ticket-mini": "true", "data-ticket-id": mt.ticketId,
     "data-maximized": maxed ? "true" : "false",
+    "data-resize": mt.resizing ? "true" : "false",
     style: miniStyle,
   },
-  h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragMini(pos, e); } },
+  h("div", {
+    className: "wb-mini-head",
+    onDoubleClick: function () { setMt({ maximized: !maxed }); },
+    onPointerDown: function (e) { startDragMini(pos, e); },
+  },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
       h("strong", { style: { fontSize: 12.5 } }, mt.ticketId),
       h("span", { className: "wb-chip" }, colLabel),
@@ -1844,7 +1930,11 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-tone": "link",
         disabled: mt.sending ? true : undefined,
         onClick: submitAppend,
-      }, mt.sending ? "推送中…" : "追加并推送"))));
+      }, mt.sending ? "推送中…" : "追加并推送"))),
+  h("div", {
+    className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
+    onPointerDown: function (e) { startResizeMini(mt, e); },
+  }));
 }
 
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
@@ -1961,8 +2051,10 @@ function Overlay() {
       return function () {
         document.removeEventListener("visibilitychange", onVisibility);
         document.removeEventListener("keydown", onKeyDown);
+        disconnectEvents();
       };
     }
+    return function () { disconnectEvents(); };
   }, []);
   /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
   useEffect(function () {
@@ -2038,7 +2130,7 @@ module.exports = {
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
-    anchorPoint: anchorPoint, connectEvents: connectEvents,
+    anchorPoint: anchorPoint, connectEvents: connectEvents, disconnectEvents: disconnectEvents, ensureStyle: ensureStyle,
     api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,

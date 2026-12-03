@@ -26,6 +26,7 @@ var CSS_TEXT = [
   ".wb-panel{position:fixed;display:flex;flex-direction:column;overflow:hidden;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.87);backdrop-filter:blur(18px) saturate(1.55);-webkit-backdrop-filter:blur(18px) saturate(1.55);box-shadow:0 10px 28px rgba(16,24,40,.11),0 2px 6px rgba(16,24,40,.05);pointer-events:auto;animation:wb-in .16s ease-out}",
   ".wb-panel[data-focused=true]{box-shadow:0 22px 52px rgba(16,24,40,.2),0 4px 12px rgba(16,24,40,.08);border-color:rgba(51,112,255,.45)}",
   ".wb-panel[data-drag=true],.wb-panel[data-resize=true]{user-select:none;animation:none;transition:none}",
+  ".wb-panel[data-drag=true] iframe,.wb-panel[data-resize=true] iframe{pointer-events:none}",
   ".wb-panel-header{flex-shrink:0;height:36px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 8px 0 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-panel[data-drag=true] .wb-panel-header{cursor:grabbing}",
   ".wb-panel-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
@@ -69,6 +70,7 @@ var CSS_TEXT = [
   ".wb-ticket-id{font-weight:600;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".wb-ticket-sub{font-size:9.5px;color:var(--dsw-alias-label-secondary,#646a73);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".wb-preview-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}",
+  ".wb-preview-body>.wb-row,.wb-board-body>.wb-row{flex-shrink:0}",
   ".wb-preview-frame{width:100%;flex:1;min-height:220px;height:100%;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-preview-img{flex:1;width:100%;height:100%;max-height:none;object-fit:contain;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;background:#fff}",
   ".wb-node-face{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#646a73);margin:0}",
@@ -88,9 +90,10 @@ var CSS_TEXT = [
   ".wb-mini{position:fixed;width:min(520px,92vw);max-height:min(76vh,620px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out}",
   ".wb-mini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-mini-tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}",
-  ".wb-mini-body{flex:1;min-height:140px;max-height:330px;overflow:auto;padding:10px 12px;font-size:11.5px}",
+  ".wb-mini-body{flex:1;min-height:0;overflow:auto;padding:10px 12px;font-size:11.5px}",
   ".wb-mini[data-maximized=true]{max-width:none;max-height:none}",
   ".wb-mini[data-maximized=true] .wb-mini-body{flex:1;max-height:none}",
+  ".wb-mini[data-resize=true]{user-select:none;animation:none;transition:none}",
   ".wb-mini-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.55}",
   ".wb-mini-foot{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.02)}",
   ".wb-prefix-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}",
@@ -108,10 +111,14 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-question-bar,body[data-theme=dark] .wb-question-bar,body.dark .wb-question-bar{background:rgba(245,158,11,.12)}",
 ].join("\n");
 
-/** Inject once per document; no-op in non-DOM environments (SSR/unit sandbox). */
+/** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
 function ensureStyle() {
   if (typeof document === "undefined" || typeof document.createElement !== "function" || !document.head) return;
-  if (document.getElementById("dsh-workbench-v2-style")) return;
+  var existing = document.getElementById("dsh-workbench-v2-style");
+  if (existing) {
+    if (existing.textContent !== CSS_TEXT) existing.textContent = CSS_TEXT;
+    return;
+  }
   var tag = document.createElement("style");
   tag.id = "dsh-workbench-v2-style";
   tag.textContent = CSS_TEXT;

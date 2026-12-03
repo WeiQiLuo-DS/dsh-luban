@@ -36,7 +36,7 @@ module.exports = {
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
-    anchorPoint: anchorPoint, connectEvents: connectEvents,
+    anchorPoint: anchorPoint, connectEvents: connectEvents, disconnectEvents: disconnectEvents, ensureStyle: ensureStyle,
     api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,

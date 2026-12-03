@@ -27,8 +27,10 @@ function Overlay() {
       return function () {
         document.removeEventListener("visibilitychange", onVisibility);
         document.removeEventListener("keydown", onKeyDown);
+        disconnectEvents();
       };
     }
+    return function () { disconnectEvents(); };
   }, []);
   /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
   useEffect(function () {

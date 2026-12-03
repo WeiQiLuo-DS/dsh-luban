@@ -25,7 +25,15 @@ function fetchTicketDetail(ticketId) {
 
 function openMiniTicket(ticketId) {
   var prev = store.get().miniTicket;
-  var pos = (prev && prev.pos) || { x: Math.max(24, Math.floor((viewport().w - 520) / 2)), y: 96 };
+  var vp = viewport();
+  var size = (prev && prev.size) || {
+    w: Math.min(560, Math.max(360, vp.w - 48)),
+    h: Math.min(540, Math.max(300, vp.h - 140)),
+  };
+  var pos = (prev && prev.pos) || {
+    x: Math.max(16, Math.floor((vp.w - size.w) / 2)),
+    y: Math.max(56, Math.floor((vp.h - size.h) / 2)),
+  };
   store.set({
     selectedTicketId: ticketId,
     miniTicket: {
@@ -39,6 +47,9 @@ function openMiniTicket(ticketId) {
       note: "",
       sending: false,
       pos: pos,
+      size: size,
+      maximized: false,
+      resizing: false,
     },
   });
   fetchTicketDetail(ticketId);

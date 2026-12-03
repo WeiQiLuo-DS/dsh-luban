@@ -198,7 +198,7 @@ type Internals = {
       selectedPreviewId?: string | null;
       previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
       capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
-      miniTicket?: { maximized?: boolean } | null;
+      miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } } | null;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -218,9 +218,11 @@ type Internals = {
   resolveCapsulePos: (pos: Record<string, unknown> | null) => { x: number; y: number } | null;
   anchorCapsulePos: (pos: { x: number; y: number }) => Record<string, number | string>;
   saveCapsulePos: (pos: { x: number; y: number } | null) => Record<string, number | string> | null;
+  ensureStyle: () => void;
+  disconnectEvents: () => void;
 };
 
-const loadOverlay = (options: { statePayload?: unknown } = {}) => {
+const loadOverlay = (options: { statePayload?: unknown; existingStyle?: { id: string; textContent: string } } = {}) => {
   const source = bundleClientSource();
   let registration: Registration | undefined;
   const storage = new Map<string, string>();
@@ -245,15 +247,30 @@ const loadOverlay = (options: { statePayload?: unknown } = {}) => {
     static last: FakeEventSource | undefined;
     onmessage: ((message: { data: string }) => void) | undefined;
     addEventListener = vi.fn();
+    close = vi.fn();
     constructor(url: string) {
       urls.push(url);
       FakeEventSource.last = this;
     }
   }
+  const appendedStyles: Array<{ id: string; textContent: string }> = [];
+  const docObj = {
+    head: {
+      appendChild: (tag: { id: string; textContent: string }) => {
+        appendedStyles.push(tag);
+      },
+    },
+    getElementById: (id: string) => {
+      if (id === "dsh-workbench-v2-style" && options.existingStyle) return options.existingStyle;
+      return appendedStyles.find((s) => s.id === id) ?? null;
+    },
+    createElement: (tag: string) => ({ tagName: tag.toUpperCase(), id: "", textContent: "" }),
+    querySelector: () => null,
+  };
   const setIntervalCalls: number[] = [];
   const sandbox: Record<string, unknown> = {
     window: windowObj,
-    document: { querySelector: () => null },
+    document: docObj,
     localStorage: {
       getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
       setItem: (key: string, value: string) => {
@@ -279,7 +296,7 @@ const loadOverlay = (options: { statePayload?: unknown } = {}) => {
   new Script(source);
   runInNewContext(source, sandbox);
   if (!registration) throw new Error("client bundle did not register with __ModuleLoader__");
-  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls, windowObj };
+  return { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls, windowObj, appendedStyles };
 };
 
 describe("client/index.js bundle (real DSH module protocol + floating-panel UX)", () => {
@@ -625,7 +642,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
   });
 });
 
-const mountOverlay = (options: { statePayload?: unknown } = {}) => {
+const mountOverlay = (options: { statePayload?: unknown; existingStyle?: { id: string; textContent: string } } = {}) => {
   const loaded = loadOverlay(options);
   const React = {
     createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
@@ -829,5 +846,48 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     expect(
       find(tree(), (node) => node.type === "iframe" && String(node.props?.src).includes("/api/workbench-v2/preview/sandbox-v3/")),
     ).toBeDefined();
+  });
+
+  it("overwrites stale <style id='dsh-workbench-v2-style'> in-place on HMR and closes SSE on disconnectEvents", () => {
+    const existingStyle = { id: "dsh-workbench-v2-style", textContent: ".wb-preview-frame{height:260px}" };
+    const { internals, FakeEventSource } = mountOverlay({ existingStyle });
+    internals.ensureStyle();
+    expect(existingStyle.textContent).toContain(".wb-preview-body");
+    expect(existingStyle.textContent).not.toContain("height:260px");
+
+    const es = FakeEventSource.last!;
+    expect(es).toBeDefined();
+    internals.disconnectEvents();
+    expect(es.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports drag-resizing the floating ticket mini-window and double-click maximize", () => {
+    const { internals, tree, listeners } = mountOverlay();
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0001", tab: "ticket", loading: false, data: {}, error: null,
+        prefix: "用户追加", customPrefix: "", note: "", sending: false,
+        pos: { x: 200, y: 120 }, size: { w: 520, h: 420 }, maximized: false, resizing: false,
+      },
+    });
+    const mini = () => find(tree(), (node) => node.props?.["data-dsh-ticket-mini"] === "true");
+    const resizeHandle = () => find(tree(), (node) => node.props?.["data-mini-resize"] === "true");
+    const miniHead = () => find(tree(), (node) => node.props?.className === "wb-mini-head");
+
+    expect(resizeHandle()).toBeDefined();
+    (resizeHandle()!.props!.onPointerDown as (e: unknown) => void)({
+      clientX: 720, clientY: 540, button: 0, stopPropagation: () => {}, preventDefault: () => {},
+    });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 900, clientY: 680 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+
+    expect(internals.store.get().miniTicket?.size).toEqual({ w: 700, h: 560 });
+    expect(internals.store.get().miniTicket?.resizing).toBe(false);
+    expect(mini()?.props?.style).toMatchObject({ width: "700px", height: "560px", maxHeight: "none" });
+
+    (miniHead()!.props!.onDoubleClick as () => void)();
+    expect(internals.store.get().miniTicket?.maximized).toBe(true);
+    (miniHead()!.props!.onDoubleClick as () => void)();
+    expect(internals.store.get().miniTicket?.maximized).toBe(false);
   });
 });

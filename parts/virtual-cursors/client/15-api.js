@@ -16,6 +16,7 @@ var SSE_EVENT_NAMES = [
   "worktree.merged",
   "worktree.conflict",
   "qa.reviewed",
+  "preview.approved",
   "session.bound",
   "session.spawned",
   "session.failed",
@@ -32,6 +33,7 @@ var STATE_REFRESH_EVENTS = {
   "worktree.merged": true,
   "worktree.conflict": true,
   "qa.reviewed": true,
+  "preview.approved": true,
   "agent.sync": true,
   "session.bound": true,
   "session.spawned": true,
@@ -298,6 +300,11 @@ function scheduleRefresh() {
   if (typeof setTimeout !== "function") return;
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(function () { refreshTimer = null; loadState(); }, 250);
+}
+function disconnectEvents() {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  if (eventSource && typeof eventSource.close === "function") { try { eventSource.close(); } catch (e) {} }
+  eventSource = null; eventSourceUrl = "";
 }
 function connectEvents() {
   if (typeof EventSource !== "function") return null;

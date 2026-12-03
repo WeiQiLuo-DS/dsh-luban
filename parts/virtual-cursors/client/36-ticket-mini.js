@@ -3,7 +3,8 @@ var MINI_PRESETS = ["用户追加", "紧急纠偏", "范围调整", "验收补�
 var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "施工中", "in-review": "待验", inReview: "待验", done: "已完成" };
 
 function startDragMini(pos, ev) {
-  if (ev && ev.button !== 0) return;
+  if (!ev || (ev.button !== undefined && ev.button !== 0)) return;
+  if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("button")) return;
   var live = store.get().miniTicket;
   if (live && live.maximized === true) return;
   var sx = ev.clientX;
@@ -14,8 +15,9 @@ function startDragMini(pos, ev) {
     var cur = store.get().miniTicket;
     if (!cur) return;
     var vp = viewport();
-    var nx = Math.max(8, Math.min(vp.w - 300, ox + (e.clientX - sx)));
-    var ny = Math.max(8, Math.min(vp.h - 200, oy + (e.clientY - sy)));
+    var minW = Math.min(300, (cur.size && cur.size.w) || 300);
+    var nx = Math.max(8, Math.min(vp.w - minW, ox + (e.clientX - sx)));
+    var ny = Math.max(8, Math.min(vp.h - 140, oy + (e.clientY - sy)));
     store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
   };
   var up = function () {
@@ -28,6 +30,45 @@ function startDragMini(pos, ev) {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
+}
+
+function startResizeMini(mt, ev) {
+  if (!ev || (ev.button !== undefined && ev.button !== 0) || typeof window === "undefined" || !window.addEventListener) return;
+  if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+  if (typeof ev.preventDefault === "function") ev.preventDefault();
+  var vp = viewport();
+  var box = !mt.size && ev.currentTarget && ev.currentTarget.parentElement && typeof ev.currentTarget.parentElement.getBoundingClientRect === "function"
+    ? ev.currentTarget.parentElement.getBoundingClientRect()
+    : null;
+  var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
+  var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
+  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
+  var sx = ev.clientX;
+  var sy = ev.clientY;
+  store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
+  var move = function (e) {
+    var cur = store.get().miniTicket;
+    if (!cur) return;
+    var curVp = viewport();
+    var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
+    var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
+    store.set({
+      miniTicket: Object.assign({}, cur, {
+        pos: basePos,
+        size: { w: Math.round(nw), h: Math.round(nh) },
+        maximized: false,
+        resizing: true,
+      }),
+    });
+  };
+  var up = function () {
+    var cur = store.get().miniTicket;
+    if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
 }
 
 function miniTabContent(mt) {
@@ -79,14 +120,22 @@ function ticketMiniWindow(state) {
       left: "16px", top: "52px", width: "calc(100vw - 32px)", height: "calc(100vh - 68px)",
       maxHeight: "none", zIndex: (state.zTop || Z_BASE) + 20,
     }
-    : { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 };
+    : Object.assign(
+      { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null,
+    );
 
   return h("div", {
     className: "wb-mini", "data-dsh-ticket-mini": "true", "data-ticket-id": mt.ticketId,
     "data-maximized": maxed ? "true" : "false",
+    "data-resize": mt.resizing ? "true" : "false",
     style: miniStyle,
   },
-  h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragMini(pos, e); } },
+  h("div", {
+    className: "wb-mini-head",
+    onDoubleClick: function () { setMt({ maximized: !maxed }); },
+    onPointerDown: function (e) { startDragMini(pos, e); },
+  },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
       h("strong", { style: { fontSize: 12.5 } }, mt.ticketId),
       h("span", { className: "wb-chip" }, colLabel),
@@ -133,5 +182,9 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-tone": "link",
         disabled: mt.sending ? true : undefined,
         onClick: submitAppend,
-      }, mt.sending ? "推送中…" : "追加并推送"))));
+      }, mt.sending ? "推送中…" : "追加并推送"))),
+  h("div", {
+    className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
+    onPointerDown: function (e) { startResizeMini(mt, e); },
+  }));
 }
