@@ -173,6 +173,19 @@
       ],
       "standalone": true,
       "path": "parts/external-router"
+    },
+    {
+      "id": "client-bridge",
+      "name": "跨端大脑触手",
+      "summary": "零耦合外部客户端桥接零件：探测本机 Antigravity / Claude Code / Codex / OpenCode 与工程 .agents 官方技能目录，一键发放或按托管指纹安全拔除约 15 行门铃 SKILL.md（平时休眠 0 上下文），并内置按真机动态生成的活说明书路由。",
+      "requires": [],
+      "provides": [
+        "tool:wb_bridge",
+        "panel:client-bridge",
+        "route:/manual"
+      ],
+      "standalone": true,
+      "path": "parts/client-bridge"
     }
   ],
   "tools": [
@@ -523,6 +536,33 @@
         "force": {
           "type": "boolean",
           "description": "仅人类界面主动关闭（actor 为 ui）时生效，用于强制关闭已钉住面板并清除钉住状态。"
+        }
+      }
+    },
+    {
+      "name": "wb_bridge",
+      "partId": "client-bridge",
+      "description": "跨端大脑触手：探测本机外部 AI 客户端（Antigravity / Claude Code / Codex / OpenCode / 当前工程 .agents）的官方技能目录，一键发放或按托管指纹安全拔除约 15 行门铃技能，并读取内置活说明书。",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "操作类型：status（探测）| link（发放触手）| unlink（拔除触手）| manual（活说明书）",
+          "required": true
+        },
+        "targetId": {
+          "type": "string",
+          "description": "目标客户端 id：antigravity | claude-code | codex-cli | opencode | workspace-agents | custom（status 时可只查单个）"
+        },
+        "customDir": {
+          "type": "string",
+          "description": "自定义技能目录（targetId=custom 时必填；绝对路径或相对工作区路径）"
+        },
+        "force": {
+          "type": "boolean",
+          "description": "检测到手工修改/私货时是否强制覆盖或收回（默认 false，绝不误删）"
         }
       }
     }
