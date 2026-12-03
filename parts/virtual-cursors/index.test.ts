@@ -222,6 +222,11 @@ type Internals = {
   saveCapsulePos: (pos: { x: number; y: number } | null) => Record<string, number | string> | null;
   ensureStyle: () => void;
   disconnectEvents: () => void;
+  toggleInlinePreview: (secKey: string) => void;
+  resolvePreviewItem: (
+    state: { previews?: { versions?: Array<{ versionId: string; filePath?: string; label?: string }> } },
+    verId: string,
+  ) => { versionId: string; filePath: string; label: string };
 };
 
 const loadOverlay = (options: { statePayload?: unknown; existingStyle?: { id: string; textContent: string } } = {}) => {
@@ -941,10 +946,13 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
 
     const bpChip = find(tree(), (n) => n.props?.["data-bp-preview"] === "client-bridge-v1");
     expect(bpChip).toBeDefined();
-    expect(textOf(bpChip)).toContain("🏔 client-bridge-v1");
+    expect(textOf(bpChip)).toContain("🏔 展开沙盘：client-bridge-v1");
 
-    // Clicking the blueprint preview chip switches selectedPreviewId and opens prototype-preview
+    // Clicking the section chip expands the sandbox in place first; ↗ is what opens the big window
     (bpChip!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "bridge-1")).toBeDefined();
+    expect(internals.store.get().panels["prototype-preview"]).toBeUndefined();
+    (find(tree(), (n) => n.props?.["data-bp-open-preview-panel"] === "bridge-1")!.props!.onClick as () => void)();
     expect(internals.store.get().selectedPreviewId).toBe("client-bridge-v1");
     expect(internals.store.get().panels["prototype-preview"]).toBeDefined();
 
@@ -1026,6 +1034,100 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     const settingsPanel = find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "workbench.settings");
     expect(find(settingsPanel, (n) => n.props?.["data-save-config"] === "true")).toBeDefined();
     expect(textOf(settingsPanel)).not.toContain("保存并发数");
+  });
+
+  it("expands a section's sandbox in place without popping the preview panel, collapses it again, and jumps out on demand", () => {
+    const { internals, tree } = mountOverlay();
+    internals.store.set({
+      blueprint: {
+        version: 6,
+        title: "DSH 协作工作台",
+        overview: "总纲正文。",
+        principles: ["能量最低点"],
+        previewVersionId: "sandbox-v1",
+        nodes: [{ id: "sec-main", title: "桌面台面", summary: "本节正文。", previewVersionId: "sandbox-v2" }],
+        scratchpad: [],
+      },
+      previews: {
+        currentVersionId: "sandbox-v2",
+        approvedVersionId: null,
+        versions: [
+          { versionId: "sandbox-v1", filePath: "sandbox/tabletop-v2-sandbox.html", label: "总沙盘" },
+          { versionId: "sandbox-v2", filePath: "sandbox/tabletop-v2-sandbox.html", label: "台面叠层" },
+        ],
+      },
+      inlinePreviewSections: {},
+    });
+    internals.openPanel("blueprint", { pinned: true });
+
+    const secPill = () => find(tree(), (n) => n.props?.["data-bp-preview"] === "sandbox-v2");
+    expect(secPill()?.props?.["data-active"]).toBe("false");
+    expect(textOf(secPill())).toContain("🏔 展开沙盘：sandbox-v2");
+    // collapsed by default: no embedded surface until the pill is clicked
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeUndefined();
+
+    (secPill()!.props!.onClick as () => void)();
+    const expanded = tree();
+    const inline = find(expanded, (n) => n.props?.["data-bp-inline-preview"] === "sec-main");
+    expect(inline).toBeDefined();
+    expect(inline?.props?.className).toBe("wb-bp-inline-preview");
+    const inlineFrame = find(expanded, (n) => n.type === "iframe" && n.props?.className === "wb-bp-inline-frame");
+    expect(inlineFrame).toBeDefined();
+    expect(String(inlineFrame?.props?.src)).toContain("/api/workbench-v2/preview/sandbox-v2/");
+    // in-place: the independent sandbox panel must NOT be opened
+    expect(find(expanded, (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")).toBeUndefined();
+    expect(textOf(secPill())).toContain("▾ 收起沙盘：sandbox-v2");
+    expect(secPill()?.props?.["data-active"]).toBe("true");
+
+    // clicking again collapses the embedded surface (and still opens no panel)
+    (secPill()!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeUndefined();
+    expect(find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")).toBeUndefined();
+    expect(secPill()?.props?.["data-active"]).toBe("false");
+
+    // collapsing the section hides the embedded frame, and re-expanding brings it back
+    (secPill()!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeDefined();
+    (find(tree(), (n) => n.props?.title === "折叠本节")!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeUndefined();
+    (find(tree(), (n) => n.props?.title === "展开本节")!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeDefined();
+
+    // the ↗ button jumps out to the independent sandbox window on the same version
+    (find(tree(), (n) => n.props?.["data-bp-open-preview-panel"] === "sec-main")!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")).toBeDefined();
+    expect(internals.store.get().selectedPreviewId).toBe("sandbox-v2");
+
+    // the overview header supports the same in-place expand with secKey __overview__
+    const headPill = () => find(tree(), (n) => n.props?.["data-bp-preview"] === "sandbox-v1");
+    expect(headPill()).toBeDefined();
+    (headPill()!.props!.onClick as () => void)();
+    const headOpen = tree();
+    expect(find(headOpen, (n) => n.props?.["data-bp-inline-preview"] === "__overview__")).toBeDefined();
+    expect(textOf(headPill())).toContain("▾ 收起沙盘：sandbox-v1");
+
+    // before /state lands the resolver still yields a usable stub instead of throwing
+    const stub = internals.resolvePreviewItem({}, "ghost-v9");
+    expect(stub).toEqual({ versionId: "ghost-v9", filePath: "", label: "ghost-v9" });
+
+    // image-format versions embed as <img> (already-open sections render on mount too)
+    internals.store.set({
+      blueprint: {
+        version: 7, title: "图版工程", overview: "", principles: [], previewVersionId: "",
+        nodes: [{ id: "sec-img", title: "图版", summary: "截图型原型。", previewVersionId: "shot-v1" }],
+        scratchpad: [],
+      },
+      previews: {
+        currentVersionId: "shot-v1", approvedVersionId: null,
+        versions: [{ versionId: "shot-v1", filePath: "preview/shot.png", label: "截图" }],
+      },
+      inlinePreviewSections: { "sec-img": true },
+    });
+    const imgTree = tree();
+    const bpPanel = find(imgTree, (n) => n.props?.["data-dsh-panel-id"] === "blueprint");
+    expect(find(bpPanel, (n) => n.props?.["data-bp-inline-preview"] === "sec-img")).toBeDefined();
+    expect(find(bpPanel, (n) => n.type === "img" && n.props?.className === "wb-preview-img")).toBeDefined();
+    expect(find(bpPanel, (n) => n.type === "iframe")).toBeUndefined();
   });
 
   it("tracks coordinator.presence silently, toggles preview feedback input, and exposes rework on review/done mini-tickets only", () => {

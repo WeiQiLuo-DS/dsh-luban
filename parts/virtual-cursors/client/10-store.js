@@ -73,6 +73,7 @@ var store = (function () {
     openNoteSectionId: null,
     noteDrafts: {},
     collapsedSections: {},
+    inlinePreviewSections: {},
     preview: null,
     toast: null,
   };
