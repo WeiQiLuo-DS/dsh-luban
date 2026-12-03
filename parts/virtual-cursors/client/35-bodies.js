@@ -50,10 +50,31 @@ function previewBody(state) {
             type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
             onClick: function () { approvePreview(active.versionId); },
           }, "✓ 拍板定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
+            onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
+          }, "↩ 提意见"),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
           }) : null)),
+      state.previewFeedbackOpen ? h("div", { className: "wb-row" },
+        h("input", {
+          className: "wb-input", style: { flex: 1 }, "data-preview-feedback-input": "true",
+          value: state.previewFeedbackText || "", placeholder: "对当前原型哪儿不满意或要改？回车发给主控…",
+          onChange: function (e) { store.set({ previewFeedbackText: e.target.value }); },
+          onKeyDown: function (e) {
+            if (e && e.key === "Enter" && String(state.previewFeedbackText || "").trim()) {
+              sendPreviewFeedback(active.versionId, state.previewFeedbackText);
+            }
+          },
+        }),
+        h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link",
+          onClick: function () {
+            if (String(state.previewFeedbackText || "").trim()) sendPreviewFeedback(active.versionId, state.previewFeedbackText);
+          },
+        }, "发送给主控")) : null,
       !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("span", { className: "wb-muted" }, active.filePath),
         h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,

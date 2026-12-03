@@ -105,6 +105,10 @@ function resolveQuestion(questionId, answer) {
   });
 }
 
+function deliveryHint() {
+  return store.get().coordinatorOnline ? "（主控在线，已实时唤醒）" : "（已落盘暂存，主控重连后自动读取）";
+}
+
 function approvePreview(versionId) {
   if (!versionId || typeof fetch !== "function") return;
   callTool("wb_plan", { action: "preview", op: "approve", versionId: versionId }).then(function () {
@@ -114,10 +118,50 @@ function approvePreview(versionId) {
       message: "人类已在原型沙盘一键拍板定稿版本 " + versionId + "，请按定稿原型落盘或推进蓝图。",
     }).catch(function () {});
   }).then(function () {
-    flash("已拍板定稿版本 " + versionId + " 并通知主控");
+    flash("已拍板定稿版本 " + versionId + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("定稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function sendPreviewFeedback(versionId, text) {
+  var clean = String(text || "").trim();
+  if (!versionId || !clean || typeof fetch !== "function") return;
+  callTool("wb_sync", {
+    to: "@coordinator",
+    topic: "preview-feedback",
+    message: "人类对原型版本 " + versionId + " 提出意见：" + clean,
+  }).then(function () {
+    store.set({ previewFeedbackOpen: false, previewFeedbackText: "" });
+    flash("已发送原型修改意见" + deliveryHint());
+    loadState();
+  }).catch(function (err) {
+    flash("发送原型意见失败：" + String((err && err.message) || err));
+  });
+}
+
+function reworkTicket(ticketId, reason, onDone) {
+  var clean = String(reason || "").trim();
+  if (!ticketId || !clean || typeof fetch !== "function") return;
+  callTool("wb_ticket", { action: "rework", ticketId: ticketId, reason: clean }).then(function () {
+    return callTool("wb_sync", {
+      to: "@coordinator",
+      topic: "ticket-reworked",
+      message: "人类已将工单 " + ticketId + " 打回返工：" + clean,
+    }).catch(function () {});
+  }).then(function () {
+    var msg = "已将 " + ticketId + " 退回返工" + deliveryHint();
+    store.set({ notice: msg });
+    flash(msg);
+    loadState();
+    fetchTicketDetail(ticketId);
+    if (typeof onDone === "function") onDone(true);
+  }).catch(function (err) {
+    var msg = "打回返工失败：" + String((err && err.message) || err);
+    store.set({ notice: msg });
+    flash(msg);
+    if (typeof onDone === "function") onDone(false);
   });
 }
 
@@ -135,7 +179,7 @@ function adoptBlueprintDraft(draftId, nodeId, mode, title) {
     }).catch(function () {});
   }).then(function () {
     store.set({ openDraftPopoverId: null });
-    flash("已将草稿纳入蓝图并通知主控");
+    flash("已将草稿纳入蓝图" + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("操作草稿失败：" + String((err && err.message) || err));
@@ -164,7 +208,7 @@ function annotateBlueprintNode(nodeId, text) {
       message: "人类在蓝图章节 " + nodeId + " 添加了批注：" + clean,
     }).catch(function () {});
   }).then(function () {
-    flash("已保存蓝图批注并通知主控");
+    flash("已保存蓝图批注" + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("添加批注失败：" + String((err && err.message) || err));

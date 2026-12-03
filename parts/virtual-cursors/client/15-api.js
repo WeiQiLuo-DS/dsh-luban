@@ -4,7 +4,7 @@ var SSE_EVENT_NAMES = [
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -153,6 +153,7 @@ function loadState() {
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
+    if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });

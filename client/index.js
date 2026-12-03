@@ -398,6 +398,9 @@ var store = (function () {
     compareLeftId: null,
     compareRightId: null,
     miniTicket: null,
+    coordinatorOnline: false,
+    previewFeedbackOpen: false,
+    previewFeedbackText: "",
     openDraftPopoverId: null,
     openNoteSectionId: null,
     noteDrafts: {},
@@ -482,12 +485,16 @@ var store = (function () {
     if (raw.previews && typeof raw.previews === "object") next.previews = raw.previews;
     if (raw.blueprint && typeof raw.blueprint === "object") next.blueprint = raw.blueprint;
     if (Array.isArray(raw.questions)) next.questions = raw.questions;
+    if (type === "coordinator.presence") {
+      next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
+    }
     if (
       type !== "agent.cursor" &&
       type !== "ticket.draft.field" &&
       type !== "surface.changed" &&
       type !== "surface.cursor" &&
-      type !== "surface.draft"
+      type !== "surface.draft" &&
+      type !== "coordinator.presence"
     ) {
       var summary = raw.summary || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");
@@ -549,7 +556,7 @@ var SSE_EVENT_NAMES = [
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -698,6 +705,7 @@ function loadState() {
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
+    if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });
@@ -934,6 +942,10 @@ function resolveQuestion(questionId, answer) {
   });
 }
 
+function deliveryHint() {
+  return store.get().coordinatorOnline ? "（主控在线，已实时唤醒）" : "（已落盘暂存，主控重连后自动读取）";
+}
+
 function approvePreview(versionId) {
   if (!versionId || typeof fetch !== "function") return;
   callTool("wb_plan", { action: "preview", op: "approve", versionId: versionId }).then(function () {
@@ -943,10 +955,50 @@ function approvePreview(versionId) {
       message: "人类已在原型沙盘一键拍板定稿版本 " + versionId + "，请按定稿原型落盘或推进蓝图。",
     }).catch(function () {});
   }).then(function () {
-    flash("已拍板定稿版本 " + versionId + " 并通知主控");
+    flash("已拍板定稿版本 " + versionId + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("定稿失败：" + String((err && err.message) || err));
+  });
+}
+
+function sendPreviewFeedback(versionId, text) {
+  var clean = String(text || "").trim();
+  if (!versionId || !clean || typeof fetch !== "function") return;
+  callTool("wb_sync", {
+    to: "@coordinator",
+    topic: "preview-feedback",
+    message: "人类对原型版本 " + versionId + " 提出意见：" + clean,
+  }).then(function () {
+    store.set({ previewFeedbackOpen: false, previewFeedbackText: "" });
+    flash("已发送原型修改意见" + deliveryHint());
+    loadState();
+  }).catch(function (err) {
+    flash("发送原型意见失败：" + String((err && err.message) || err));
+  });
+}
+
+function reworkTicket(ticketId, reason, onDone) {
+  var clean = String(reason || "").trim();
+  if (!ticketId || !clean || typeof fetch !== "function") return;
+  callTool("wb_ticket", { action: "rework", ticketId: ticketId, reason: clean }).then(function () {
+    return callTool("wb_sync", {
+      to: "@coordinator",
+      topic: "ticket-reworked",
+      message: "人类已将工单 " + ticketId + " 打回返工：" + clean,
+    }).catch(function () {});
+  }).then(function () {
+    var msg = "已将 " + ticketId + " 退回返工" + deliveryHint();
+    store.set({ notice: msg });
+    flash(msg);
+    loadState();
+    fetchTicketDetail(ticketId);
+    if (typeof onDone === "function") onDone(true);
+  }).catch(function (err) {
+    var msg = "打回返工失败：" + String((err && err.message) || err);
+    store.set({ notice: msg });
+    flash(msg);
+    if (typeof onDone === "function") onDone(false);
   });
 }
 
@@ -964,7 +1016,7 @@ function adoptBlueprintDraft(draftId, nodeId, mode, title) {
     }).catch(function () {});
   }).then(function () {
     store.set({ openDraftPopoverId: null });
-    flash("已将草稿纳入蓝图并通知主控");
+    flash("已将草稿纳入蓝图" + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("操作草稿失败：" + String((err && err.message) || err));
@@ -993,7 +1045,7 @@ function annotateBlueprintNode(nodeId, text) {
       message: "人类在蓝图章节 " + nodeId + " 添加了批注：" + clean,
     }).catch(function () {});
   }).then(function () {
-    flash("已保存蓝图批注并通知主控");
+    flash("已保存蓝图批注" + deliveryHint());
     loadState();
   }).catch(function (err) {
     flash("添加批注失败：" + String((err && err.message) || err));
@@ -1731,10 +1783,31 @@ function previewBody(state) {
             type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
             onClick: function () { approvePreview(active.versionId); },
           }, "✓ 拍板定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          h("button", {
+            type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
+            onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
+          }, "↩ 提意见"),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
           }) : null)),
+      state.previewFeedbackOpen ? h("div", { className: "wb-row" },
+        h("input", {
+          className: "wb-input", style: { flex: 1 }, "data-preview-feedback-input": "true",
+          value: state.previewFeedbackText || "", placeholder: "对当前原型哪儿不满意或要改？回车发给主控…",
+          onChange: function (e) { store.set({ previewFeedbackText: e.target.value }); },
+          onKeyDown: function (e) {
+            if (e && e.key === "Enter" && String(state.previewFeedbackText || "").trim()) {
+              sendPreviewFeedback(active.versionId, state.previewFeedbackText);
+            }
+          },
+        }),
+        h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link",
+          onClick: function () {
+            if (String(state.previewFeedbackText || "").trim()) sendPreviewFeedback(active.versionId, state.previewFeedbackText);
+          },
+        }, "发送给主控")) : null,
       !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("span", { className: "wb-muted" }, active.filePath),
         h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
@@ -2022,11 +2095,19 @@ function ticketMiniWindow(state) {
   var d = mt.data || {};
   var meta = d.meta || {};
   var colLabel = COL_LABELS[d.column] || "工单";
+  var canRework = d.column === "in-review" || d.column === "done";
   var effPrefix = String(mt.customPrefix || "").trim() || mt.prefix || "用户追加";
   var submitAppend = function () {
     if (!String(mt.note || "").trim() || mt.sending) return;
     setMt({ sending: true });
     interveneTicket(mt.ticketId, mt.note, effPrefix, function (ok) {
+      setMt(ok ? { sending: false, note: "" } : { sending: false });
+    });
+  };
+  var submitRework = function () {
+    if (!String(mt.note || "").trim() || mt.sending) return;
+    setMt({ sending: true });
+    reworkTicket(mt.ticketId, mt.note, function (ok) {
       setMt(ok ? { sending: false, note: "" } : { sending: false });
     });
   };
@@ -2099,7 +2180,12 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-tone": "link",
         disabled: mt.sending ? true : undefined,
         onClick: submitAppend,
-      }, mt.sending ? "推送中…" : "追加并推送"))),
+      }, mt.sending ? "推送中…" : "追加并推送"),
+      canRework ? h("button", {
+        type: "button", className: "wb-btn", "data-mini-rework": "true",
+        disabled: mt.sending ? true : undefined,
+        onClick: submitRework,
+      }, "↩ 打回返工") : null)),
   h("div", {
     className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
     onPointerDown: function (e) { startResizeMini(mt, e); },

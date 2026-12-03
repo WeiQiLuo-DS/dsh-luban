@@ -66,6 +66,9 @@ var store = (function () {
     compareLeftId: null,
     compareRightId: null,
     miniTicket: null,
+    coordinatorOnline: false,
+    previewFeedbackOpen: false,
+    previewFeedbackText: "",
     openDraftPopoverId: null,
     openNoteSectionId: null,
     noteDrafts: {},
@@ -150,12 +153,16 @@ var store = (function () {
     if (raw.previews && typeof raw.previews === "object") next.previews = raw.previews;
     if (raw.blueprint && typeof raw.blueprint === "object") next.blueprint = raw.blueprint;
     if (Array.isArray(raw.questions)) next.questions = raw.questions;
+    if (type === "coordinator.presence") {
+      next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
+    }
     if (
       type !== "agent.cursor" &&
       type !== "ticket.draft.field" &&
       type !== "surface.changed" &&
       type !== "surface.cursor" &&
-      type !== "surface.draft"
+      type !== "surface.draft" &&
+      type !== "coordinator.presence"
     ) {
       var summary = raw.summary || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");

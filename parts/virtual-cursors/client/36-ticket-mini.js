@@ -105,11 +105,19 @@ function ticketMiniWindow(state) {
   var d = mt.data || {};
   var meta = d.meta || {};
   var colLabel = COL_LABELS[d.column] || "工单";
+  var canRework = d.column === "in-review" || d.column === "done";
   var effPrefix = String(mt.customPrefix || "").trim() || mt.prefix || "用户追加";
   var submitAppend = function () {
     if (!String(mt.note || "").trim() || mt.sending) return;
     setMt({ sending: true });
     interveneTicket(mt.ticketId, mt.note, effPrefix, function (ok) {
+      setMt(ok ? { sending: false, note: "" } : { sending: false });
+    });
+  };
+  var submitRework = function () {
+    if (!String(mt.note || "").trim() || mt.sending) return;
+    setMt({ sending: true });
+    reworkTicket(mt.ticketId, mt.note, function (ok) {
       setMt(ok ? { sending: false, note: "" } : { sending: false });
     });
   };
@@ -182,7 +190,12 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-btn", "data-tone": "link",
         disabled: mt.sending ? true : undefined,
         onClick: submitAppend,
-      }, mt.sending ? "推送中…" : "追加并推送"))),
+      }, mt.sending ? "推送中…" : "追加并推送"),
+      canRework ? h("button", {
+        type: "button", className: "wb-btn", "data-mini-rework": "true",
+        disabled: mt.sending ? true : undefined,
+        onClick: submitRework,
+      }, "↩ 打回返工") : null)),
   h("div", {
     className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
     onPointerDown: function (e) { startResizeMini(mt, e); },

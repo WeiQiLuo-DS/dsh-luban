@@ -199,6 +199,8 @@ type Internals = {
       previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
       capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
       miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } } | null;
+      events: unknown[];
+      coordinatorOnline?: boolean;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -1024,5 +1026,49 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     const settingsPanel = find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "workbench.settings");
     expect(find(settingsPanel, (n) => n.props?.["data-save-config"] === "true")).toBeDefined();
     expect(textOf(settingsPanel)).not.toContain("保存并发数");
+  });
+
+  it("tracks coordinator.presence silently, toggles preview feedback input, and exposes rework on review/done mini-tickets only", () => {
+    const { FakeEventSource, internals, tree } = mountOverlay();
+    const beforeEvents = internals.store.get().events.length;
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "coordinator.presence", coordinatorWatching: true, coordinatorOnline: true }),
+    });
+    expect((internals.store.get() as unknown as { coordinatorOnline?: boolean }).coordinatorOnline).toBe(true);
+    expect(internals.store.get().events.length).toBe(beforeEvents);
+
+    internals.store.set({
+      previews: {
+        currentVersionId: "v1",
+        approvedVersionId: "v1",
+        versions: [{ versionId: "v1", filePath: ".workbench/preview/v1.html", label: "初版" }],
+      },
+      selectedPreviewId: "v1",
+    });
+    internals.openPanel("prototype-preview", { pinned: true });
+    const fbBtn = find(tree(), (n) => n.props?.["data-preview-feedback-btn"] === "true");
+    expect(fbBtn).toBeDefined();
+    expect(find(tree(), (n) => n.props?.["data-preview-feedback-input"] === "true")).toBeUndefined();
+    (fbBtn!.props!.onClick as () => void)();
+    expect(find(tree(), (n) => n.props?.["data-preview-feedback-input"] === "true")).toBeDefined();
+
+    // Mini window omits rework during in-progress and exposes it on in-review / done
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0001", tab: "feed", loading: false,
+        data: { ticketId: "T-0001", column: "in-progress", meta: {}, timeline: [], liveFeed: [] },
+        error: null, prefix: "用户追加", customPrefix: "", note: "", sending: false,
+      },
+    });
+    expect(find(tree(), (n) => n.props?.["data-mini-rework"] === "true")).toBeUndefined();
+
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0001", tab: "review", loading: false,
+        data: { ticketId: "T-0001", column: "in-review", meta: {}, timeline: [], liveFeed: [] },
+        error: null, prefix: "用户追加", customPrefix: "", note: "按钮点不动", sending: false,
+      },
+    });
+    expect(find(tree(), (n) => n.props?.["data-mini-rework"] === "true")).toBeDefined();
   });
 });

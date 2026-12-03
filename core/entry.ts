@@ -195,6 +195,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         model: r.runtime.model ?? null,
       })),
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
+      coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
       timelineTail: chassis.timeline.readAll().slice(-40),
     };
   };

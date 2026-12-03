@@ -404,6 +404,8 @@ describe("webServer bridge", () => {
       panels: [{ panelId: "task-board" }],
       cursors: {},
       liveDraft: null,
+      coordinatorWatching: false,
+      coordinatorOnline: false,
     });
 
     const parts = makeResponse();
@@ -516,6 +518,53 @@ describe("webServer bridge", () => {
     for (const fn of listeners) fn("surface.changed", { panels: [] }, "ws-a");
     expect(evA.body()).toContain("surface.changed");
     expect(evB.body()).not.toContain("surface.changed");
+    abort.abort();
+    bridge.dispose();
+  });
+
+  it("tracks /events?role=coordinator presence, broadcasts coordinator.presence to UI clients, and keeps external butler client-neutral", async () => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    const clientCounts: number[] = [];
+    const reqClose: Record<string, Array<() => void>> = { ui: [], coord: [] };
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(abort.signal).deps,
+      onClientsChanged: (n) => clientCounts.push(n),
+    });
+
+    const uiReq = { method: "GET", url: `${API_PREFIX}/events`, on: (_ev: string, fn: () => void) => { reqClose.ui.push(fn); } };
+    const coordReq = { method: "GET", url: `${API_PREFIX}/events?role=coordinator`, on: (_ev: string, fn: () => void) => { reqClose.coord.push(fn); } };
+    const uiRes = makeResponse();
+    const coordRes = makeResponse();
+
+    await host.routes.get(`${API_PREFIX}/events`)!(uiReq, uiRes.res);
+    expect(clientCounts.at(-1)).toBe(1);
+
+    await host.routes.get(`${API_PREFIX}/events`)!(coordReq, coordRes.res);
+    // Coordinator watcher does NOT inflate active UI browser client count
+    expect(clientCounts.at(-1)).toBe(1);
+    expect(uiRes.body()).toContain("event: coordinator.presence");
+    expect(uiRes.body()).toContain('"coordinatorOnline":true');
+
+    const stOn = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), stOn.res);
+    expect(JSON.parse(stOn.body())).toMatchObject({ coordinatorWatching: true, coordinatorOnline: true });
+
+    reqClose.coord.forEach((fn) => fn());
+    expect(uiRes.body()).toContain('"coordinatorOnline":false');
+    const stOff = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), stOff.res);
+    expect(JSON.parse(stOff.body())).toMatchObject({ coordinatorWatching: false, coordinatorOnline: false });
+
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const wbSrc = readFileSync(resolve(process.cwd(), "scripts", "wb.mjs"), "utf8");
+    const whSrc = readFileSync(resolve(process.cwd(), "loader", "web-handlers.js"), "utf8");
+    expect(wbSrc).toContain('"external:client"');
+    expect(wbSrc).not.toContain('"external:antigravity"');
+    expect(whSrc).toContain('"external:client"');
+    expect(whSrc).not.toContain('"external:antigravity"');
+
     abort.abort();
     bridge.dispose();
   });

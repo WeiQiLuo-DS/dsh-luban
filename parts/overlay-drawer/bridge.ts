@@ -112,13 +112,44 @@ export function mountWebServerBridge(
   if (typeof webServer?.register !== "function") {
     throw new TypeError("mountWebServerBridge requires webServer.register");
   }
-  const clients = new Map<Res, string>();
+  const clients = new Map<Res, { wsKey: string; isCoordinator: boolean }>();
   const disposers: Array<() => void> = [];
   let unsubscribe: (() => void) | void;
   let stopped = false;
 
+  const isCoordinatorWatching = (wsKey: string): boolean => {
+    for (const c of clients.values()) {
+      if (c.isCoordinator && (!wsKey || !c.wsKey || c.wsKey === wsKey)) return true;
+    }
+    return false;
+  };
+
+  const computeOnline = (raw: unknown, wsKey: string): { coordinatorWatching: boolean; coordinatorOnline: boolean } => {
+    const rec = isRecord(raw) ? raw : {};
+    const watching = isCoordinatorWatching(wsKey);
+    const coordSid = typeof rec.coordinatorSessionId === "string" ? rec.coordinatorSessionId.trim() : "";
+    let hasNative = coordSid.length > 0 && !coordSid.startsWith("external:");
+    if (!hasNative && isRecord(rec.sessions)) {
+      hasNative = Object.entries(rec.sessions).some(([sid, b]) =>
+        isRecord(b) && b.roleId === "coordinator" && !sid.startsWith("external:"));
+    }
+    return { coordinatorWatching: watching, coordinatorOnline: watching || hasNative };
+  };
+
+  const broadcastPresence = (wsKey: string): void => {
+    const watching = isCoordinatorWatching(wsKey);
+    const frame = `event: coordinator.presence\ndata: ${json({ event: "coordinator.presence", coordinatorWatching: watching, coordinatorOnline: watching })}\n\n`;
+    for (const [client, meta] of clients.entries()) {
+      if (meta.isCoordinator) continue;
+      if (wsKey && meta.wsKey && wsKey !== meta.wsKey) continue;
+      client.write?.(frame);
+    }
+  };
+
   const notifyCount = () => {
-    try { deps.onClientsChanged?.(clients.size); } catch { /* ignore */ }
+    let uiCount = 0;
+    for (const c of clients.values()) if (!c.isCoordinator) uiCount += 1;
+    try { deps.onClientsChanged?.(uiCount); } catch { /* ignore */ }
   };
 
   const stop = (): void => {
@@ -148,8 +179,8 @@ export function mountWebServerBridge(
       const name = event.replace(/[^a-zA-Z0-9_.-]/g, "") || "message";
       const data = isRecord(payload) && typeof payload.event !== "string" ? { event: name, ...payload } : payload;
       const frame = `event: ${name}\ndata: ${json(data)}\n\n`;
-      for (const [client, clientWsKey] of clients.entries()) {
-        if (eventWsKey && clientWsKey && eventWsKey !== clientWsKey) continue;
+      for (const [client, meta] of clients.entries()) {
+        if (eventWsKey && meta.wsKey && eventWsKey !== meta.wsKey) continue;
         client.write?.(frame);
       }
     });
@@ -169,12 +200,20 @@ export function mountWebServerBridge(
     res.setHeader?.("cache-control", "no-cache, no-transform");
     res.setHeader?.("connection", "keep-alive");
     if (stopped) { res.end?.(); return; }
-    const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(parseUrl(req)) : "";
-    clients.set(res, wsKey);
+    const url = parseUrl(req);
+    const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
+    const isCoordinator = url.searchParams.get("role") === "coordinator";
+    clients.set(res, { wsKey, isCoordinator });
     notifyCount();
     res.write?.("retry: 1000\n\n");
     ensureEvents();
-    const drop = (): void => { clients.delete(res); notifyCount(); };
+    if (isCoordinator) broadcastPresence(wsKey);
+    const drop = (): void => {
+      const prev = clients.get(res);
+      if (!clients.delete(res)) return;
+      notifyCount();
+      if (prev?.isCoordinator) broadcastPresence(prev.wsKey);
+    };
     req.on?.("close", drop);
     res.on?.("close", drop);
   };
@@ -193,7 +232,14 @@ export function mountWebServerBridge(
   };
 
   const entries: Array<[string, (req: Req, res: Res) => unknown, "exact" | "prefix"]> = [
-    ["/state", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.getState(req, parseUrl(req))); }, "exact"],
+    ["/state", async (req, res) => {
+      if (!allow(req, res, "GET")) return;
+      const url = parseUrl(req);
+      const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
+      const raw = await deps.getState(req, url);
+      const body = isRecord(raw) ? { ...raw, ...computeOnline(raw, wsKey) } : raw;
+      sendJson(res, 200, body);
+    }, "exact"],
     ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }, "exact"],
     ["/surface", postRoute(deps.handleSurface), "exact"],
     ["/events", eventsHandler, "exact"],

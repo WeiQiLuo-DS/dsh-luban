@@ -5,6 +5,7 @@ import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } fr
 import { type SpawnContext } from "./spawn.ts";
 import {
   wakeCoordinatorOnConflict,
+  wakeCoordinatorOnHumanSync,
   wakeCoordinatorOnQuestionResolved,
   wakeCoordinatorOnReview,
   type WakeContext,
@@ -220,13 +221,13 @@ export class SessionOrchestrator {
   }
 
   handleWorktreeConflict(payload: unknown): Promise<boolean> {
-    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
-    return this.serialized(() => wakeCoordinatorOnConflict(payload, this.wakeContext()));
+    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnConflict(payload, this.wakeContext()));
   }
-
   handleQuestionResolved(payload: unknown): Promise<boolean> {
-    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
-    return this.serialized(() => wakeCoordinatorOnQuestionResolved(payload, this.wakeContext()));
+    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnQuestionResolved(payload, this.wakeContext()));
+  }
+  handleAgentSync(payload: unknown): Promise<boolean> {
+    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnHumanSync(payload, this.wakeContext()));
   }
 
   startWatching(): void { /* Event-driven; no polling interval. */ }

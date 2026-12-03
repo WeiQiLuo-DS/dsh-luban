@@ -715,4 +715,34 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     expect(wakes3.at(-1)?.allDone).toBe(true);
     expect(fake.sent.filter((m) => m.sessionId === "external:antigravity")).toHaveLength(0);
   });
+
+  it("wakes coordinator on human agent.sync to @coordinator and ignores non-human/self syncs", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    // Non-human actors or non-coordinator targets must be ignored
+    await ctx.engine.handleAgentSync({ id: "s1", seq: 1, actor: "coordinator", to: "@coordinator", topic: "t", summary: "ignore self" });
+    await ctx.engine.handleAgentSync({ id: "s2", seq: 2, actor: "worker.dev", to: "@coordinator", topic: "t", summary: "ignore worker" });
+    await ctx.engine.handleAgentSync({ id: "s3", seq: 3, actor: "user", to: "@qa", topic: "t", summary: "ignore qa target" });
+    expect(ctx.emitted.filter((e) => e.event === "coordinator.wake")).toHaveLength(0);
+
+    // Human feedback addressed to @coordinator wakes host session via queue + emits coordinator.wake(human.feedback)
+    const woke = await ctx.engine.handleAgentSync({
+      id: "s4",
+      seq: 4,
+      actor: "user",
+      to: "@coordinator",
+      topic: "preview-feedback",
+      summary: "请把沙盘里的按钮间距再放宽一点",
+    });
+    expect(woke).toBe(true);
+    const wakes = ctx.emitted.filter((e) => e.event === "coordinator.wake");
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0].payload).toMatchObject({ kind: "human.feedback", urgency: "attention", topic: "preview-feedback" });
+    expect(fake.sent.at(-1)).toMatchObject({ sessionId: "host-1", mode: "queue" });
+    expect(fake.sent.at(-1)?.content).toContain("请把沙盘里的按钮间距再放宽一点");
+  });
 });

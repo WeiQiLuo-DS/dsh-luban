@@ -59,7 +59,7 @@ function countBoardColumns(ticketsRoot: string): {
 
 async function emitAndDeliverWake(
   ctx: WakeContext,
-  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved",
+  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved" | "human.feedback",
   urgency: WakeUrgency,
   fields: Record<string, unknown> & { summary: string },
   mode: "queue" | "steer",
@@ -172,4 +172,30 @@ export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: W
     `请立即按此人类裁决继续推进（派单、开闸、返工或调整蓝图）。`,
   ].join("\n").slice(0, 900);
   return emitAndDeliverWake(ctx, "question.resolved", "attention", { questionId: qid, answer, ...(ticketId ? { ticketId } : {}), summary: msg }, "steer");
+}
+
+export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeContext): Promise<boolean> {
+  if (!payload || typeof payload !== "object") return false;
+  const rec = payload as Record<string, unknown>;
+  const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+  if (!summary) return false;
+  const actorRaw = typeof rec.actor === "string" ? rec.actor.trim() : "";
+  const actor = actorRaw.toLowerCase();
+  if (actor !== "user" && actor !== "human" && actor !== "ui") return false;
+  const sessionId = ctx.store.getHostSessionId();
+  if (!sessionId || actor === sessionId.toLowerCase()) return false;
+  const to = typeof rec.to === "string" ? rec.to.trim().replace(/^@+/, "").toLowerCase() : "";
+  if (to !== "coordinator" && to !== sessionId.toLowerCase()) return false;
+  const topic = typeof rec.topic === "string" && rec.topic.trim() ? rec.topic.trim() : "feedback";
+  const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip(summary, 40)}`;
+  if (ctx.wokenKeys.has(key)) return false;
+  ctx.wokenKeys.add(key);
+  const msg = `[DSH 工作台 · 人类反馈 | ${topic}]\n${clip(summary, 500)}`;
+  return emitAndDeliverWake(ctx, "human.feedback", "attention", {
+    topic,
+    actor: actorRaw || "user",
+    ...(typeof rec.seq === "number" ? { seq: rec.seq } : {}),
+    rawSummary: summary,
+    summary: msg,
+  }, "queue");
 }

@@ -6,11 +6,15 @@
  * zero-polling SSE `watch` blocker aligned with Tier-B milestone notifications.
  */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+
+function defaultActor() {
+  return process.env.WB_CLIENT_ID?.trim() || process.env.DSH_WORKBENCH_ACTOR?.trim() || "external:client";
+}
 
 function resolveEndpointFile() {
   const explicitHome = process.env.DSH_WORKBENCH_HOME?.trim();
@@ -38,7 +42,7 @@ function readEndpoint(apiOverride) {
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
 }
 
-const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help"]);
+const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor"]);
 
 function parseCli(argv) {
   const positional = [];
@@ -84,7 +88,7 @@ async function reqJson(apiBase, path, ws, method = "GET", body) {
   return json;
 }
 
-async function callTool(apiBase, ws, name, args, actor = "external:antigravity") {
+async function callTool(apiBase, ws, name, args, actor = defaultActor()) {
   return reqJson(apiBase, "/tool", ws, "POST", {
     name,
     args,
@@ -136,7 +140,62 @@ function formatStatus(s) {
   return lines.join("\n");
 }
 
-function shouldWake(eventName, data, watchAll) {
+function cursorPathFor(ws) {
+  return join(ws, ".workbench", "watch-cursor.json");
+}
+
+function readCursor(ws) {
+  try {
+    const raw = JSON.parse(readFileSync(cursorPathFor(ws), "utf8"));
+    return raw && typeof raw === "object" ? raw : null;
+  } catch { return null; }
+}
+
+function writeCursor(ws, patch) {
+  try {
+    const file = cursorPathFor(ws);
+    mkdirSync(dirname(file), { recursive: true });
+    const prev = readCursor(ws) || {};
+    writeFileSync(file, `${JSON.stringify({ ...prev, ...patch }, null, 2)}\n`, "utf8");
+  } catch { /* ignore */ }
+}
+
+function isHumanActor(actor) {
+  const a = String(actor || "").trim().toLowerCase();
+  return a === "user" || a === "human" || a === "ui";
+}
+
+function maxTimelineSeq(tail) {
+  if (!Array.isArray(tail)) return 0;
+  let max = 0;
+  for (const ev of tail) if (typeof ev?.seq === "number" && ev.seq > max) max = ev.seq;
+  return max;
+}
+
+function isWakeTimelineEvent(ev, actor) {
+  if (!ev || ev.actor === actor) return false;
+  if (ev.kind === "sync") {
+    const to = String(ev.to || "").trim().replace(/^@+/, "").toLowerCase();
+    return isHumanActor(ev.actor) && (to === "coordinator" || to === actor.toLowerCase());
+  }
+  if (ev.kind === "question") return true;
+  if (ev.kind === "ticket") {
+    if (ev.data?.verdict) return true;
+    return ev.data?.action === "rework" && isHumanActor(ev.actor);
+  }
+  return false;
+}
+
+function shouldWake(eventName, data, watchAll, actor, lastPreviewApprovedId) {
+  if (data && typeof data === "object" && data.actor === actor) return false;
+  if (eventName === "agent.sync") {
+    const to = String(data?.to || "").trim().replace(/^@+/, "").toLowerCase();
+    if (!isHumanActor(data?.actor) || (to !== "coordinator" && to !== String(actor || "").toLowerCase())) return false;
+    if (data?.topic === "preview-approved" && lastPreviewApprovedId && String(data?.summary || "").includes(lastPreviewApprovedId)) {
+      return false;
+    }
+    return true;
+  }
   if (watchAll) {
     return eventName === "coordinator.wake" || eventName === "qa.reviewed" || eventName === "preview.approved" || eventName === "question.opened" || eventName === "question.resolved" || eventName === "worktree.conflict";
   }
@@ -146,10 +205,46 @@ function shouldWake(eventName, data, watchAll) {
   return eventName === "preview.approved" || eventName === "question.opened" || eventName === "question.resolved";
 }
 
-function watchEvents(apiBase, ws, opts) {
+async function fetchLatestTail(apiBase, ws) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 1500);
+  try {
+    const res = await fetch(withWs(apiBase, "/state", ws), { signal: ctrl.signal });
+    if (!res.ok) return [];
+    const s = await res.json();
+    return Array.isArray(s?.timelineTail) ? s.timelineTail : [];
+  } catch { return []; }
+  finally { clearTimeout(t); }
+}
+
+async function watchEvents(apiBase, ws, opts, actor) {
+  const tail = await fetchLatestTail(apiBase, ws);
+  const headSeq = maxTimelineSeq(tail);
+  const saved = readCursor(ws);
+  let sinceSeq = null;
+  if (opts["reset-cursor"]) {
+    writeCursor(ws, { lastSeq: headSeq });
+    sinceSeq = headSeq;
+  } else if (opts.since !== undefined && opts.since !== true) {
+    sinceSeq = Number(opts.since) || 0;
+  } else if (saved && typeof saved.lastSeq === "number") {
+    sinceSeq = saved.lastSeq;
+  } else {
+    writeCursor(ws, { lastSeq: headSeq });
+    sinceSeq = headSeq;
+  }
+
+  const unread = tail.filter((ev) => typeof ev?.seq === "number" && ev.seq > sinceSeq && isWakeTimelineEvent(ev, actor));
+  if (unread.length > 0) {
+    writeCursor(ws, { lastSeq: Math.max(sinceSeq, headSeq) });
+    console.log(JSON.stringify({ event: "catchup", count: unread.length, events: unread }, null, 2));
+    return;
+  }
+
   return new Promise((resolveWatch) => {
     let woke = false;
-    const url = new URL(withWs(apiBase, "/events", ws));
+    const eventsPath = "/events?role=coordinator";
+    const url = new URL(withWs(apiBase, eventsPath, ws));
     const transport = url.protocol === "https:" ? https : http;
     const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
     let timer;
@@ -171,6 +266,20 @@ function watchEvents(apiBase, ws, opts) {
         reconnectTimer = undefined;
         if (!woke) connect();
       }, wait);
+    };
+
+    const finishWake = async (effectiveName, data) => {
+      woke = true;
+      cleanup();
+      const latestTail = await fetchLatestTail(apiBase, ws);
+      const nextSeq = Math.max(sinceSeq, typeof data?.seq === "number" ? data.seq : 0, maxTimelineSeq(latestTail));
+      writeCursor(ws, {
+        lastSeq: nextSeq,
+        ...(effectiveName === "preview.approved" && data?.versionId ? { lastPreviewApprovedId: String(data.versionId) } : {}),
+      });
+      console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
+      resolveWatch();
+      process.exit(0);
     };
 
     const connect = () => {
@@ -201,12 +310,9 @@ function watchEvents(apiBase, ws, opts) {
             let data;
             try { data = JSON.parse(dataLines.join("\n")); } catch { data = { raw: dataLines.join("\n") }; }
             const effectiveName = data?.event || evName;
-            if (shouldWake(effectiveName, data, Boolean(opts.all))) {
-              woke = true;
-              console.log(JSON.stringify({ event: effectiveName, data }, null, 2));
-              cleanup();
-              resolveWatch();
-              process.exit(0);
+            const lastApproved = readCursor(ws)?.lastPreviewApprovedId;
+            if (!woke && shouldWake(effectiveName, data, Boolean(opts.all), actor, lastApproved)) {
+              void finishWake(effectiveName, data);
             }
           }
         });
@@ -239,7 +345,7 @@ async function main() {
     return;
   }
   const ws = flags.workspace ? resolve(String(flags.workspace)) : process.cwd();
-  const actor = typeof flags.actor === "string" && flags.actor.trim() ? flags.actor.trim() : "external:antigravity";
+  const actor = typeof flags.actor === "string" && flags.actor.trim() ? flags.actor.trim() : defaultActor();
   const { apiBase, pid } = readEndpoint(typeof flags.api === "string" ? flags.api : undefined);
 
   if (cmd === "bind") {
@@ -424,7 +530,7 @@ async function main() {
     return;
   }
   if (cmd === "watch") {
-    await watchEvents(apiBase, ws, flags);
+    await watchEvents(apiBase, ws, flags, actor);
     return;
   }
   throw new Error(`Unknown command: ${cmd}`);

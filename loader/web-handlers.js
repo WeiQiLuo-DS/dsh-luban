@@ -150,7 +150,7 @@ export function createWebServerHandlers({
       const kernel = entry.loader.getKernel();
       if (rt) kernel?.getChassis?.()?.registerRuntime?.(rt);
       const sid = isExternal
-        ? (rawSid || "external:antigravity")
+        ? (rawSid || "external:client")
         : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
       if (!isExternal) setLastHostSessionId(sid);
       pool.bindSessionWorkspace(sid, wsDir);
