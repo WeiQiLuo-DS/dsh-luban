@@ -67,6 +67,8 @@ function runtimeRecord() {
     hostCtx: hostCtx,
     Overlay: Overlay,
     SettingsSection: SettingsSection,
+    loadState: loadState,
+    loadParts: loadParts,
     connectEvents: connectEvents,
     disconnectEvents: disconnectEvents,
     disposeRuntime: disposeRuntime,

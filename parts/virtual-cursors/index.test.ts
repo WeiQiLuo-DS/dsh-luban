@@ -1031,6 +1031,64 @@ describe("in-place 0.1s bundle hot swap (T-0011)", () => {
     ).toHaveLength(2);
   });
 
+  it("keeps an open blueprint note draft across the swap and the following loadState repaint", async () => {
+    const { loaded, nextHash } = swapHarness();
+    const internals = loaded.internals;
+    internals.store.set({
+      blueprint: {
+        version: 2,
+        updatedAt: "",
+        title: "返工回归",
+        overview: "",
+        principles: [],
+        previewVersionId: "",
+        nodes: [{ id: "node-1", title: "热换芯节点", summary: "批注输入框归属本节" }],
+        scratchpad: [],
+      },
+      openNoteSectionId: "node-1",
+      noteDrafts: { "node-1": "HOTSWAP_DRAFT" },
+      collapsedSections: { "node-2": true },
+      openDraftPopoverId: "node-1",
+      boardGroupBy: "node",
+    });
+    internals.openPanel("blueprint", { pinned: true });
+
+    const inputOf = () => find(loaded.tree(), (node) => node.props?.["data-bp-note-input"] === "node-1");
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    loaded.FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ event: "client.reload", clientBundleHash: nextHash }),
+    });
+    await flush();
+    await flush();
+
+    const live = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(live.hash).toBe(nextHash);
+    // Every user-visible input/expansion key must survive the swap itself…
+    expect(live.store.get().openNoteSectionId).toBe("node-1");
+    expect(live.store.get().noteDrafts).toEqual({ "node-1": "HOTSWAP_DRAFT" });
+    expect(live.store.get().collapsedSections).toEqual({ "node-2": true });
+    expect(live.store.get().openDraftPopoverId).toBe("node-1");
+    expect(live.store.get().boardGroupBy).toBe("node");
+    // …and a stale transient lock must NOT be carried into the new instance.
+    expect(live.store.get().busyId).toBeNull();
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    // The next poll used to repaint from an empty store and unmount the input: it must not.
+    live.loadState();
+    await flush();
+    await flush();
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    live.loadState();
+    await flush();
+    await flush();
+    const input = inputOf();
+    expect(input).toBeDefined();
+    expect(input?.props?.value).toBe("HOTSWAP_DRAFT");
+    expect(live.store.get().openNoteSectionId).toBe("node-1");
+  });
+
   it("records a throttled passive user-activity clock for the double-idle restart gate", () => {
     const { loaded } = swapHarness();
     const internals = loaded.internals;

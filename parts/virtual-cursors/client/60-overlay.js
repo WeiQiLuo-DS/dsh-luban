@@ -12,11 +12,13 @@ function useStoreTick() {
   return currentStore().get();
 }
 
-var HOT_SWAP_STATE_KEYS = [
-  "panels", "zTop", "capsulePos", "drawerOpen", "selectedPreviewId", "inlinePreviewSections",
-  "miniTicket", "autoJumpCoordinator", "sessionId", "workspaceDir", "catalog", "parts", "roles",
-  "tickets", "ticketsSnapshot", "previews", "blueprint", "questions", "clientBridge",
-];
+/*
+ * Transient locks that must NOT cross a swap: carrying a stale "busy"/"dragging" flag into the
+ * new instance would freeze its UI until something else cleared it. Everything else in the
+ * store is user-visible state (open windows, drafts, expanded sections, popovers) and is carried
+ * over wholesale — a hand-maintained whitelist is exactly how a note draft gets dropped.
+ */
+var HOT_SWAP_SKIP_KEYS = { busyId: 1, bridgeBusy: 1, manualLoading: 1, capsuleDragging: 1, dragging: 1, resizing: 1 };
 
 /** Tear this bundle instance down without touching the DOM the new instance is about to own. */
 function disposeRuntime() {
@@ -35,13 +37,25 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
   var patch = {};
   var snap = snapshot && typeof snapshot === "object" ? snapshot : null;
   if (snap) {
-    for (var i = 0; i < HOT_SWAP_STATE_KEYS.length; i += 1) {
-      var key = HOT_SWAP_STATE_KEYS[i];
-      if (snap[key] !== undefined && snap[key] !== null) patch[key] = snap[key];
+    var keys = Object.keys(snap);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (HOT_SWAP_SKIP_KEYS[key] === 1) continue;
+      if (snap[key] === undefined) continue;
+      patch[key] = snap[key];
     }
   }
   patch.catalogLoaded = true;
   store.set(patch);
+  /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
+  if (patch.toast) {
+    if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} }
+    if (typeof setTimeout === "function") {
+      toastTimer = setTimeout(function () { store.set({ toast: null }); }, 2400);
+    }
+  } else {
+    toastTimer = null;
+  }
   ensureStyle();
   if (prevHostCtx && typeof prevHostCtx.get === "function") {
     setHostContext(prevHostCtx);
