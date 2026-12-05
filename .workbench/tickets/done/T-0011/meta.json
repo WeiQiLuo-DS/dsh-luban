@@ -1,0 +1,15 @@
+{
+  "ticketId": "T-0011",
+  "nodeId": "hot-swap-and-dropin-parts",
+  "title": "前后端0.1s双热换芯底座：client-bundle原地热更、loader薄壳指纹与wb.mjs跨端口自愈",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-05T15:53:25.468Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0011/ticket.md",
+  "workDir": "<workspace>\\.worktrees\\slot-6",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-6",
+  "workerSessionId": "session-81c93add-42aa-48dc-a7fc-922c0ce43537",
+  "branch": "worktree/T-0011",
+  "reworkCount": 2
+}

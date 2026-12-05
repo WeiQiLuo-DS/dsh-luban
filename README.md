@@ -113,7 +113,7 @@ wb_ticket  action: "quick"
 
 中文社区常见困境：买不到海外官方 API，但手里有各种订阅客户端或支持 **ACP（Agent Client Protocol）** 的本地 CLI
 （如 `agy acp --stdio`、任意 `xxx acp`）。工作台内置**零依赖通用 ACP JSON-RPC 2.0 over stdio 路由槽**，
-通过 DSH 原生 `ctx.llm.registerAdapter` 把它接进模型下拉框：
+直接把它挂进 DSH 原生的模型下拉框：
 
 - 原生图片多模态看图；
 - 白盒思考与工具进度流式写入 DSH 折叠区；

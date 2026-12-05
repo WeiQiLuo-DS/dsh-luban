@@ -1,0 +1,18 @@
+{
+  "ticketId": "T-0012",
+  "nodeId": "hot-swap-and-dropin-parts",
+  "title": "第15零件host-reloader：双空闲静默自重启、防抢焦点脚本、交接续连与文档对齐",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-05T15:53:25.489Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0012/ticket.md",
+  "dependsOn": [
+    "T-0011"
+  ],
+  "workDir": "<workspace>\\.worktrees\\slot-7",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-7",
+  "workerSessionId": "session-bc7f6fd6-05aa-47d2-90ca-2e3058c39383",
+  "branch": "worktree/T-0012",
+  "reworkCount": 3
+}
