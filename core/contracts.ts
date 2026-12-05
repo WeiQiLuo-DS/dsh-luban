@@ -295,6 +295,8 @@ export interface WorkbenchChassis {
   readonly timeline: TimelineReaderWriter;
   registerPanel: (panel: PanelProvider) => void;
   registerRole: (role: RoleProvider) => void;
+  /** Drop a hot-loaded custom role so a deleted role stops appearing in state and menus. */
+  unregisterRole?: (roleId: string) => void;
   registerRuntime?: (driver: AgentRuntimeDriver) => void;
   registerIsolation: (driver: IsolationDriver) => void;
   registerKnowledge: (source: KnowledgeSource) => void;

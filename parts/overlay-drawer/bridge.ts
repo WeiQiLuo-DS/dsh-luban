@@ -53,6 +53,7 @@ const ALL_SSE_EVENTS = [
   "session.bound",
   "session.spawned",
   "session.failed",
+  "role.updated",
 ];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

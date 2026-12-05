@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PartDefinition, PartEnv, RoleProvider, WorkbenchChassis } from "../../core/contracts.ts";
+import { customRoleDirs, mountRoleTool } from "./role-tool.ts";
 const MAX_RULES = 8;
 const CATEGORIES = ["coordinator", "worker", "qa"] as const;
 type Category = (typeof CATEGORIES)[number];
@@ -212,7 +213,7 @@ function assertRole(value: unknown): asserts value is RoleProvider {
   assertStringArray(role.rules, "Role.rules");
   for (const field of ["knowledgeMounts", "workflowSteps"] as const) if (role[field] !== undefined) assertStringArray(role[field], `Role.${field}`);
 }
-function safeRoleId(id: string): string {
+export function safeRoleId(id: string): string {
   const safe = id.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
   if (!safe || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safe)) throw new Error(`Role id "${id}" cannot be written to a safe file name`);
   return safe;
@@ -276,14 +277,20 @@ export const roleConfinementPart: PartDefinition = {
   name: "角色边界与工具封闭",
   summary: "可继承角色体系，通过 DSH 原生 tools.restrict 物理隔离主控/执行/QA 权限，并禁止执行层直接弹窗打扰人类。",
   requires: [],
-  provides: ["role:builtin", "role:custom", "role:confinement", "tool:confinement"],
+  provides: ["role:builtin", "role:custom", "role:confinement", "tool:confinement", "tool:wb_role"],
   standalone: true,
   mount(chassis: WorkbenchChassis, env: PartEnv) {
     for (const role of BUILTIN_ROLES) chassis.registerRole(role);
-    try {
-      for (const role of loadRolesFromDir(join(env.homeDir, "roles"))) chassis.registerRole(role);
-    } catch (error) {
-      chassis.emit?.("role-confinement:custom-load-error", { message: error instanceof Error ? error.message : String(error) });
+    for (const rolesDir of customRoleDirs(env)) {
+      try {
+        for (const role of loadRolesFromDir(rolesDir)) chassis.registerRole(role);
+      } catch (error) {
+        chassis.emit?.("role-confinement:custom-load-error", {
+          dir: rolesDir,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
+    mountRoleTool(chassis, env);
   },
 };

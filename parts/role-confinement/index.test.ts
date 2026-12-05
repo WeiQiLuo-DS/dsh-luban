@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { RoleProvider, WorkbenchChassis } from "../../core/contracts.ts";
+import type { PartEnv, RoleProvider, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 import {
   BUILTIN_ROLES,
   applyRoleConfinement,
@@ -375,5 +375,171 @@ describe("roleConfinementPart.mount", () => {
     expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox"]);
     expect(events).toHaveLength(1);
     expect((events[0] as [string])[0]).toBe("role-confinement:custom-load-error");
+  });
+});
+
+describe("wb_role role workshop", () => {
+  function roleChassis() {
+    const roles = new Map<string, RoleProvider>();
+    const tools = new Map<string, WorkbenchToolDef>();
+    const events: Array<[string, unknown]> = [];
+    const chassis = {
+      signal: new AbortController().signal,
+      timeline: {} as WorkbenchChassis["timeline"],
+      registerPanel: () => {},
+      registerRole: (role: RoleProvider) => {
+        roles.set(role.id, role);
+      },
+      unregisterRole: (roleId: string) => {
+        roles.delete(roleId);
+      },
+      registerIsolation: () => {},
+      registerKnowledge: () => {},
+      registerTool: (tool: WorkbenchToolDef) => {
+        tools.set(tool.name, tool);
+      },
+      unregisterTool: (name: string) => {
+        tools.delete(name);
+      },
+      emit: (event: string, payload: unknown) => events.push([event, payload]),
+      on: () => () => {},
+      getPanels: () => [],
+      getRoles: () => [...roles.values()],
+      getIsolations: () => [],
+      getKnowledgeSources: () => [],
+      getTools: () => [...tools.values()],
+    } as unknown as WorkbenchChassis;
+    return { chassis, roles, tools, events };
+  }
+
+  async function mountWorkshop(root: string, homeDir: string) {
+    const ctx = roleChassis();
+    const env: PartEnv = { workspaceDir: root, homeDir, config: {} };
+    await roleConfinementPart.mount(ctx.chassis, env);
+    const tool = ctx.tools.get("wb_role");
+    if (!tool) throw new Error("wb_role was not registered");
+    return {
+      ...ctx,
+      env,
+      tool,
+      run: (args: Record<string, unknown>) => tool.execute(args, { role: "coordinator", workspaceDir: root }),
+    };
+  }
+
+  it("registers wb_role for the coordinator and loads both role directories", async () => {
+    const root = tempRoot();
+    const homeDir = join(root, "home");
+    saveCustomRole(join(homeDir, "roles"), makeRole("worker.global", { extends: "worker.research" }));
+    saveCustomRole(join(root, ".workbench", "roles"), makeRole("worker.local", { extends: "worker.dev" }));
+
+    const mounted = await mountWorkshop(root, homeDir);
+
+    expect(roleConfinementPart.provides).toContain("tool:wb_role");
+    expect(mounted.tool.roles).toEqual(["coordinator"]);
+    expect([...mounted.roles.keys()]).toEqual([
+      "coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.global", "worker.local",
+    ]);
+
+    const listed = (await mounted.run({ action: "list" })) as {
+      ok: boolean;
+      roles: Array<{ id: string; builtin: boolean; extends?: string }>;
+    };
+    expect(listed.ok).toBe(true);
+    expect(listed.roles.find((role) => role.id === "worker.local")?.builtin).toBe(false);
+    expect(listed.roles.find((role) => role.id === "worker.local")?.extends).toBe("worker.dev");
+    expect(listed.roles.find((role) => role.id === "worker.dev")?.builtin).toBe(true);
+  });
+
+  it("saves an inheriting worker role with the forced no-ask guard and emits role.updated", async () => {
+    const root = tempRoot();
+    const homeDir = join(root, "home");
+    const mounted = await mountWorkshop(root, homeDir);
+
+    const saved = (await mounted.run({
+      action: "save",
+      id: "worker.lit",
+      name: "论文文献速读员",
+      extends: "worker.dev",
+      workflowSteps: "检索 -> 提炼 -> 出对比卡",
+      promptInjection: "只给文献检索与 PDF 工具",
+    })) as { ok: boolean; path: string };
+
+    expect(saved.ok).toBe(true);
+    expect(saved.path).toBe(join(root, ".workbench", "roles", "worker.lit.json"));
+    const raw = JSON.parse(readFileSync(saved.path, "utf8")) as RoleProvider;
+    expect(raw.extends).toBe("worker.dev");
+    expect(raw.category).toBe("worker");
+    expect(raw.runtime.isolation).toBe("git-worktree");
+    expect(raw.tools.deny).toEqual(
+      expect.arrayContaining(["ask_user_question", "ask_user", "ask_question", "user_questions"]),
+    );
+    expect(raw.workflowSteps).toEqual(["检索", "提炼", "出对比卡"]);
+    expect(raw.runtime.preCheck).toBeUndefined();
+    expect(raw.promptInjection).toBe("只给文献检索与 PDF 工具");
+    expect(raw.rules.length).toBeLessThanOrEqual(8);
+    expect(mounted.roles.has("worker.lit")).toBe(true);
+    expect(resolveRole("worker.lit", [...mounted.roles.values()]).workflowSteps).toEqual(["检索", "提炼", "出对比卡"]);
+    expect(mounted.events.at(-1)?.[0]).toBe("role.updated");
+    expect((mounted.events.at(-1)?.[1] as { roleId: string; scope: string }).roleId).toBe("worker.lit");
+    expect((mounted.events.at(-1)?.[1] as { scope: string }).scope).toBe("workspace");
+  });
+
+  it("writes global-scope roles under <home>/roles and keeps the qa guard", async () => {
+    const root = tempRoot();
+    const homeDir = join(root, "home");
+    const mounted = await mountWorkshop(root, homeDir);
+
+    const saved = (await mounted.run({
+      action: "save",
+      id: "qa.lit",
+      name: "文献验收",
+      category: "qa",
+      scope: "global",
+    })) as { path: string };
+
+    expect(saved.path).toBe(join(homeDir, "roles", "qa.lit.json"));
+    const raw = JSON.parse(readFileSync(saved.path, "utf8")) as RoleProvider;
+    expect(raw.category).toBe("qa");
+    expect(raw.tools.deny).toEqual(expect.arrayContaining(["ask_user_question"]));
+    // 未显式给话术时用中性派生文案，绝不快照父类提示词。
+    expect(raw.promptInjection).toContain("角色边界内");
+    expect(raw.qaHint).toContain("核验文献验收");
+  });
+
+  it("rejects builtin overrides, unknown parents, self/cyclic inheritance, and bad categories", async () => {
+    const root = tempRoot();
+    const mounted = await mountWorkshop(root, join(root, "home"));
+
+    await expect(mounted.run({ action: "save", id: "worker.dev" })).rejects.toThrow(/内置基础角色/);
+    await expect(mounted.run({ action: "save", id: "worker.x", extends: "ghost" })).rejects.toThrow(/Unknown role/);
+    await expect(mounted.run({ action: "save", id: "worker.x", category: "intern" })).rejects.toThrow(/类别/);
+
+    await mounted.run({ action: "save", id: "worker.y" });
+    await expect(mounted.run({ action: "save", id: "worker.y", extends: "worker.y" })).rejects.toThrow(/自身/);
+
+    await mounted.run({ action: "save", id: "worker.a", extends: "worker.dev" });
+    await mounted.run({ action: "save", id: "worker.b", extends: "worker.a" });
+    await expect(mounted.run({ action: "save", id: "worker.a", extends: "worker.b" })).rejects.toThrow(/Circular/);
+    await expect(mounted.run({ action: "explode" })).rejects.toThrow(/不支持的动作/);
+  });
+
+  it("deletes only custom roles: file removed, role unregistered, builtins protected", async () => {
+    const root = tempRoot();
+    const mounted = await mountWorkshop(root, join(root, "home"));
+    await mounted.run({ action: "save", id: "worker.lit", name: "速读" });
+    const file = join(root, ".workbench", "roles", "worker.lit.json");
+    expect(existsSync(file)).toBe(true);
+
+    const deleted = (await mounted.run({ action: "delete", id: "worker.lit" })) as { ok: boolean; removed: string[] };
+    expect(deleted.ok).toBe(true);
+    expect(deleted.removed).toEqual([file]);
+    expect(existsSync(file)).toBe(false);
+    expect(mounted.roles.has("worker.lit")).toBe(false);
+    expect(mounted.events.at(-1)?.[0]).toBe("role.updated");
+    expect((mounted.events.at(-1)?.[1] as { action: string }).action).toBe("delete");
+
+    await expect(mounted.run({ action: "delete", id: "worker.dev" })).rejects.toThrow(/严禁删除内置/);
+    await expect(mounted.run({ action: "delete", id: "worker.ghost" })).rejects.toThrow(/未知角色/);
+    await expect(mounted.run({ action: "delete" })).rejects.toThrow(/需要 id/);
   });
 });

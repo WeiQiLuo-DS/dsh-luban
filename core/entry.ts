@@ -13,7 +13,7 @@ import { worktreeIsolationPart } from "../parts/worktree-isolation/index.ts";
 import { pythonRuntimePart } from "../parts/python-runtime/index.ts";
 import { knowledgeVaultPart } from "../parts/knowledge-vault/index.ts";
 import { temporalPulsePart } from "../parts/temporal-pulse/index.ts";
-import { roleConfinementPart, resolveRole, applyRoleConfinement } from "../parts/role-confinement/index.ts";
+import { roleConfinementPart, BUILTIN_ROLES, resolveRole, applyRoleConfinement } from "../parts/role-confinement/index.ts";
 import { blueprintBoardPart } from "../parts/blueprint-board/index.ts";
 import { blackboxQaPart } from "../parts/blackbox-qa/index.ts";
 import {
@@ -74,6 +74,7 @@ const BRIDGE_EVENTS = [
   "session.failed",
   "dropin.changed",
   "bridge.updated",
+  "role.updated",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -197,6 +198,14 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         icon: r.icon,
         color: r.color,
         model: r.runtime.model ?? null,
+        ...(r.extends ? { extends: r.extends } : {}),
+        isolation: r.runtime.isolation,
+        preCheck: r.runtime.preCheck ?? [],
+        tools: r.tools,
+        workflowSteps: r.workflowSteps ?? [],
+        knowledgeMounts: r.knowledgeMounts ?? [],
+        qaHint: r.qaHint,
+        builtin: BUILTIN_ROLES.some((builtin) => builtin.id === r.id),
       })),
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
