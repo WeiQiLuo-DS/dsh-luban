@@ -140,6 +140,21 @@ type Registration = {
   factory: (require: (name: string) => unknown) => Record<string, unknown>;
 };
 
+/** Shape of one `clientBridge.targets` entry contributed by parts/client-bridge. */
+type BridgeTargetFixture = {
+  id: string;
+  name: string;
+  actor: string;
+  detected: boolean;
+  skillDir: string;
+  status: "linked" | "unlinked" | "modified";
+  managed: boolean;
+  version?: number;
+  files: { skill: boolean; script: boolean };
+  extras: string[];
+  reason: string;
+};
+
 const childrenOf = (node: VNode): unknown[] => {
   if (Array.isArray(node.children)) return node.children;
   const nested = node.props?.children;
@@ -210,6 +225,15 @@ type Internals = {
       showRoleWorkshop?: boolean;
       showRoleForm?: boolean;
       roleForm?: Record<string, string>;
+      coordinatorSessionId?: string;
+      clientBridge?: { targets: BridgeTargetFixture[]; wakePrompt: string };
+      manualOpen?: boolean;
+      manualData?: { sections?: Array<{ id: string; title: string; summary: string; steps: string[] }>; markdown?: string } | null;
+      manualLoading?: boolean;
+      manualError?: string | null;
+      customSkillDir?: string;
+      bridgeBusy?: string;
+      bridgeCardOpen?: boolean;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -507,7 +531,9 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const settingsTree = injected[1].component();
     expect(settingsTree.props?.["data-dsh-workbench-settings"]).toBe("true");
     expect(textOf(settingsTree)).toContain("DSH 工作台（V2 可拆装多代理底板）");
-    expect(textOf(settingsTree)).toContain("一键绑定当前工程为主控");
+    // 减法对齐: no prominent bind button in the settings page; only a status line by default.
+    expect(textOf(settingsTree)).toContain("主控：尚未绑定");
+    expect(find(settingsTree, (node) => node.props?.["data-bind-switch-back"] === "true")).toBeUndefined();
     expect(find(settingsTree, (node) => node.props?.["data-max-concurrent-workers"] === "true")).toBeDefined();
     expect(find(settingsTree, (node) => node.props?.["data-refresh-models"] === "true")).toBeDefined();
     expect(setIntervalCalls).toEqual([]);
@@ -1443,5 +1469,295 @@ describe("role workshop in the settings section (T-0006)", () => {
     expect(source).toContain("data-role-workshop");
     expect(source).toContain("data-role-delete");
     expect(source).toContain("data-role-field");
+  });
+});
+
+describe("client bridge dual entry: drawer floating window + settings card (T-0007)", () => {
+  const bridgeTargets: BridgeTargetFixture[] = [
+    {
+      id: "antigravity", name: "Antigravity", actor: "external:antigravity", detected: true,
+      skillDir: "C:/Users/hp/.gemini/config/skills/dsh-workbench", status: "linked", managed: true, version: 1,
+      files: { skill: true, script: true }, extras: [], reason: "受管门铃完整",
+    },
+    {
+      id: "claude-code", name: "Claude Code", actor: "external:claude-code", detected: true,
+      skillDir: "C:/Users/hp/.claude/skills/dsh-workbench", status: "unlinked", managed: false,
+      files: { skill: false, script: false }, extras: [], reason: "尚未接入",
+    },
+    {
+      id: "codex-cli", name: "Codex CLI", actor: "external:codex", detected: false,
+      skillDir: "C:/Users/hp/.codex/skills/dsh-workbench", status: "unlinked", managed: false,
+      files: { skill: false, script: false }, extras: [], reason: "未检测到本机目录",
+    },
+    {
+      id: "opencode", name: "OpenCode", actor: "external:opencode", detected: false,
+      skillDir: "C:/Users/hp/.config/opencode/skills/dsh-workbench", status: "unlinked", managed: false,
+      files: { skill: false, script: false }, extras: [], reason: "未检测到本机目录",
+    },
+    {
+      id: "workspace-agents", name: "当前工程通用 (.agents/skills)", actor: "external:client", detected: true,
+      skillDir: "E:/proj/.agents/skills/dsh-workbench", status: "modified", managed: false,
+      files: { skill: false, script: false }, extras: ["my-notes.md"], reason: "目录里存在非托管文件",
+    },
+  ];
+
+  const manualPayload = {
+    ok: true,
+    workspaceDir: "E:/proj",
+    apiBase: "http://127.0.0.1:10977/api/workbench-v2",
+    wakePrompt: "用 dsh-workbench 接管当前项目并开启后台监听",
+    sections: [
+      { id: "quickstart", title: "30 秒看懂工作台", summary: "胶囊抽屉是总入口。", steps: ["点右下角胶囊"] },
+      { id: "blueprint-sandbox", title: "大工程：沙盘与活蓝图怎么配合", summary: "终态归沙盘，机制归蓝图。", steps: ["先做原型拍板"] },
+      { id: "quick-ticket", title: "日常一句话快单怎么甩", summary: "一句话就是一张单。", steps: ["wb_ticket action=quick"] },
+      { id: "client-bridge", title: "跨端外接怎么一键闭环", summary: "写受管门铃即可遥控。", steps: ["wb_bridge action=link"] },
+      { id: "dropin-part", title: "怎么丢一个单文件给工作台长出新工具", summary: "丢进 .workbench/parts/ 即可。", steps: ["export default 一个对象"] },
+    ],
+    tools: ["wb_surface", "wb_ticket"],
+    roles: ["coordinator", "worker.dev"],
+    panels: ["prototype-preview", "client-bridge"],
+    markdown: "# DSH Workbench v2 · 内置活说明书\n\n## 1. 30 秒看懂工作台",
+    generatedAt: "2026-12-05T03:00:00.000Z",
+  };
+
+  const bridgeStatePayload = (coordinatorSessionId: string | null = "external:antigravity") => ({
+    panels: [
+      { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "🏔" },
+      { id: "client-bridge", title: "跨端大脑触手", group: "plugin", icon: "🔌", whenToShow: "一键接入外部客户端", size: { w: 520, h: 480 } },
+    ],
+    clientBridge: { targets: bridgeTargets, wakePrompt: "用 dsh-workbench 接管当前项目并开启后台监听" },
+    coordinatorSessionId,
+    roles: [],
+    parts: [],
+  });
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const mountBridge = (options: Parameters<typeof loadOverlay>[0] = {}) => {
+    const loaded = loadOverlay({ statePayload: bridgeStatePayload(), ...options });
+    const React = {
+      createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
+        type,
+        props: { ...(props ?? {}) },
+        children,
+      }),
+      useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+      useEffect: (fn: () => unknown) => {
+        fn();
+      },
+    };
+    const mod = loaded.registration.factory(() => React);
+    const components: Record<string, () => VNode> = {};
+    const apply = mod.apply as (ctx: Record<string, unknown>) => unknown;
+    apply({
+      slots: {
+        register(meta: Record<string, unknown>, component: () => VNode) {
+          components[String(meta.name)] = component;
+          return "mounted";
+        },
+        inject(_slot: string, fn: () => unknown) {
+          return typeof fn === "function" ? fn() : fn;
+        },
+      },
+    });
+    const tree = components["shell.overlay"];
+    if (!tree) throw new Error("shell.overlay was never injected");
+    return { ...loaded, internals: mod.__internals as unknown as Internals, tree, settings: () => components["settings.section"]() };
+  };
+
+  const idsOf = (node: unknown) =>
+    collect(node, (n) => typeof n.props?.["data-bridge-target"] === "string").map((n) => String(n.props!["data-bridge-target"]));
+
+  it("renders the tile in the drawer's external-plugin group and opens the bridge floating window", async () => {
+    const mounted = mountBridge();
+    mounted.internals.loadState();
+    await flush();
+    expect(mounted.internals.store.get().clientBridge?.targets).toHaveLength(5);
+
+    (find(mounted.tree(), (n) => n.props?.["data-dsh-workbench-capsule"] === "true")!.props!.onClick as () => void)();
+    const tile = find(mounted.tree(), (n) => n.props?.["data-dsh-tile"] === "client-bridge");
+    expect(tile).toBeDefined();
+    expect(textOf(tile)).toContain("跨端大脑触手");
+
+    (tile!.props!.onClick as () => void)();
+    const panel = find(mounted.tree(), (n) => n.props?.["data-dsh-panel-id"] === "client-bridge");
+    expect(panel).toBeDefined();
+    expect(panel?.props?.["data-dsh-workbench-panel"]).toBe("true");
+    expect(find(panel, (n) => n.props?.["data-bridge-root"] === "true")?.props?.["data-bridge-compact"]).toBe("false");
+    expect(idsOf(panel)).toEqual(["antigravity", "claude-code", "codex-cli", "opencode", "workspace-agents"]);
+
+    const text = textOf(panel);
+    expect(text).toContain("🔌 跨端大脑触手");
+    expect(text).toContain("✓ 已接入 v1");
+    expect(text).toContain("本机已检出");
+    expect(text).toContain("未安装");
+    expect(text).toContain("⚠ 含手动修改");
+    expect(text).toContain("C:/Users/hp/.claude/skills/dsh-workbench");
+    expect(text).toContain("用 dsh-workbench 接管当前项目并开启后台监听");
+    expect(text).toContain("✓ 绝不静默偷写");
+    expect(text).toContain("✓ 绝不修改私有配置/二进制");
+    expect(text).toContain("✓ 受管标记校验、1 键 0 残留收回");
+    expect(find(panel, (n) => n.props?.["data-bridge-target"] === "antigravity")?.props?.["data-linked"]).toBe("true");
+    expect(find(panel, (n) => n.props?.["data-bridge-target"] === "workspace-agents")?.props?.["data-modified"]).toBe("true");
+    expect(find(panel, (n) => n.props?.["data-bridge-warn"] === "workspace-agents")).toBeDefined();
+    expect(find(panel, (n) => n.props?.["data-bridge-force"] === "workspace-agents")).toBeDefined();
+    expect(find(panel, (n) => n.props?.["data-bridge-force"] === "antigravity")).toBeUndefined();
+  });
+
+  it("renders the same bridge from the settings card and opens it from a collapsed entry", async () => {
+    const mounted = mountBridge();
+    mounted.internals.loadState();
+    await flush();
+
+    const collapsed = mounted.settings();
+    const root = find(collapsed, (n) => n.props?.["data-bridge-root"] === "true");
+    expect(root?.props?.["data-bridge-compact"]).toBe("true");
+    expect(find(collapsed, (n) => n.props?.["data-bridge-grid"] === "true")).toBeUndefined();
+    const expand = find(collapsed, (n) => n.props?.["data-bridge-expand"] === "true");
+    expect(expand).toBeDefined();
+
+    (expand!.props!.onClick as () => void)();
+    const expanded = mounted.settings();
+    const settingsGrid = find(expanded, (n) => n.props?.["data-bridge-grid"] === "true");
+    expect(settingsGrid).toBeDefined();
+    expect(find(expanded, (n) => n.props?.["data-bridge-collapse"] === "true")).toBeDefined();
+
+    mounted.internals.openPanel("client-bridge", { pinned: true });
+    const panel = find(mounted.tree(), (n) => n.props?.["data-dsh-panel-id"] === "client-bridge");
+    // 双入口同源：两处渲染出完全相同的目标集合与顺序
+    expect(idsOf(expanded)).toEqual(idsOf(panel));
+  });
+
+  it("loads /manual lazily on first expand and renders five scenario cards plus the markdown", async () => {
+    const manualCalls: string[] = [];
+    const mounted = mountBridge({
+      fetchImpl: (url) => {
+        if (String(url).includes("/manual")) {
+          manualCalls.push(String(url));
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(manualPayload) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bridgeStatePayload()) });
+      },
+    });
+    mounted.internals.loadState();
+    await flush();
+    mounted.internals.openPanel("client-bridge", { pinned: true });
+
+    const toggle = () => find(mounted.tree(), (n) => n.props?.["data-bridge-manual-toggle"] === "true")!;
+    (toggle().props!.onClick as () => void)();
+    expect(mounted.internals.store.get().manualOpen).toBe(true);
+    await flush();
+    expect(manualCalls).toEqual(["/api/workbench-v2/manual"]);
+
+    const panel = find(mounted.tree(), (n) => n.props?.["data-dsh-panel-id"] === "client-bridge");
+    const cards = collect(panel, (n) => typeof n.props?.["data-manual-card"] === "string");
+    expect(cards).toHaveLength(5);
+    const text = textOf(panel);
+    for (const title of [
+      "30 秒看懂工作台",
+      "大工程：沙盘与活蓝图怎么配合",
+      "日常一句话快单怎么甩",
+      "跨端外接怎么一键闭环",
+      "怎么丢一个单文件给工作台长出新工具",
+    ]) expect(text).toContain(title);
+    expect(textOf(find(panel, (n) => n.props?.["data-bridge-manual-markdown"] === "true"))).toContain("# DSH Workbench v2");
+
+    // collapse + reopen reuses the cached kernel snapshot: no second /manual round-trip
+    (toggle().props!.onClick as () => void)();
+    expect(mounted.internals.store.get().manualOpen).toBe(false);
+    (toggle().props!.onClick as () => void)();
+    await flush();
+    expect(manualCalls).toHaveLength(1);
+  });
+
+  it("calls wb_bridge link / unlink / force and routes a custom skills directory", async () => {
+    const toolPosts: Array<Record<string, unknown>> = [];
+    const mounted = mountBridge({
+      fetchImpl: (url, init) => {
+        if (String(url).includes("/tool")) {
+          toolPosts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, status: "linked", message: "已发放" }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bridgeStatePayload()) });
+      },
+    });
+    mounted.internals.loadState();
+    await flush();
+    mounted.internals.openPanel("client-bridge", { pinned: true });
+    const click = (predicate: (n: VNode) => boolean) => {
+      (find(mounted.tree(), predicate)!.props!.onClick as () => void)();
+    };
+
+    click((n) => n.props?.["data-bridge-action"] === "link" && n.props?.["data-bridge-target-id"] === "claude-code");
+    await flush();
+    expect(toolPosts[0]).toMatchObject({ name: "wb_bridge", role: "coordinator", args: { action: "link", targetId: "claude-code" } });
+    expect((toolPosts[0].args as Record<string, unknown>).force).toBeUndefined();
+
+    click((n) => n.props?.["data-bridge-action"] === "unlink" && n.props?.["data-bridge-target-id"] === "antigravity");
+    await flush();
+    expect(toolPosts[1]).toMatchObject({ args: { action: "unlink", targetId: "antigravity" } });
+
+    click((n) => n.props?.["data-bridge-force"] === "workspace-agents");
+    await flush();
+    expect(toolPosts[2]).toMatchObject({ args: { action: "link", targetId: "workspace-agents", force: true } });
+
+    mounted.internals.store.set({ customSkillDir: "E:/proj/.agents/skills/dsh-workbench" });
+    click((n) => n.props?.["data-bridge-custom-action"] === "link");
+    await flush();
+    expect(toolPosts[3]).toMatchObject({
+      args: { action: "link", targetId: "custom", customDir: "E:/proj/.agents/skills/dsh-workbench" },
+    });
+    expect(mounted.internals.store.get().customSkillDir).toBe("");
+    expect(mounted.fetchCalls.filter((call) => call.url.includes("/tool"))).toHaveLength(4);
+  });
+
+  it("offers a forced switch-back only while an external client holds the coordinator seat", async () => {
+    const bindPosts: Array<Record<string, unknown>> = [];
+    const external = mountBridge({
+      fetchImpl: (url, init) => {
+        if (String(url).includes("/bind")) {
+          bindPosts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, sessionId: "sess-native" }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bridgeStatePayload("external:antigravity")) });
+      },
+    });
+    external.internals.loadState();
+    await flush();
+    expect(textOf(external.settings())).toContain("主控：外部客户端接管（antigravity）");
+    expect(textOf(external.settings())).not.toContain("一键绑定当前工程为主控");
+    const back = find(external.settings(), (n) => n.props?.["data-bind-switch-back"] === "true");
+    expect(back).toBeDefined();
+    (back!.props!.onClick as () => void)();
+    await flush();
+    expect(bindPosts).toHaveLength(1);
+    expect(bindPosts[0].force).toBe(true);
+
+    const native = mountBridge({ statePayload: bridgeStatePayload("sess-native-1") });
+    native.internals.loadState();
+    await flush();
+    expect(textOf(native.settings())).toContain("主控：当前对话已接管");
+    expect(find(native.settings(), (n) => n.props?.["data-bind-switch-back"] === "true")).toBeUndefined();
+    expect(textOf(native.settings())).not.toContain("一键绑定当前工程为主控");
+  });
+
+  it("ships the bridge styles, the /manual endpoint, and an ES5 client fragment", () => {
+    const fragment = readFileSync(fileURLToPath(new URL("./client/37-client-bridge.js", import.meta.url)), "utf8");
+    expect(fragment).not.toMatch(/=>/);
+    expect(fragment).not.toMatch(/\bconst\b/);
+    expect(fragment).not.toMatch(/\blet\b/);
+    expect(fragment).not.toContain("`");
+    expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(240);
+    expect(fragment).toContain("clientBridgeBody");
+
+    const { source } = loadOverlay();
+    expect(source).toContain('manual: API + "/manual"');
+    expect(source).toContain(".wb-bridge-grid{");
+    expect(source).toContain(".wb-bridge-target[data-linked=true]");
+    expect(source).toContain(".wb-manual-drawer{");
+    expect(source).toContain("html[data-theme=dark] .wb-manual-drawer");
+    expect((source.match(/"bridge\.updated"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(source).toContain('callTool("wb_bridge"');
+    expect(source).toContain('if (id === "client-bridge") return clientBridgeBody(state, false)');
   });
 });

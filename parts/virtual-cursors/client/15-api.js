@@ -11,13 +11,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
+  "bridge.updated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -161,6 +162,15 @@ function loadState() {
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
+    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
+      patch.coordinatorSessionId = b.coordinatorSessionId || "";
+    }
+    if (b.clientBridge && typeof b.clientBridge === "object") {
+      patch.clientBridge = {
+        targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
+        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
+      };
+    }
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });
@@ -187,11 +197,12 @@ function togglePart(partId, enabled) {
     });
   }).catch(function (err) { store.set({ busyId: null, notice: "切换失败：" + String((err && err.message) || err) }); });
 }
-function bindCurrentProject() {
+function bindCurrentProject(force) {
   var ctx = activeContext();
   var payload = {};
   if (ctx.sessionId) payload.sessionId = ctx.sessionId;
   if (ctx.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
+  if (force === true) payload.force = true;
   store.set({ busyId: "__bind__", notice: "" });
   postJson(withContextQuery(URLS.bind), payload).then(function (res) {
     var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
