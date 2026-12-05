@@ -82,6 +82,16 @@ var store = (function () {
     autoJumpCoordinator: loadAutoJump(),
     preview: null,
     toast: null,
+    /* client-bridge (跨端大脑触手): detected external clients + collapsible live manual. */
+    clientBridge: { targets: [], wakePrompt: "" },
+    manualOpen: false,
+    manualData: null,
+    manualLoading: false,
+    manualError: null,
+    customSkillDir: "",
+    bridgeBusy: "",
+    bridgeCardOpen: false,
+    coordinatorSessionId: "",
   };
   var subs = [];
   function set(patch) {

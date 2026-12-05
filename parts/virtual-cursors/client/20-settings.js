@@ -19,6 +19,24 @@ function partRow(state, part) {
     }, on ? "停用" : "启用"));
 }
 
+/** Bind state at a glance; a prominent bind button was removed to avoid mis-clicks in bystander windows. */
+function bindStatusText(state) {
+  var sid = String(state.coordinatorSessionId || "");
+  if (!sid) return "主控：尚未绑定（外部客户端首次 bind 时自动接管）";
+  if (sid.indexOf("external:") === 0) return "主控：外部客户端接管（" + sid.slice("external:".length) + "）";
+  return "主控：当前对话已接管";
+}
+/** Only an external coordinator gets a compact "switch back to this conversation" link (force=true). */
+function coordinatorSwitchBack(state) {
+  var sid = String(state.coordinatorSessionId || "");
+  if (sid.indexOf("external:") !== 0) return null;
+  return h("button", {
+    type: "button", className: "wb-link wb-link-primary", "data-bind-switch-back": "true",
+    disabled: state.busyId === "__bind__", title: "以当前对话强制接管主控（POST /bind force=true）",
+    onClick: function () { bindCurrentProject(true); },
+  }, "切换回当前对话接管主控");
+}
+
 function controlsBody(state, expandedByDefault) {
   var parts = state.parts || [];
   var activeCount = parts.filter(function (p) { return p.status === "active"; }).length;
@@ -27,7 +45,8 @@ function controlsBody(state, expandedByDefault) {
   return h("div", { style: { display: "grid", gap: 10 } },
     h("div", { className: "wb-row" },
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
-      h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
+      h("span", { className: "wb-muted", "data-bind-status": "true" }, bindStatusText(state)),
+      coordinatorSwitchBack(state),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
       h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
@@ -55,6 +74,7 @@ function controlsBody(state, expandedByDefault) {
       })),
       h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
     roleWorkshopCard(state),
+    clientBridgeBody(state, true),
     h("div", null,
       !expandedByDefault
         ? h("button", {

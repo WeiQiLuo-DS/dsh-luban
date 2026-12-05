@@ -26,6 +26,7 @@ var URLS = {
   ticket: API + "/ticket",
   preview: API + "/preview",
   jumpCoordinator: API + "/jump-coordinator",
+  manual: API + "/manual",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -241,6 +242,7 @@ var CSS_TEXT = [
   ".wb-btn{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.72);color:var(--dsw-alias-label-primary,#1f2329);border-radius:999px;padding:4px 11px;font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap;transition:border-color .12s,background .12s}",
   ".wb-btn:hover{border-color:var(--dsw-alias-label-link,#3370ff);background:#fff}",
   ".wb-btn[data-tone=link]{border-color:var(--dsw-alias-label-link,#3370ff);color:var(--dsw-alias-label-link,#3370ff)}",
+  ".wb-btn[data-tone=warn]{border-color:rgba(217,119,6,.55);color:#d97706}",
   ".wb-btn:disabled{opacity:.55;cursor:default}",
   ".wb-input{width:100%;box-sizing:border-box;padding:5px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:7px;background:rgba(255,255,255,.75);color:inherit;font:inherit;font-size:12px;outline:none}",
   ".wb-input:focus{border-color:var(--dsw-alias-label-link,#3370ff);box-shadow:0 0 0 2px rgba(51,112,255,.14)}",
@@ -301,6 +303,33 @@ var CSS_TEXT = [
   ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;flex:1;min-height:220px;height:100%}",
   ".wb-compare-cell{display:flex;flex-direction:column;gap:4px;flex:1;min-height:220px;height:100%}",
   ".wb-question-bar{display:grid;gap:6px;padding:8px;border:1px solid rgba(217,119,6,.35);border-radius:8px;background:rgba(245,158,11,.08)}",
+  ".wb-bridge-root{display:grid;gap:9px}",
+  ".wb-bridge-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:7px}",
+  ".wb-bridge-target{display:grid;gap:5px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:9px;background:rgba(0,0,0,.02)}",
+  ".wb-bridge-target[data-linked=true]{border-color:rgba(22,163,74,.45);background:rgba(22,163,74,.06)}",
+  ".wb-bridge-target[data-modified=true]{border-color:rgba(217,119,6,.45);background:rgba(245,158,11,.07)}",
+  ".wb-bridge-target[data-detected=false]{opacity:.84}",
+  ".wb-bridge-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
+  ".wb-bridge-name{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}",
+  ".wb-bridge-badge{font-size:10px;font-weight:600;padding:1px 7px;border-radius:999px;background:rgba(100,106,115,.14);color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-bridge-badge[data-tone=ok]{background:rgba(22,163,74,.14);color:#16a34a}",
+  ".wb-bridge-badge[data-tone=det]{background:rgba(51,112,255,.12);color:var(--dsw-alias-label-link,#3370ff)}",
+  ".wb-bridge-badge[data-tone=warn]{background:rgba(217,119,6,.16);color:#d97706}",
+  ".wb-bridge-path{font-family:ui-monospace,Consolas,monospace;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-secondary,#646a73);word-break:break-all}",
+  ".wb-bridge-warn{font-size:10.5px;line-height:1.5;margin:0;padding:4px 7px;border-left:2px solid rgba(217,119,6,.7);background:rgba(245,158,11,.1);border-radius:0 6px 6px 0;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-bridge-actions{justify-content:flex-end}",
+  ".wb-bridge-custom,.wb-bridge-wake{display:grid;gap:5px;padding:8px 9px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;background:rgba(255,255,255,.45)}",
+  ".wb-bridge-wake-label{font-size:10.5px;font-weight:600;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-bridge-wake-text{font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:3px 6px;border-radius:6px;background:rgba(51,112,255,.08);color:var(--dsw-alias-label-link,#3370ff);word-break:break-all}",
+  ".wb-manual-drawer{display:grid;gap:8px;padding:9px;border:1px dashed rgba(51,112,255,.4);border-radius:9px;background:rgba(51,112,255,.04)}",
+  ".wb-manual-title{font-size:11.5px;font-weight:600}",
+  ".wb-manual-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px}",
+  ".wb-manual-card{display:grid;gap:3px;padding:7px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;background:rgba(255,255,255,.6)}",
+  ".wb-manual-card strong{font-size:11px}",
+  ".wb-manual-steps{margin:0;padding-left:15px;font-size:10.5px;line-height:1.55;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-manual-pre{margin:0;max-height:220px;overflow:auto;padding:8px;border-radius:7px;background:rgba(15,23,42,.06);font-family:ui-monospace,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-word}",
+  ".wb-bridge-pills{display:flex;gap:5px;flex-wrap:wrap}",
+  ".wb-bridge-pill{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-mini{position:fixed;width:min(520px,92vw);max-height:min(76vh,620px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out}",
   ".wb-mini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 12px;background:rgba(0,0,0,.03);border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));cursor:grab;user-select:none}",
   ".wb-mini-tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}",
@@ -328,6 +357,12 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-bp-note,body[data-theme=dark] .wb-bp-note,body.dark .wb-bp-note{background:rgba(245,158,11,.14)}",
   "html[data-theme=dark] .wb-bp-inline-preview,body[data-theme=dark] .wb-bp-inline-preview,body.dark .wb-bp-inline-preview{background:rgba(51,112,255,.09);border-color:rgba(51,112,255,.42)}",
   "html[data-theme=dark] .wb-bp-inline-frame,body[data-theme=dark] .wb-bp-inline-frame,body.dark .wb-bp-inline-frame{border-color:rgba(255,255,255,.14)}",
+  "html[data-theme=dark] .wb-bridge-target,body[data-theme=dark] .wb-bridge-target,body.dark .wb-bridge-target{background:rgba(255,255,255,.05)}",
+  "html[data-theme=dark] .wb-bridge-target[data-linked=true],body[data-theme=dark] .wb-bridge-target[data-linked=true],body.dark .wb-bridge-target[data-linked=true]{background:rgba(22,163,74,.14);border-color:rgba(22,163,74,.5)}",
+  "html[data-theme=dark] .wb-bridge-custom,body[data-theme=dark] .wb-bridge-custom,body.dark .wb-bridge-custom,html[data-theme=dark] .wb-bridge-wake,body[data-theme=dark] .wb-bridge-wake,body.dark .wb-bridge-wake{background:rgba(255,255,255,.04)}",
+  "html[data-theme=dark] .wb-manual-drawer,body[data-theme=dark] .wb-manual-drawer,body.dark .wb-manual-drawer{background:rgba(51,112,255,.1);border-color:rgba(51,112,255,.45)}",
+  "html[data-theme=dark] .wb-manual-card,body[data-theme=dark] .wb-manual-card,body.dark .wb-manual-card{background:rgba(255,255,255,.05)}",
+  "html[data-theme=dark] .wb-manual-pre,body[data-theme=dark] .wb-manual-pre,body.dark .wb-manual-pre{background:rgba(0,0,0,.28)}",
 ].join("\n");
 
 /** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
@@ -428,6 +463,16 @@ var store = (function () {
     autoJumpCoordinator: loadAutoJump(),
     preview: null,
     toast: null,
+    /* client-bridge (跨端大脑触手): detected external clients + collapsible live manual. */
+    clientBridge: { targets: [], wakePrompt: "" },
+    manualOpen: false,
+    manualData: null,
+    manualLoading: false,
+    manualError: null,
+    customSkillDir: "",
+    bridgeBusy: "",
+    bridgeCardOpen: false,
+    coordinatorSessionId: "",
   };
   var subs = [];
   function set(patch) {
@@ -584,13 +629,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
+  "bridge.updated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -734,6 +780,15 @@ function loadState() {
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
+    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
+      patch.coordinatorSessionId = b.coordinatorSessionId || "";
+    }
+    if (b.clientBridge && typeof b.clientBridge === "object") {
+      patch.clientBridge = {
+        targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
+        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
+      };
+    }
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
   }).catch(function () { store.set({ catalogLoaded: true }); });
@@ -760,11 +815,12 @@ function togglePart(partId, enabled) {
     });
   }).catch(function (err) { store.set({ busyId: null, notice: "切换失败：" + String((err && err.message) || err) }); });
 }
-function bindCurrentProject() {
+function bindCurrentProject(force) {
   var ctx = activeContext();
   var payload = {};
   if (ctx.sessionId) payload.sessionId = ctx.sessionId;
   if (ctx.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
+  if (force === true) payload.force = true;
   store.set({ busyId: "__bind__", notice: "" });
   postJson(withContextQuery(URLS.bind), payload).then(function (res) {
     var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
@@ -1200,6 +1256,24 @@ function partRow(state, part) {
     }, on ? "停用" : "启用"));
 }
 
+/** Bind state at a glance; a prominent bind button was removed to avoid mis-clicks in bystander windows. */
+function bindStatusText(state) {
+  var sid = String(state.coordinatorSessionId || "");
+  if (!sid) return "主控：尚未绑定（外部客户端首次 bind 时自动接管）";
+  if (sid.indexOf("external:") === 0) return "主控：外部客户端接管（" + sid.slice("external:".length) + "）";
+  return "主控：当前对话已接管";
+}
+/** Only an external coordinator gets a compact "switch back to this conversation" link (force=true). */
+function coordinatorSwitchBack(state) {
+  var sid = String(state.coordinatorSessionId || "");
+  if (sid.indexOf("external:") !== 0) return null;
+  return h("button", {
+    type: "button", className: "wb-link wb-link-primary", "data-bind-switch-back": "true",
+    disabled: state.busyId === "__bind__", title: "以当前对话强制接管主控（POST /bind force=true）",
+    onClick: function () { bindCurrentProject(true); },
+  }, "切换回当前对话接管主控");
+}
+
 function controlsBody(state, expandedByDefault) {
   var parts = state.parts || [];
   var activeCount = parts.filter(function (p) { return p.status === "active"; }).length;
@@ -1208,7 +1282,8 @@ function controlsBody(state, expandedByDefault) {
   return h("div", { style: { display: "grid", gap: 10 } },
     h("div", { className: "wb-row" },
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
-      h("button", { type: "button", className: "wb-btn", "data-tone": "link", disabled: state.busyId === "__bind__", onClick: bindCurrentProject }, "一键绑定当前工程为主控"),
+      h("span", { className: "wb-muted", "data-bind-status": "true" }, bindStatusText(state)),
+      coordinatorSwitchBack(state),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
       h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
@@ -1236,6 +1311,7 @@ function controlsBody(state, expandedByDefault) {
       })),
       h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
     roleWorkshopCard(state),
+    clientBridgeBody(state, true),
     h("div", null,
       !expandedByDefault
         ? h("button", {
@@ -2348,6 +2424,7 @@ function panelBody(id, state) {
   if (id === "blueprint") return blueprintBody(state);
   if (id === "task-board") return boardBody(state);
   if (id === "activity-stream") return eventsBody(state);
+  if (id === "client-bridge") return clientBridgeBody(state, false);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
 }
@@ -2559,6 +2636,225 @@ function ticketMiniWindow(state) {
     className: "wb-resize", "data-mini-resize": "true", title: "拖拽缩放",
     onPointerDown: function (e) { startResizeMini(mt, e); },
   }));
+}
+
+/* Client bridge: dual-entry tentacle panel + collapsible live manual. ES5 syntax only. */
+var BRIDGE_FALLBACK_WAKE = "用 dsh-workbench 接管当前项目并开启后台监听";
+
+function bridgeWakePrompt(state) {
+  var cb = (state && state.clientBridge) || {};
+  var prompt = String(cb.wakePrompt || "").trim();
+  return prompt || BRIDGE_FALLBACK_WAKE;
+}
+function bridgeTargets(state) {
+  var cb = (state && state.clientBridge) || {};
+  return Array.isArray(cb.targets) ? cb.targets : [];
+}
+/** Status badge: linked wins, then modified, then detected, then missing. */
+function bridgeStatusOf(target) {
+  var status = String((target && target.status) || "unlinked");
+  if (status === "linked") return { tone: "ok", label: "✓ 已接入" + (target.version ? " v" + target.version : "") };
+  if (status === "modified") return { tone: "warn", label: "⚠ 含手动修改" };
+  if (target && target.detected) return { tone: "det", label: "本机已检出" };
+  return { tone: "idle", label: "未安装" };
+}
+function bridgeRunAction(action, targetId, opts) {
+  opts = opts || {};
+  var args = { action: action, targetId: targetId };
+  if (targetId === "custom") {
+    var dir = String(store.get().customSkillDir || "").trim();
+    if (!dir) {
+      flash("先填写自定义客户端的 skills 目录（绝对路径或工作区相对路径）");
+      return null;
+    }
+    args.customDir = dir;
+  }
+  if (opts.force === true) args.force = true;
+  store.set({ bridgeBusy: targetId });
+  return callTool("wb_bridge", args).then(function (res) {
+    store.set({ bridgeBusy: "" });
+    var fallback = action === "link" ? "已发放触手" : "已收回触手";
+    flash((res && res.message) || fallback);
+    if (res && res.ok !== false && action === "link" && targetId === "custom") store.set({ customSkillDir: "" });
+    /* The kernel manual embeds live target statuses: refresh it rather than serve a stale snapshot. */
+    if (store.get().manualOpen) bridgeLoadManual();
+    else store.set({ manualData: null });
+    loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ bridgeBusy: "" });
+    flash("操作失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+function bridgeLoadManual() {
+  store.set({ manualOpen: true, manualLoading: true, manualError: null });
+  if (typeof fetch !== "function") {
+    store.set({ manualLoading: false, manualError: "当前环境不支持 fetch" });
+    return null;
+  }
+  return fetchJson(withContextQuery(URLS.manual)).then(function (res) {
+    if (!res || typeof res !== "object") throw new Error("/manual 返回格式异常");
+    store.set({ manualLoading: false, manualData: res, manualError: null });
+    return res;
+  }).catch(function (err) {
+    store.set({ manualLoading: false, manualError: String((err && err.message) || err) });
+    return null;
+  });
+}
+/** First open fetches /manual; later opens reuse the cached kernel snapshot. */
+function toggleBridgeManual() {
+  var cur = store.get();
+  if (cur.manualOpen) {
+    store.set({ manualOpen: false });
+    return;
+  }
+  if (cur.manualData) {
+    store.set({ manualOpen: true });
+    return;
+  }
+  bridgeLoadManual();
+}
+function bridgeCopyText(text, okMsg) {
+  var msg = String(text || "");
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(msg).then(function () { flash(okMsg || "已复制"); }, function () { flash(msg); });
+      return;
+    }
+  } catch (e) {}
+  flash(msg);
+}
+function bridgeTargetCard(state, target) {
+  var meta = bridgeStatusOf(target);
+  var linked = String(target.status) === "linked";
+  var modified = String(target.status) === "modified";
+  var busy = state.bridgeBusy === target.id;
+  var extras = Array.isArray(target.extras) ? target.extras : [];
+  return h("div", {
+    key: target.id, className: "wb-bridge-target",
+    "data-bridge-target": target.id,
+    "data-linked": linked ? "true" : "false",
+    "data-detected": target.detected ? "true" : "false",
+    "data-modified": modified ? "true" : "false",
+  },
+  h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
+    h("span", { className: "wb-bridge-name" }, target.name || target.id),
+    h("span", { className: "wb-bridge-badge", "data-tone": meta.tone, "data-bridge-status": target.id }, meta.label)),
+  h("div", { className: "wb-bridge-path", "data-bridge-dir": target.id }, "目录：" + String(target.skillDir || "（未配置）")),
+  modified ? h("p", { className: "wb-bridge-warn", "data-bridge-warn": target.id },
+    "⚠ 这个目录里有非托管内容，已温柔停手、绝不误删你的心血；确认可覆盖再点「强制覆盖」。") : null,
+  extras.length ? h("div", { className: "wb-bridge-path" }, "目录内非托管条目：" + extras.join("、")) : null,
+  h("div", { className: "wb-bridge-row wb-bridge-actions" },
+    h("button", {
+      type: "button", className: "wb-btn", "data-tone": linked ? "plain" : "link",
+      "data-bridge-action": linked ? "unlink" : "link",
+      "data-bridge-target-id": target.id,
+      disabled: busy,
+      onClick: function () { bridgeRunAction(linked ? "unlink" : "link", target.id); },
+    }, busy ? "处理中…" : (linked ? "一键拔除" : "一键接入")),
+    modified ? h("button", {
+      type: "button", className: "wb-btn", "data-tone": "warn", "data-bridge-force": target.id,
+      disabled: busy, title: "确认覆盖非托管内容后接入（force=true）",
+      onClick: function () { bridgeRunAction("link", target.id, { force: true }); },
+    }, "强制覆盖") : null));
+}
+function bridgeCustomRow(state) {
+  return h("div", { className: "wb-bridge-custom", "data-bridge-custom": "true" },
+    h("span", { className: "wb-muted" }, "自定义客户端 skills 目录（绝对路径或工作区相对路径）"),
+    h("div", { className: "wb-bridge-row" },
+      h("input", {
+        className: "wb-input", style: { flex: 1 }, value: state.customSkillDir || "",
+        "data-bridge-custom-dir": "true", placeholder: "例如 E:\\proj\\.agents\\skills\\dsh-workbench",
+        onChange: function (e) { store.set({ customSkillDir: e.target.value }); },
+      }),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link",
+        "data-bridge-custom-action": "link", disabled: state.bridgeBusy === "custom",
+        onClick: function () { bridgeRunAction("link", "custom"); },
+      }, "接入自定义目录")));
+}
+function bridgeWakeBar(state) {
+  var prompt = bridgeWakePrompt(state);
+  return h("div", { className: "wb-bridge-wake", "data-bridge-wake": "true" },
+    h("span", { className: "wb-bridge-wake-label" }, "唤醒口令（去外部客户端直接粘贴）"),
+    h("div", { className: "wb-bridge-row" },
+      h("code", { className: "wb-bridge-wake-text", "data-bridge-wake-text": "true" }, prompt),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-bridge-copy": "true",
+        onClick: function () { bridgeCopyText(prompt, "已复制唤醒口令"); },
+      }, "一键复制")));
+}
+function bridgeManualDrawer(state) {
+  var data = state.manualData || null;
+  var sections = data && Array.isArray(data.sections) ? data.sections : [];
+  return h("div", { className: "wb-manual-drawer", "data-bridge-manual": "true" },
+    h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
+      h("span", { className: "wb-manual-title" }, "📖 内置活说明书 /manual（内核实时生成）"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": state.manualOpen ? "plain" : "link",
+        "data-bridge-manual-toggle": "true",
+        onClick: function () { toggleBridgeManual(); },
+      }, state.manualOpen ? "收起说明书" : "展开 5 大场景速查")),
+    state.manualOpen
+      ? (state.manualError
+        ? h("p", { className: "wb-muted", "data-bridge-manual-error": "true" }, "加载失败：" + state.manualError)
+        : (state.manualLoading && !data
+          ? h("p", { className: "wb-muted", "data-bridge-manual-loading": "true" }, "正在向内核请求 /manual …")
+          : h("div", { style: { display: "grid", gap: 7 } },
+            h("div", { className: "wb-manual-cards", "data-manual-cards": "true" }, sections.map(function (sec, idx) {
+              var steps = Array.isArray(sec.steps) ? sec.steps : [];
+              return h("div", { key: sec.id || idx, className: "wb-manual-card", "data-manual-card": String(sec.id || idx) },
+                h("strong", null, String(idx + 1) + ". " + String(sec.title || sec.id || "场景")),
+                h("p", { className: "wb-muted" }, String(sec.summary || "")),
+                h("ul", { className: "wb-manual-steps" }, steps.map(function (step, k) { return h("li", { key: k }, String(step)); })));
+            })),
+            h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
+              h("span", { className: "wb-muted" }, "GET /manual 原文（含热插拔单文件零件）"),
+              data && data.generatedAt ? h("span", { className: "wb-muted" }, String(data.generatedAt)) : null),
+            h("pre", { className: "wb-manual-pre", "data-bridge-manual-markdown": "true" }, String((data && data.markdown) || "")))))
+      : null);
+}
+function clientBridgeBody(state, compact) {
+  var targets = bridgeTargets(state);
+  var isCompact = compact === true;
+  if (isCompact && state.bridgeCardOpen !== true) {
+    return h("div", { className: "wb-card wb-bridge-root", "data-bridge-root": "true", "data-bridge-compact": "true" },
+      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("div", null,
+          h("h4", { className: "wb-card-title" }, "🔌 跨端大脑触手"),
+          h("p", { className: "wb-muted" }, "让 Antigravity / Claude Code / Codex / OpenCode 免 MCP 直接遥控本工作台；平时 0 上下文，仅写受管 15 行门铃。")),
+        h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link", "data-bridge-expand": "true",
+          onClick: function () { store.set({ bridgeCardOpen: true }); },
+        }, "展开接入面板")));
+  }
+  return h("div", {
+    className: "wb-card wb-bridge-root", "data-bridge-root": "true",
+    "data-bridge-compact": isCompact ? "true" : "false",
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+    h("div", null,
+      h("h4", { className: "wb-card-title" }, "🔌 跨端大脑触手"),
+      h("p", { className: "wb-muted" }, "探测本机外部 AI 客户端的官方 skills/ 目录；一键发放或按托管指纹安全拔除约 15 行门铃（平时休眠 0 上下文）。")),
+    isCompact ? h("button", {
+      type: "button", className: "wb-btn", "data-bridge-collapse": "true",
+      onClick: function () { store.set({ bridgeCardOpen: false }); },
+    }, "收起") : null),
+  h("div", { className: "wb-bridge-grid", "data-bridge-grid": "true" },
+    targets.length
+      ? targets.map(function (target) { return bridgeTargetCard(state, target); })
+      : h("div", { className: "wb-empty" },
+        h("span", { style: { fontSize: 20, lineHeight: 1 } }, "🔌"),
+        h("span", { style: { fontWeight: 600, fontSize: 12 } }, "还没探测到外部客户端"),
+        h("span", { className: "wb-muted" }, "先在本机打开一次 Antigravity / Claude Code / Codex，再回来点表格里任意按钮即可接入。"))),
+  bridgeCustomRow(state),
+  bridgeWakeBar(state),
+  bridgeManualDrawer(state),
+  h("div", { className: "wb-bridge-pills", "data-bridge-pills": "true" },
+    h("span", { className: "wb-bridge-pill" }, "✓ 绝不静默偷写"),
+    h("span", { className: "wb-bridge-pill" }, "✓ 绝不修改私有配置/二进制"),
+    h("span", { className: "wb-bridge-pill" }, "✓ 受管标记校验、1 键 0 残留收回")));
 }
 
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
@@ -2776,6 +3072,10 @@ module.exports = {
     roleFormDefaults: roleFormDefaults, roleIdFromName: roleIdFromName, ROLE_PARENT_OPTIONS: ROLE_PARENT_OPTIONS,
     setRoleFormField: setRoleFormField, submitRoleForm: submitRoleForm, deleteRole: deleteRole,
     toggleRoleWorkshop: toggleRoleWorkshop,
+    clientBridgeBody: clientBridgeBody, bridgeTargets: bridgeTargets,
+    bridgeStatusOf: bridgeStatusOf, bridgeRunAction: bridgeRunAction,
+    bridgeLoadManual: bridgeLoadManual, toggleBridgeManual: toggleBridgeManual,
+    bridgeCopyText: bridgeCopyText, bindStatusText: bindStatusText,
     adoptBlueprintDraft: adoptBlueprintDraft, annotateBlueprintNode: annotateBlueprintNode, resolveQuestion: resolveQuestion,
     maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,

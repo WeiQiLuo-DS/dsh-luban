@@ -13,6 +13,7 @@ var URLS = {
   ticket: API + "/ticket",
   preview: API + "/preview",
   jumpCoordinator: API + "/jump-coordinator",
+  manual: API + "/manual",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
