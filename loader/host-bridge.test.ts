@@ -212,4 +212,66 @@ describe("loader host integration", () => {
 
     await loader.stop();
   });
+
+  it("stamps post-execute additionalContexts with a producer-owned source.kind (DSH Session Format v4)", async () => {
+    const distDir = makeTemp();
+    const homeDir = makeTemp();
+    const wsDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    (globalThis as Record<string, unknown>).__wbTestMountBridge = mountWebServerBridge;
+    writeFileSync(
+      join(distDir, "releases", "pulse.mjs"),
+      `export async function bootKernel() {
+        return {
+          getChassis: () => ({ getTools: () => [], getRoles: () => [] }),
+          listParts: () => [],
+          resolveRoleForSession: () => undefined,
+          collectToolResultContexts: async () => ["pulse-one", "pulse-two"],
+          attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, { ...handlers }),
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/pulse.mjs", prev: null }));
+
+    const hooks = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { hooks.set(ev, fn); },
+        root: { get: (name: string) => (name === "tools" ? { register: () => {} } : null) },
+      },
+      {
+        distDir,
+        homeDir,
+        workspaceDir: wsDir,
+        configPath: join(homeDir, "config.json"),
+        defineTool: (d: unknown) => d,
+      },
+    );
+    const started = await loader.start();
+    expect(started.ok).toBe(true);
+
+    const downstream = {
+      additionalContexts: [{ role: "user", source: { kind: "host-reminder" }, content: [{ type: "text", text: "host" }] }],
+    };
+    const out = await hooks.get("tools/post-execute")!(
+      { agent: { session: { id: "w-9" } }, tool: { name: "read" }, args: {} },
+      {},
+      async () => downstream,
+    );
+    const contexts = (out as { additionalContexts: Array<Record<string, unknown>> }).additionalContexts;
+    expect(contexts).toHaveLength(3);
+    expect(contexts[0]).toEqual(downstream.additionalContexts[0]);
+    for (const context of contexts.slice(1)) {
+      expect(context.role).toBe("user");
+      const source = context.source as { kind?: string } | undefined;
+      expect(typeof source?.kind).toBe("string");
+      expect(source?.kind).not.toBe("");
+      expect(source?.kind).not.toBe("plugin");
+      const content = context.content as Array<{ type?: string; text?: string }>;
+      expect(content[0].type).toBe("text");
+      expect(content[0].text).toMatch(/^pulse-/);
+    }
+    await loader.stop();
+  });
 });

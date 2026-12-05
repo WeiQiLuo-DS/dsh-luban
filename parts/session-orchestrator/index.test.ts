@@ -464,6 +464,42 @@ describe("lazy QA, rework, and ticket-targeted intervention", () => {
     utimesSync(ticketFile, new Date(), new Date(Date.now() + 5_000));
     const second = await ctx.engine.sync();
     expect(second.notified).toEqual(["T-0001"]);
+    expect(fake.sent[0].mode).toBe("queue");
+  });
+
+  it("queues QA re-dispatches and skips tickets whose review.md is at least as new as usage-guide.md", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createReviewTicket(workspaceDir, "T-0008");
+    const ticketDir = join(workspaceDir, ".workbench", "tickets", "in-review", "T-0008");
+    writeFileSync(join(ticketDir, "review.md"), "verdict: pass\n", "utf8");
+    const older = new Date("2026-01-01T00:00:00Z");
+    const newer = new Date("2026-01-02T00:00:00Z");
+    utimesSync(join(ticketDir, "usage-guide.md"), older, older);
+    utimesSync(join(ticketDir, "review.md"), newer, newer);
+
+    // review.md is newer than usage-guide.md -> already carries the latest verdict, skip.
+    const skipped = await ctx.engine.sync();
+    expect(skipped.spawned).toHaveLength(0);
+    expect(fake.spawnCalls).toHaveLength(0);
+
+    // Rework re-submits (usage-guide.md rewritten) -> guide becomes newer, must review again.
+    const latest = new Date("2026-01-03T00:00:00Z");
+    writeFileSync(join(ticketDir, "usage-guide.md"), "guide v2\n", "utf8");
+    utimesSync(join(ticketDir, "usage-guide.md"), latest, latest);
+    const again = await ctx.engine.sync();
+    expect(again.spawned.map((record) => record.roleId)).toEqual(["qa.blackbox"]);
+    expect(fake.sent.at(-1)?.mode).toBe("queue");
+
+    // A second arrival while QA is reviewing must be queued, never a steer that interrupts it.
+    createReviewTicket(workspaceDir, "T-0009");
+    const follow = await ctx.engine.sync();
+    expect(follow.notified).toEqual(["T-0009"]);
+    expect(fake.sent.at(-1)?.mode).toBe("queue");
   });
 
   it("routes ticket.intervene only to the active worker for that ticket and returns honest ack", async () => {
@@ -655,6 +691,31 @@ describe("Stage B autonomous progression, QA dreaming context & coordinator auto
     await ctx.engine.handleQuestionResolved({ questionId: "Q-1", question: "Which port?", answer: "Use 8080", ticketId: "T-0009" });
     expect(fake.sent.at(-1)?.mode).toBe("steer");
     expect(fake.sent.at(-1)?.content).toContain("Use 8080");
+  });
+
+  it("emits an attention coordinator.wake carrying the failed ticket and summary on session.failed", async () => {
+    const workspaceDir = tempRoot();
+    const ctx = harness(workspaceDir, baseRoles());
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    // No runtime registered -> dispatch fails at the driver phase and must not stay silent.
+    createBacklogTicket(workspaceDir, "T-0007");
+    const res = await ctx.engine.sync();
+    expect(res.failed.some((failure) => failure.ticketId === "T-0007")).toBe(true);
+
+    const failedWakes = () =>
+      ctx.emitted
+        .filter((entry) => entry.event === "coordinator.wake")
+        .map((entry) => entry.payload as Record<string, unknown>)
+        .filter((payload) => payload.kind === "session.failed");
+    const wakes = failedWakes();
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toMatchObject({ urgency: "attention", ticketId: "T-0007", roleId: "worker.dev" });
+    expect(String(wakes[0].summary)).toContain("T-0007");
+
+    // An identical repeated failure is deduplicated instead of spamming the coordinator.
+    await ctx.engine.sync();
+    expect(failedWakes()).toHaveLength(1);
   });
 
   it("assembles QA dreamContext (ticket appends + timeline + host human msgs) and injects frozen bootMemory on new spawn", async () => {

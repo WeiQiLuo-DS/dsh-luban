@@ -2,6 +2,8 @@
  * DSH webServer HTTP/SSE handler adapters for dsh-workbench-v2.
  * Delegates state, surface actions, tool invocation, part toggles, config, and model refresh.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { readUserConfig, writeUserConfig } from "./host-config.js";
 import { normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
 
@@ -12,6 +14,17 @@ function parseMaxWorkers(value) {
     if (Number.isFinite(n) && n >= 0) return Math.floor(n);
   }
   return undefined;
+}
+
+/** Disk truth for "this workspace already has a bound coordinator". Never mutates anything. */
+function readBoundHostSessionId(wsDir) {
+  if (typeof wsDir !== "string" || !wsDir.trim()) return "";
+  try {
+    const raw = JSON.parse(readFileSync(join(wsDir, ".workbench", "sessions.json"), "utf8").replace(/^\uFEFF/, ""));
+    return raw && typeof raw.hostSessionId === "string" ? raw.hostSessionId.trim() : "";
+  } catch {
+    return "";
+  }
 }
 
 export function createWebServerHandlers({
@@ -26,12 +39,25 @@ export function createWebServerHandlers({
   getLastHostSessionId,
   setLastHostSessionId,
 }) {
+  /** First paint must never read an empty shell while the kernel is still booting. */
+  const awaitEntryReady = async (entry) => {
+    if (entry?.startPromise) {
+      try { await entry.startPromise; } catch { /* boot failure surfaces as empty state below */ }
+    }
+    return entry;
+  };
   return {
-    getState: (_req, url) => {
-      const k = pool.resolveEntryForUrl(url).loader.getKernel();
+    getState: async (_req, url) => {
+      const entry = pool.resolveEntryForUrl(url);
+      await awaitEntryReady(entry);
+      const k = entry.loader.getKernel();
       return k?.getState ? k.getState() : { workspaceDir: pool.getActiveWorkspaceDir(), panels: [], parts: [] };
     },
-    listParts: (_req, url) => pool.resolveEntryForUrl(url).loader.getKernel()?.listParts?.() ?? [],
+    listParts: async (_req, url) => {
+      const entry = pool.resolveEntryForUrl(url);
+      await awaitEntryReady(entry);
+      return entry.loader.getKernel()?.listParts?.() ?? [];
+    },
     handleSurface: (body, _req, url) =>
       pool.resolveEntryForUrl(url).loader.callTool("wb_surface", body, { actor: "ui", role: "coordinator" }),
     invokeTool: async (body, _req, url) => {
@@ -54,7 +80,9 @@ export function createWebServerHandlers({
         suffix: route.suffix,
         ...(route.kind ? { kind: route.kind } : {}),
         handler: async (routeCtx) => {
-          const targetKernel = pool.resolveEntryForUrl(routeCtx.url).loader.getKernel();
+          const entry = pool.resolveEntryForUrl(routeCtx.url);
+          await awaitEntryReady(entry);
+          const targetKernel = entry.loader.getKernel();
           const matched = targetKernel?.getRoutes?.().find((r) => r.suffix === route.suffix);
           if (matched) return matched.handler(routeCtx);
           return route.handler(routeCtx);
@@ -141,17 +169,35 @@ export function createWebServerHandlers({
       const liveAgent = isExternal ? null : hostBridge.findLiveAgent(rawSid || undefined);
       const liveSid = typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() ? liveAgent.session.id.trim() : "";
       const liveCwd = resolveMainWorkspace(liveAgent?.session?.cwd ?? liveAgent?.session?.header?.cwd);
+      // findLiveAgent may fall back to another live session; only trust its cwd when it is truly ours.
+      const liveAgentMatches = !rawSid || (typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() === rawSid);
       const explicitWs = typeof body?.workspaceDir === "string" && body.workspaceDir.trim() ? body.workspaceDir.trim() : "";
-      const wsDir = explicitWs
-        ? pool.setActiveWorkspaceDir(explicitWs)
-        : (liveCwd ? pool.setActiveWorkspaceDir(liveCwd) : pool.getActiveWorkspaceDir());
+      // Without an explicit workspaceDir the bind may only re-target the currently active
+      // project; a session whose liveCwd points elsewhere must not silently hijack another one.
+      const requestedWs = explicitWs ? resolveMainWorkspace(explicitWs) : pool.getActiveWorkspaceDir();
+      const sid = isExternal
+        ? (rawSid || "external:client")
+        : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
+      const force = body?.force === true;
+      // Read-only protection: a plain /bind must never steal an existing coordinator or silently
+      // cross project boundaries. Takeover requires an explicit force:true.
+      const boundHost = readBoundHostSessionId(requestedWs);
+      const crossProject = !explicitWs && liveAgentMatches && Boolean(liveCwd) &&
+        normalizeWorkspaceKey(liveCwd) !== normalizeWorkspaceKey(requestedWs);
+      if (!force && ((boundHost && boundHost !== sid) || crossProject)) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: "already_bound",
+          hostSessionId: boundHost || null,
+          workspaceDir: requestedWs,
+        };
+      }
+      const wsDir = pool.setActiveWorkspaceDir(requestedWs);
       const entry = pool.ensureWorkspace(wsDir);
       if (entry.startPromise) await entry.startPromise;
       const kernel = entry.loader.getKernel();
       if (rt) kernel?.getChassis?.()?.registerRuntime?.(rt);
-      const sid = isExternal
-        ? (rawSid || "external:client")
-        : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
       if (!isExternal) setLastHostSessionId(sid);
       pool.bindSessionWorkspace(sid, wsDir);
       const orch = kernel?.getOrchestrator?.();

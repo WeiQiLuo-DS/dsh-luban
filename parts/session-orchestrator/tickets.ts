@@ -29,6 +29,14 @@ function mtimeOf(path: string): string {
   }
 }
 
+function mtimeMsOf(path: string): number | undefined {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
 export function locateTicketDir(
   ticketsRoot: string,
   ticketId: string,
@@ -97,6 +105,8 @@ function scanColumn(
     const ticketPath = join(ticketDir, "ticket.md");
     if (column === "backlog" && !existsSync(ticketPath)) continue;
     const guidePath = join(ticketDir, "usage-guide.md");
+    const reviewMtime = column === "in-review" ? mtimeMsOf(join(ticketDir, "review.md")) : undefined;
+    const guideMtime = column === "in-review" ? mtimeMsOf(guidePath) : undefined;
     const meta = readTicketMetaRecord(ticketDir);
     const workDir = strField(meta, "workDir");
     const roleId = strField(meta, "roleId");
@@ -122,6 +132,9 @@ function scanColumn(
       ...(slotId ? { slotId } : {}),
       ...(isolationDriver ? { isolationDriver } : {}),
       ...(workDir ? { workDir } : {}),
+      ...(reviewMtime !== undefined && (guideMtime === undefined || reviewMtime >= guideMtime)
+        ? { reviewFresh: true }
+        : {}),
       stamp: column === "backlog"
         ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${dependsOn?.join(",") ?? ""}`
         : `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`,

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,7 +9,9 @@ import {
   createGitWorktreeDriver,
   createNoneDriver,
   createShadowDirDriver,
+  isWorktreeSlotPath,
   safeMergeWorktree,
+  wipeSlotDir,
   worktreeIsolationPart,
 } from "./index.ts";
 
@@ -33,6 +35,12 @@ const initRepo = () => {
   git(repo, "add", "-A");
   git(repo, "commit", "-m", "initial");
   return repo;
+};
+
+/** Windows needs a directory junction (no admin rights); other platforms use a dir symlink. */
+const makeDirLink = (target: string, link: string): void => {
+  if (process.platform === "win32") symlinkSync(target, link, "junction");
+  else symlinkSync(target, link, "dir");
 };
 
 afterEach(() => {
@@ -85,6 +93,66 @@ describe("git-worktree isolation driver", () => {
     await expect(driver.prepare("T-0002", repo, { targetWorkDir: slotDir })).rejects.toThrow(/占用/);
     await driver.cleanup(slotDir);
   }, 15_000);
+
+  it("wipes stale slot leftovers (nested dirs + Windows junction) without touching the junction target", async () => {
+    const repo = initRepo();
+    const realTarget = makeTemp("dsh-w1-realnm-");
+    mkdirSync(join(realTarget, "pkg"), { recursive: true });
+    writeFileSync(join(realTarget, "sentinel.txt"), "precious\n");
+    writeFileSync(join(realTarget, "pkg", "index.js"), "real dependency\n");
+
+    const slotDir = join(repo, ".worktrees", "slot-wipe");
+    mkdirSync(join(slotDir, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(slotDir, "stale-untracked.txt"), "junk\n");
+    writeFileSync(join(slotDir, "node_modules", "pkg", "index.js"), "junk\n");
+    mkdirSync(join(slotDir, "nested"), { recursive: true });
+    makeDirLink(realTarget, join(slotDir, "node_modules-link"));
+    makeDirLink(realTarget, join(slotDir, "nested", "deep-link"));
+
+    const driver = createGitWorktreeDriver();
+    const handle = await driver.prepare("T-wipe", repo, { targetWorkDir: slotDir });
+    expect(handle.workDir).toBe(slotDir);
+    expect(existsSync(join(slotDir, "tracked.txt"))).toBe(true);
+    expect(existsSync(join(slotDir, "stale-untracked.txt"))).toBe(false);
+    expect(existsSync(join(slotDir, "node_modules-link"))).toBe(false);
+    expect(existsSync(join(slotDir, "nested", "deep-link"))).toBe(false);
+    expect(existsSync(join(realTarget, "sentinel.txt"))).toBe(true);
+    expect(readFileSync(join(realTarget, "sentinel.txt"), "utf8")).toBe("precious\n");
+    expect(readFileSync(join(realTarget, "pkg", "index.js"), "utf8")).toBe("real dependency\n");
+
+    await driver.cleanup(slotDir);
+    expect(existsSync(slotDir)).toBe(false);
+    expect(readFileSync(join(realTarget, "sentinel.txt"), "utf8")).toBe("precious\n");
+  }, 15_000);
+
+  it("cleanup removes a worktree holding a directory junction while leaving its target intact", async () => {
+    const repo = initRepo();
+    const realTarget = makeTemp("dsh-w1-realnm2-");
+    writeFileSync(join(realTarget, "sentinel.txt"), "survive me\n");
+
+    const driver = createGitWorktreeDriver();
+    const slotDir = join(repo, ".worktrees", "slot-junction");
+    const handle = await driver.prepare("T-junction", repo, { targetWorkDir: slotDir });
+    mkdirSync(join(handle.workDir, "node_modules-real"), { recursive: true });
+    writeFileSync(join(handle.workDir, "node_modules-real", "dep.js"), "dep\n");
+    makeDirLink(realTarget, join(handle.workDir, "node_modules"));
+
+    await driver.cleanup(slotDir);
+    expect(existsSync(slotDir)).toBe(false);
+    expect(readFileSync(join(realTarget, "sentinel.txt"), "utf8")).toBe("survive me\n");
+  }, 15_000);
+
+  it("refuses to wipe outside .worktrees and exposes the slot-path guard", () => {
+    const repo = initRepo();
+    expect(isWorktreeSlotPath(join(repo, ".worktrees", "slot-1"))).toBe(true);
+    expect(isWorktreeSlotPath(join(repo, ".worktrees"))).toBe(false);
+    expect(isWorktreeSlotPath(repo)).toBe(false);
+    expect(() => wipeSlotDir(repo)).toThrow(/拒绝清理非 \.worktrees/);
+    const victim = join(repo, "must-stay.txt");
+    writeFileSync(victim, "keep\n");
+    expect(() => wipeSlotDir(victim)).toThrow(/拒绝清理/);
+    expect(readFileSync(victim, "utf8")).toBe("keep\n");
+  });
 
   it("allocates a fresh branch when the same ticket id is prepared again", async () => {
     const repo = initRepo();
