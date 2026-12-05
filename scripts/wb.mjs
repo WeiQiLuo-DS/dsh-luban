@@ -45,7 +45,7 @@ function readEndpoint(apiOverride, endpointFile) {
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
 }
 
-const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor"]);
+const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor", "dry-run"]);
 
 function parseCli(argv) {
   const positional = [];
@@ -78,10 +78,14 @@ function withWs(base, path, ws) {
   return `${base}${path}${ws ? `${sep}workspaceDir=${encodeURIComponent(ws)}` : ""}`;
 }
 
-async function reqJson(apiBase, path, ws, method = "GET", body) {
+async function reqJson(apiBase, path, ws, method = "GET", body, extraHeaders) {
+  const headers = {
+    ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    ...(extraHeaders && typeof extraHeaders === "object" ? extraHeaders : {}),
+  };
   const res = await fetch(withWs(apiBase, path, ws), {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -149,6 +153,13 @@ function formatReload(out) {
     lines.push(`shell: boot=${out.shellHash || "(未构建)"} disk=${out.diskShellHash || "(缺失)"}`);
   }
   lines.push(`shellDirty: ${out?.shellDirty === true ? "true（静态外壳已变，需重启进程）" : "false"}`);
+  if (out?.tier) lines.push(`tier: ${out.tier === "hot" ? "原地热换芯（不重启）" : "静默重启"}`);
+  if (out?.phase) lines.push(`phase: ${out.phase}${out.countingUntil ? `（倒计时至 ${out.countingUntil}）` : ""}`);
+  if (out?.dryRun === true) lines.push(`dryRun: 仅校验启动计划，未杀进程；预览 ${out.previewPath ?? "(见 dryRun 预览文件)"}`);
+  if (out?.busy && typeof out.busy === "object") {
+    const b = out.busy;
+    lines.push(`busy: sessions=${b.sessions ?? 0} jobs=${b.jobs ?? 0} in-progress=${b.inProgress ?? 0} in-review=${b.inReview ?? 0}`);
+  }
   if (out?.broadcast) lines.push(`已广播 client.reload 到 ${out.reached ?? 0} 个工作区`);
   if (out?.error) lines.push(`说明: ${out.error}`);
   return lines.join("\n");
@@ -412,12 +423,13 @@ async function main() {
     console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|reload|doctor> [args] [--workspace dir] [--json]");
     console.log("");
     console.log("  doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]");
-    console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、14 零件清单、");
-    console.log("      本地 loader/client/dist 产物。逐条标 [PASS]/[WARN]/[FAIL] 并指向 docs/HOST-SEAMS.md；");
-    console.log("      --json 输出 { ok, checks: [{ id, seam, status, detail }] }，有 FAIL 时退出码 1。");
-    console.log("  reload [--mode auto|hot|restart|status|cancel] [--json]");
+    console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、15 零件清单、");
+    console.log("      本地 loader/client/dist 产物与静态外壳新鲜度（shell-freshness）。逐条标 [PASS]/[WARN]/[FAIL]");
+    console.log("      并指向 docs/HOST-SEAMS.md；--json 输出 { ok, checks: [...] }，有 FAIL 时退出码 1。");
+    console.log("  reload [--mode auto|hot|restart|status|cancel] [--dry-run] [--json]");
     console.log("      查看/触发前后端双层热更新：status 报告 shellDirty 与 clientBundleHash；");
-    console.log("      hot 广播 client.reload 让已打开页面原地换芯；restart 只做诚实报告（由 host-reloader 执行）。");
+    console.log("      hot 广播 client.reload 让已打开页面原地换芯；restart 进入双空闲静默重启，");
+    console.log("      --dry-run 只校验启动计划并写预览，绝不真杀进程。");
     console.log("  watch [--timeout <s>] [--all] [--endpoint <file>]");
     console.log("      每次重连前重读 runtime-endpoint.json：DSH 换端口后 1~2 秒内自动切向新端口并补齐未读时间轴。");
     return;
@@ -456,7 +468,11 @@ async function main() {
   if (cmd === "reload") {
     const raw = typeof flags.mode === "string" && flags.mode.trim() ? flags.mode.trim().toLowerCase() : "auto";
     const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
-    const out = await reqJson(apiBase, "/reload", ws, "POST", { mode });
+    const payload = { mode };
+    if (flags["dry-run"] === true) payload.dryRun = true;
+    if (flags["quiet-window"] !== undefined) payload.quietWindowSec = Number(flags["quiet-window"]);
+    if (flags["countdown"] !== undefined) payload.countdownSec = Number(flags["countdown"]);
+    const out = await reqJson(apiBase, "/reload", ws, "POST", payload, { "x-workbench-reload": "1" });
     console.log(flags.json ? JSON.stringify(out, null, 2) : formatReload(out));
     // status is informational; every other mode that could not act reports an honest failure.
     if (mode !== "status" && out?.ok === false) process.exitCode = 1;

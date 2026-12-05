@@ -17,6 +17,9 @@ var URLS = {
   cursor: API + "/cursor",
   clientBundle: API + "/client-bundle.js",
   reload: API + "/reload",
+  reloadState: API + "/reload/state",
+  reloadCancel: API + "/reload/cancel",
+  reloadActivity: API + "/reload/activity",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";

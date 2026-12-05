@@ -139,6 +139,9 @@ var store = (function () {
     bridgeBusy: "",
     bridgeCardOpen: false,
     coordinatorSessionId: "",
+    /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
+    reloadStatus: null,
+    reloadClock: 0,
   };
   var subs = [];
   function set(patch) {

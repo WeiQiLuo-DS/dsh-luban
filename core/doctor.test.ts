@@ -81,10 +81,11 @@ const healthyConfig = { sessionControllerReady: true, llmReady: true, disabledPa
 const healthyParts = EXPECTED_PARTS.map((id) => ({ id, status: "active" }));
 
 describe("doctor (host seam health check)", () => {
-  it("declares exactly 7 seams and the 14 bottom-board parts", () => {
+  it("declares exactly 7 seams and the 15 bottom-board parts", () => {
     expect(HOST_SEAMS.map((seam) => seam.seam)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(EXPECTED_PARTS).toHaveLength(14);
-    expect(new Set(EXPECTED_PARTS).size).toBe(14);
+    expect(EXPECTED_PARTS).toHaveLength(15);
+    expect(new Set(EXPECTED_PARTS).size).toBe(15);
+    expect(EXPECTED_PARTS).toContain("host-reloader");
   });
 
   it("reports all PASS on a healthy host and keeps the JSON contract stable", async () => {
@@ -116,6 +117,18 @@ describe("doctor (host seam health check)", () => {
     const partsCheck = result.checks.find((check) => check.id === "parts-complete");
     expect(partsCheck?.status).toBe("WARN");
     expect(partsCheck?.detail).toContain("temporal-pulse");
+  });
+
+  it("warns (not fails) when the static shell is stale and the silent reloader can fix it", async () => {
+    const apiBase = await startMock({ config: { ...healthyConfig, shellDirty: true }, parts: healthyParts });
+    const dirty = await runDoctor({ workspaceDir: makeHostWorkspace(), apiBase });
+    expect(dirty.ok).toBe(true);
+    expect(dirty.checks.find((check) => check.id === "shell-freshness")).toMatchObject({ status: "WARN", seam: 4 });
+    expect(dirty.checks.find((check) => check.id === "shell-freshness")?.detail).toContain("静默");
+
+    const cleanBase = await startMock({ config: { ...healthyConfig, shellDirty: false }, parts: healthyParts });
+    const clean = await runDoctor({ workspaceDir: makeHostWorkspace(), apiBase: cleanBase });
+    expect(clean.checks.find((check) => check.id === "shell-freshness")?.status).toBe("PASS");
   });
 
   it("fails when sessionController or llm seams are not ready", async () => {

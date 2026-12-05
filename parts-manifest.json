@@ -188,6 +188,21 @@
       ],
       "standalone": true,
       "path": "parts/client-bridge"
+    },
+    {
+      "id": "host-reloader",
+      "name": "双空闲静默自重启",
+      "summary": "99% 原地热换芯 + 1% 外壳变更的双空闲静默自重启：校验启动计划、等全宿主空闲与用户静默，再交给独立防抢焦点脚本交接续连；dryRun 只预览绝不杀进程。",
+      "requires": [],
+      "provides": [
+        "tool:wb_reload",
+        "route:/reload/state",
+        "route:/reload",
+        "route:/reload/cancel",
+        "route:/reload/activity"
+      ],
+      "standalone": true,
+      "path": "parts/host-reloader"
     }
   ],
   "tools": [
@@ -632,6 +647,37 @@
         "force": {
           "type": "boolean",
           "description": "检测到手工修改/私货时是否强制覆盖或收回（默认 false，绝不误删）"
+        }
+      }
+    },
+    {
+      "name": "wb_reload",
+      "partId": "host-reloader",
+      "description": "工作台双层热更新与静默重启：auto 默认先原地热换芯，只有静态外壳变更才在双空闲后静默重启；status 查看待命/倒计时，cancel 取消，dryRun 只校验计划。",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "mode": {
+          "type": "string",
+          "description": "auto（默认：99% 直接原地热换芯，仅外壳变了才静默重启）| hot | restart | status | cancel",
+          "required": true
+        },
+        "quietWindowSec": {
+          "type": "number",
+          "description": "用户键鼠静默窗口秒数（默认 8）"
+        },
+        "countdownSec": {
+          "type": "number",
+          "description": "判定全空闲后的倒计时秒数（默认 5）"
+        },
+        "enableParts": {
+          "type": "array",
+          "description": "重启恢复时要自动重新启用的零件 ID 列表"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "只校验启动计划并写 dryRun 预览，绝不真杀进程/真重启"
         }
       }
     }

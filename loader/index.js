@@ -3,6 +3,7 @@
  * Resolves host `@deepseek-ai/dsh-tools`, manages per-workspace kernels,
  * syncs native tools/LLM adapters/systemPrompt sections, and bridges webServer.
  */
+import { readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBootloader } from "./bootloader.js";
@@ -17,6 +18,7 @@ import {
   readUserConfig,
   resolveWorkbenchHome,
 } from "./host-config.js";
+import { recoverRestartHandoff } from "./restart-handoff.js";
 import { createWebServerHandlers } from "./web-handlers.js";
 import { createWorkspacePool, normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
 
@@ -87,6 +89,93 @@ export function apply(ctx, config = {}) {
     return lastKnownApiBase;
   };
 
+  /* Runtime host facts: a launch plan must describe what actually runs, never a guess. */
+  const readHostFacts = () => {
+    let origin = "";
+    try {
+      if (typeof hostWebServer?.getOrigin === "function") origin = String(hostWebServer.getOrigin() || "");
+    } catch { /* not listening yet */ }
+    if (!origin && typeof hostWebServer?.port === "number") {
+      origin = `http://${hostWebServer.host || "127.0.0.1"}:${hostWebServer.port}`;
+    }
+    if (!origin) {
+      const apiBase = resolveApiBase();
+      if (apiBase) { try { origin = new URL(apiBase).origin; } catch { /* ignore */ } }
+    }
+    let derivedPort = null;
+    try { derivedPort = origin ? Number(new URL(origin).port) || null : null; } catch { /* ignore */ }
+    return {
+      execPath: process.execPath,
+      execArgv: Array.isArray(process.execArgv) ? process.execArgv.slice() : [],
+      argv: process.argv.slice(),
+      cwd: process.cwd(),
+      pid: process.pid,
+      electron: Boolean(process.versions?.electron),
+      origin,
+      port: typeof hostWebServer?.port === "number" ? hostWebServer.port : derivedPort,
+      profile: typeof config.profile === "string" && config.profile.trim()
+        ? config.profile.trim()
+        : (process.env.DSH_PROFILE?.trim() || "default"),
+    };
+  };
+
+  /** Static shell changed on disk? Only a real process restart can pick that up. */
+  const readShellDirty = () => {
+    const disk = computeShellHash(LOADER_DIR);
+    return Boolean(BOOT_SHELL_HASH) && Boolean(disk) && BOOT_SHELL_HASH !== disk;
+  };
+
+  /**
+   * One reload controller per process, not per workspace: an armed restart belongs to the whole
+   * host, so a coordinator in workspace B must see and cancel what workspace A armed.
+   */
+  const reloadHub = { controller: null };
+
+  /** Sessions mid-turn block a restart; aggregate every live workspace kernel. */
+  const readBusySnapshot = () => {
+    let sessionsBusy = 0;
+    let workspaces = [];
+    try {
+      workspaces = pool?.listWorkspaces?.() ?? [];
+    } catch { /* pool not ready yet */ }
+    for (const workspaceDir of workspaces) {
+      try {
+        const kernel = pool.resolveEntry({ workspaceDir }).loader.getKernel();
+        const sessions = kernel?.getOrchestrator?.()?.snapshot?.()?.sessions ?? {};
+        for (const binding of Object.values(sessions)) {
+          if (binding && binding.status === "busy") sessionsBusy += 1;
+        }
+      } catch { /* a missing orchestrator means no worker is mid-turn */ }
+    }
+    return { sessionsBusy, jobsBusy: 0 };
+  };
+
+  /** Ticket columns across every known workspace; a restart must never interrupt any project. */
+  const readTicketBusy = () => {
+    const dirs = new Set();
+    try {
+      for (const dir of pool?.listWorkspaces?.() ?? []) dirs.add(dir);
+    } catch { /* pool not ready yet */ }
+    try {
+      const active = pool?.getActiveWorkspaceDir?.();
+      if (active) dirs.add(active);
+    } catch { /* ignore */ }
+    let inProgress = 0;
+    let inReview = 0;
+    for (const workspaceDir of dirs) {
+      if (typeof workspaceDir !== "string" || !workspaceDir.trim()) continue;
+      for (const [column, weight] of [["in-progress", "inProgress"], ["in-review", "inReview"]]) {
+        try {
+          const count = readdirSync(join(workspaceDir, ".workbench", "tickets", column), { withFileTypes: true })
+            .filter((entry) => entry.isDirectory()).length;
+          if (weight === "inProgress") inProgress += count;
+          else inReview += count;
+        } catch { /* no tickets in this workspace */ }
+      }
+    }
+    return { inProgress, inReview };
+  };
+
   const onBeforeSpawn = (info) => {
     if (!info?.roleId) return;
     pendingSpawns.push({
@@ -143,6 +232,19 @@ export function apply(ctx, config = {}) {
       ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
+      /* host-reloader facts: live host shape, shell freshness, idle snapshot, bound coordinator. */
+      hostFacts: readHostFacts,
+      getShellDirty: readShellDirty,
+      getBusySnapshot: readBusySnapshot,
+      getTicketBusy: readTicketBusy,
+      getCoordinatorSessionId: () => lastHostSessionId,
+      /* Process-wide reload state and event fan-out shared by every workspace kernel. */
+      reloadHub,
+      emitWorkbenchEvent: (event, payload) => {
+        try {
+          pool?.emitAll?.(event, payload);
+        } catch { /* a closed bridge must not break the scheduler */ }
+      },
       getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
       isCoordinatorBound: (targetWs) =>
         Boolean(pool?.resolveEntry({ workspaceDir: targetWs })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.().hostAttached),
@@ -208,7 +310,56 @@ export function apply(ctx, config = {}) {
   for (const tool of readManifestTools(PKG_ROOT)) {
     if (!disabledSet.has(tool.partId ?? "")) hostBridge.registerOneHostTool(tool);
   }
+  /* A boot that finds a pending handoff is the restarted instance: restore, rebind, wake, mark done. */
+  let handoffRecoveryDone = false;
+  let handoffRecoveryPending = false;
+  let handoffRecoveryAttempts = 0;
+  let primaryReady = false;
+  const recoverHandoffIfAny = () => {
+    if (handoffRecoveryDone || handoffRecoveryPending) return;
+    handoffRecoveryPending = true;
+    const timer = setTimeout(async () => {
+      handoffRecoveryPending = false;
+      if (handoffRecoveryDone) return;
+      // Both host seams and the kernel must be live before rebinding a coordinator or swapping kernels.
+      if (!hostWebServer || !resolveSessionRuntime() || !primaryReady) {
+        if (handoffRecoveryAttempts++ < 40) recoverHandoffIfAny();
+        return;
+      }
+      handoffRecoveryDone = true;
+      try {
+        const result = await recoverRestartHandoff({
+          workbenchHome,
+          configPath,
+          deps: {
+            reloadAll: (next) => pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir)),
+            setActiveWorkspaceDir: (dir) => pool.setActiveWorkspaceDir(dir),
+            bindProject: (body) => webServerHandlers.bindProject(body),
+            getKernel: () => primaryLoader.getKernel(),
+            existsDir: (dir) => {
+              try {
+                return statSync(dir).isDirectory();
+              } catch {
+                return false;
+              }
+            },
+          },
+        });
+        if (result?.recovered) {
+          console.log(`[dsh-workbench-v2] restart handoff recovered (${result.runId ?? "unknown"})`);
+        }
+      } catch (error) {
+        console.warn("[dsh-workbench-v2] restart handoff recovery failed:", error instanceof Error ? error.message : String(error));
+      }
+    }, 800);
+    timer.unref?.();
+  };
+
   pool.primary.startPromise = primaryLoader.start().catch(() => {});
+  void pool.primary.startPromise.then(() => {
+    primaryReady = true;
+    recoverHandoffIfAny();
+  });
 
   if (typeof ctx?.on === "function") {
     ctx.on("agent/created", ({ agent } = {}) => {
@@ -363,11 +514,13 @@ export function apply(ctx, config = {}) {
       primaryLoader.attachWebServer(scoped.webServer);
       resolveApiBase();
       for (const delay of [1000, 3000, 8000]) { const t = setTimeout(resolveApiBase, delay); t.unref?.(); }
+      recoverHandoffIfAny();
     });
     ctx.inject(["llm"], (scoped) => { if (scoped?.llm) hostBridge.syncHostLlmAdapters(primaryLoader.getKernel(), scoped.llm); });
     ctx.inject(["sessionController"], (scoped) => {
       const rt = createDshSessionRuntime(scoped?.sessionController, onBeforeSpawn);
       if (rt) { hostSessionRuntime = rt; pool.registerRuntimeOnAll(rt); }
+      recoverHandoffIfAny();
     });
     ctx.inject(["systemPrompt"], (scoped) => {
       if (typeof scoped?.systemPrompt?.section !== "function") return;

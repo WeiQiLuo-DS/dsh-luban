@@ -54,6 +54,40 @@ function drawer(state) {
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "restore", title: "一键还原上次保存的布局", onClick: restoreLayout }, "还原"))));
 }
 
+function reloadSecondsLeft(rs) {
+  var until = typeof rs.countingUntil === "string" ? Date.parse(rs.countingUntil) : NaN;
+  if (isNaN(until)) return Math.max(1, Math.round(Number(rs.countdownSec) || 0));
+  return Math.max(1, Math.ceil((until - Date.now()) / 1000));
+}
+function reloadStripButton(action, label, onClick, title) {
+  return h("button", {
+    type: "button", className: "wb-reload-btn", "data-dsh-reload-action": action, title: title,
+    onClick: onClick,
+  }, label);
+}
+/** Quiet side-strip beside the capsule; never a full-screen mask, never steals focus. */
+function reloadStrip(state) {
+  var rs = state.reloadStatus;
+  if (!rs || typeof rs !== "object") return null;
+  var phase = String(rs.phase || "");
+  if (phase !== "armed" && phase !== "counting" && phase !== "restarting") return null;
+  var counting = phase === "counting";
+  var text = counting
+    ? "静默重启 " + reloadSecondsLeft(rs) + "s"
+    : phase === "restarting" ? "正在静默重启…" : "外壳待更新 · 空闲后静默自启";
+  var actions = phase === "restarting"
+    ? []
+    : [
+        reloadStripButton("now", "立即", restartNow, "跳过倒计时，等当前代理空闲后立即静默重启"),
+        reloadStripButton("cancel", "取消", cancelSilentRestart, "取消本次静默重启"),
+      ];
+  return h("span", {
+    className: "wb-reload-strip", "data-dsh-reload-strip": "true", "data-phase": phase,
+    title: counting ? "全宿主空闲，静默重启倒计时中；键鼠一动会自动顺延" : "静态外壳已变更，会等所有代理空闲且你停手几秒后静默自启",
+    style: { pointerEvents: "auto" },
+  }, h("span", { className: "wb-reload-text" }, text), actions);
+}
+
 function capsulePresence(state) {
   var presence = cursorPresence(state);
   // Only cursors hidden because their panel is closed count as "N 在场".

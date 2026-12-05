@@ -26,6 +26,7 @@ function disposeRuntime() {
   runtimeDisposed = true;
   try { disconnectEvents(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
+  try { stopReloadTicker(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -64,6 +65,7 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
   attachRuntimeListeners();
   connectEvents();
   loadState();
+  syncReloadTicker(store.get().reloadStatus);
   notifyLive();
   return true;
 }
@@ -87,7 +89,7 @@ function Overlay() {
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
-  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
+  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 

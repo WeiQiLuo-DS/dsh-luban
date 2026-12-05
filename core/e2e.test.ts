@@ -38,7 +38,7 @@ afterEach(async () => {
   }
 });
 
-describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
+describe("dsh-workbench-v2 full end-to-end integration (all 15 parts)", () => {
   it("runs plan -> surface -> dispatch -> intervene -> sync/pulse -> submit -> blackbox QA -> done", async () => {
     const workspaceDir = makeTemp();
     const homeDir = makeTemp();
@@ -50,10 +50,10 @@ describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
     });
 
     try {
-      expect(kernel.listParts()).toHaveLength(14);
+      expect(kernel.listParts()).toHaveLength(15);
       const toolNames = kernel.getChassis().getTools().map((t) => t.name);
       expect(toolNames).toEqual(
-        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge"]),
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload"]),
       );
 
       // 1. Dynamic surface presentation + pin sovereignty
@@ -211,9 +211,9 @@ describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
       expect(statuses["session-orchestrator"]).toBe("disabled");
       expect(statuses["blueprint-board"]).toBe("active");
       expect(statuses["blackbox-qa"]).toBe("active");
-      expect(ALL_PARTS).toHaveLength(14);
+      expect(ALL_PARTS).toHaveLength(15);
       expect(kernel.getChassis().getTools().map((tool) => tool.name)).toEqual(
-        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge"]),
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload"]),
       );
     } finally {
       await kernel.dispose();
@@ -541,6 +541,72 @@ describe("dsh-workbench-v2 full end-to-end integration (all 14 parts)", () => {
       );
       expect((kernel.getState().questions as unknown[]).length).toBe(0);
       expect(sent.at(-1)?.content).toContain("In-memory Map is sufficient");
+    } finally {
+      await kernel.dispose();
+    }
+  }, 15_000);
+});
+
+describe("host-reloader wired through the real kernel (T-0012)", () => {
+  it("registers wb_reload + the gated /reload route, and dryRun never writes a real handoff", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      timelinePath: join(workspaceDir, ".workbench", "timeline.jsonl"),
+      config: {
+        pkgRoot: process.cwd(),
+        hostFacts: {
+          execPath: process.execPath,
+          argv: ["node", "dsh", "web", "--port", "4322"],
+          cwd: process.cwd(),
+          pid: process.pid,
+          electron: false,
+          origin: "http://127.0.0.1:4322",
+          port: 4322,
+          profile: "e2e",
+        },
+        getShellDirty: () => true,
+        getBusySnapshot: () => ({ sessionsBusy: 0, jobsBusy: 0 }),
+        getCoordinatorSessionId: () => "sess-e2e",
+      },
+    });
+    try {
+      const status = (await kernel.handleTool("wb_reload", { mode: "status" }, { role: "coordinator" })) as Record<string, unknown>;
+      expect(status).toMatchObject({ ok: true, shellDirty: true, phase: "idle" });
+
+      const dry = (await kernel.handleTool(
+        "wb_reload",
+        { mode: "restart", dryRun: true, enableParts: ["python-runtime"] },
+        { role: "coordinator" },
+      )) as Record<string, unknown>;
+      expect(dry).toMatchObject({ ok: true, dryRun: true, phase: "dry-run" });
+      expect(existsSync(join(homeDir, "restart-handoff.json"))).toBe(false);
+      expect(existsSync(join(homeDir, "restart-handoff.dryrun.json"))).toBe(true);
+      expect(existsSync(join(homeDir, "launch-plan.json"))).toBe(false);
+
+      // Workers may never drive a host restart.
+      await expect(kernel.handleTool("wb_reload", { mode: "status" }, { role: "worker" })).rejects.toThrow(/not available/);
+
+      // The part route is really mounted on the kernel and refuses a missing gate header.
+      const route = kernel.getRoutes().find((entry) => entry.suffix === "/reload");
+      expect(route).toBeTruthy();
+      const res = {
+        statusCode: 0,
+        body: "",
+        setHeader: () => {},
+        end: (chunk?: string) => {
+          res.body = chunk ?? "";
+        },
+      };
+      await route!.handler({
+        req: { method: "POST", headers: { host: "127.0.0.1:4322" }, socket: { remoteAddress: "127.0.0.1" }, body: { mode: "hot" } },
+        res,
+        url: new URL("http://127.0.0.1:4322/"),
+      });
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body)).toMatchObject({ error: "forbidden" });
     } finally {
       await kernel.dispose();
     }

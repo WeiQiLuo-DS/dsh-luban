@@ -29,11 +29,12 @@ import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
 import { externalRouterPart, getExternalRouterHub } from "../parts/external-router/index.ts";
 import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
 import { clientBridgePart } from "../parts/client-bridge/index.ts";
+import { hostReloaderPart } from "../parts/host-reloader/index.ts";
 import { buildPreExecuteCursor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 
-/** Canonical 14 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 15 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -49,6 +50,7 @@ export const ALL_PARTS: PartDefinition[] = [
   virtualCursorsPart,
   externalRouterPart,
   clientBridgePart,
+  hostReloaderPart,
 ];
 
 const BRIDGE_EVENTS = [

@@ -735,6 +735,41 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     bridge.dispose();
   });
 
+  it("lets a part-contributed /reload take over the built-in placeholder (host-reloader owns the gate)", async () => {
+    const host = makeRouteHost();
+    const builtIn: Array<Record<string, unknown>> = [];
+    const partCalls: string[] = [];
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      reloadHost: (body) => {
+        builtIn.push(body);
+        return { ok: true, source: "builtin" };
+      },
+      extraRoutes: () => [
+        {
+          suffix: "/reload",
+          handler: (ctx) => {
+            partCalls.push(ctx.url.pathname);
+            const res = ctx.res as { statusCode: number; end?: (chunk?: string) => void };
+            res.statusCode = 403;
+            res.end?.(JSON.stringify({ error: "forbidden" }));
+          },
+        },
+      ],
+    });
+
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/reload`)!(
+      request("POST", `${API_PREFIX}/reload`, { mode: "restart" }),
+      res.res,
+    );
+    expect(res.res.statusCode).toBe(403);
+    expect(JSON.parse(res.body())).toEqual({ error: "forbidden" });
+    expect(builtIn).toEqual([]);
+    expect(partCalls).toEqual([`${API_PREFIX}/reload`]);
+    bridge.dispose();
+  });
+
   it("re-reads client/index.js from disk on every request, so a hand edit changes /state and the served hash", async () => {
     const pkgRoot = makeDiskTemp();
     mkdirSync(join(pkgRoot, "client"), { recursive: true });
