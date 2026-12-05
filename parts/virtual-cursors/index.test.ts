@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Script, runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import type { PanelProvider, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
@@ -204,6 +206,10 @@ type Internals = {
       autoJumpCoordinator?: boolean;
       drawerOpen?: boolean;
       notice?: string;
+      roles?: unknown[];
+      showRoleWorkshop?: boolean;
+      showRoleForm?: boolean;
+      roleForm?: Record<string, string>;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -217,6 +223,11 @@ type Internals = {
   panelSpec: (id: string) => { title: string } | null;
   freeRectFor: (id: string, preferred: { x: number; y: number; w: number; h: number }) => { x: number; y: number; w: number; h: number };
   loadState: () => void;
+  setRoleFormField: (field: string, value: string) => void;
+  submitRoleForm: () => Promise<unknown>;
+  deleteRole: (roleId: string) => Promise<unknown>;
+  toggleRoleWorkshop: () => void;
+  roleWorkshopCard: (state: Record<string, unknown>) => VNode;
   toggleMaximizePanel: (id: string) => void;
   syncViewport: () => void;
   maximizedRect: () => { x: number; y: number; w: number; h: number };
@@ -1282,5 +1293,155 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
       },
     });
     expect(find(tree(), (n) => n.props?.["data-mini-rework"] === "true")).toBeDefined();
+  });
+});
+
+describe("role workshop in the settings section (T-0006)", () => {
+  const roleFixtures = [
+    {
+      id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3b66f5",
+      isolation: "none", tools: { allow: ["wb_plan", "wb_ticket"] }, workflowSteps: ["沙盘对齐"],
+      qaHint: "仅规划与派单。", builtin: true,
+    },
+    {
+      id: "worker.lit", name: "论文文献速读员", category: "worker", icon: "📚", color: "#7c3aed",
+      extends: "worker.dev", isolation: "git-worktree",
+      tools: { allow: ["read", "read_image"], deny: ["ask_user_question"] },
+      workflowSteps: ["检索", "提炼", "出对比卡"], qaHint: "核验速读卡与来源。", builtin: false,
+    },
+  ];
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const mountSettings = (options: Parameters<typeof loadOverlay>[0] = {}) => {
+    const loaded = loadOverlay(options);
+    const React = {
+      createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
+        type,
+        props: { ...(props ?? {}) },
+        children,
+      }),
+      useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+      useEffect: (fn: () => unknown) => {
+        fn();
+      },
+    };
+    const mod = loaded.registration.factory(() => React);
+    const components: Record<string, () => VNode> = {};
+    const apply = mod.apply as (ctx: Record<string, unknown>) => unknown;
+    apply({
+      slots: {
+        register(meta: Record<string, unknown>, component: () => VNode) {
+          components[String(meta.name)] = component;
+          return "mounted";
+        },
+        inject(_slot: string, fn: () => unknown) {
+          return typeof fn === "function" ? fn() : fn;
+        },
+      },
+    });
+    const settings = components["settings.section"];
+    if (!settings) throw new Error("settings.section was never injected");
+    return { ...loaded, internals: mod.__internals as unknown as Internals, settings };
+  };
+
+  it("syncs roles from /state and renders the inheritable role tree", async () => {
+    const loaded = mountSettings({ statePayload: { roles: roleFixtures, parts: [] } });
+    loaded.internals.loadState();
+    await flush();
+    expect(loaded.internals.store.get().roles).toHaveLength(2);
+
+    const tree = loaded.settings();
+    const text = textOf(tree);
+    expect(text).toContain("🎭 角色工坊（可继承角色树 · 特化子角色）");
+    expect(text).toContain("主控编排");
+    expect(text).toContain("论文文献速读员");
+    expect(text).toContain("继承自 worker.dev");
+    expect(text).toContain("固定步骤 → 检索 → 提炼 → 出对比卡");
+    expect(text).toContain("· 内置");
+    expect(text).toContain("· 自定义");
+    expect(text).toContain("隔离 git-worktree");
+
+    const customRow = find(tree, (node) => node.props?.["data-role-id"] === "worker.lit");
+    expect(customRow?.props?.["data-role-custom"]).toBe("true");
+    expect(find(tree, (node) => node.props?.["data-role-delete"] === "worker.lit")).toBeDefined();
+    expect(find(tree, (node) => node.props?.["data-role-delete"] === "coordinator")).toBeUndefined();
+  });
+
+  it("creates a specialist role through the inline form and posts wb_role save", async () => {
+    const loaded = mountSettings({
+      fetchImpl: (url) => {
+        if (String(url).includes("/state")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ roles: roleFixtures, parts: [] }) });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ ok: true, role: { id: "worker.custom", name: "论文文献速读员", extends: "worker.dev" } }),
+        });
+      },
+    });
+    loaded.internals.loadState();
+    await flush();
+
+    (find(loaded.settings(), (node) => node.props?.["data-role-new"] === "true")!.props!.onClick as () => void)();
+    expect(find(loaded.settings(), (node) => node.props?.["data-role-form"] === "true")).toBeDefined();
+
+    loaded.internals.setRoleFormField("name", "论文文献速读员");
+    loaded.internals.setRoleFormField("workflowSteps", "检索 -> 提炼 -> 出对比卡");
+    loaded.internals.setRoleFormField("promptInjection", "只给文献检索和 PDF 工具");
+    expect(loaded.internals.store.get().roleForm?.name).toBe("论文文献速读员");
+    const saved = await loaded.internals.submitRoleForm();
+    expect(saved).toBeTruthy();
+
+    const toolCall = loaded.fetchCalls.find((call) => call.url.includes("/tool"));
+    expect(toolCall).toBeDefined();
+    const payload = JSON.parse(toolCall!.body!) as { name: string; role: string; args: Record<string, unknown> };
+    expect(payload.name).toBe("wb_role");
+    expect(payload.role).toBe("coordinator");
+    expect(payload.args).toMatchObject({
+      action: "save",
+      name: "论文文献速读员",
+      extends: "worker.dev",
+      workflowSteps: ["检索", "提炼", "出对比卡"],
+      promptInjection: "只给文献检索和 PDF 工具",
+      scope: "workspace",
+    });
+    expect(String(payload.args.id)).toMatch(/^worker\./);
+    expect(loaded.internals.store.get().showRoleForm).toBe(false);
+    expect(String(loaded.internals.store.get().notice || "")).toContain("已创建角色");
+  });
+
+  it("deletes a custom role through wb_role and never renders delete for builtins", async () => {
+    const loaded = mountSettings({ statePayload: { roles: roleFixtures, parts: [] } });
+    loaded.internals.loadState();
+    await flush();
+
+    const del = find(loaded.settings(), (node) => node.props?.["data-role-delete"] === "worker.lit");
+    expect(del).toBeDefined();
+    (del!.props!.onClick as () => void)();
+    await flush();
+
+    const toolCall = loaded.fetchCalls.find((call) => call.url.includes("/tool"));
+    expect(toolCall).toBeDefined();
+    expect(JSON.parse(toolCall!.body!)).toMatchObject({
+      name: "wb_role",
+      args: { action: "delete", id: "worker.lit" },
+    });
+    expect(String(loaded.internals.store.get().notice || "")).toContain("已删除角色");
+  });
+
+  it("keeps the role fragment ES5 and wires role.updated into the live event tables", () => {
+    const fragment = readFileSync(fileURLToPath(new URL("./client/21-roles.js", import.meta.url)), "utf8");
+    expect(fragment).not.toMatch(/=>/);
+    expect(fragment).not.toMatch(/\bconst\b/);
+    expect(fragment).not.toMatch(/\blet\b/);
+    expect(fragment).not.toContain("`");
+    expect(fragment).toContain("roleWorkshopCard");
+
+    const { source } = loadOverlay();
+    expect((source.match(/"role\.updated"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(source).toContain("data-role-workshop");
+    expect(source).toContain("data-role-delete");
+    expect(source).toContain("data-role-field");
   });
 });

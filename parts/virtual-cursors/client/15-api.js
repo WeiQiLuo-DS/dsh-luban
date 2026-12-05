@@ -10,14 +10,14 @@ var SSE_EVENT_NAMES = [
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed", "coordinator.presence",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned",
+  "agent.sync", "session.bound", "session.spawned", "role.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -126,6 +126,7 @@ function loadState() {
     var patch = { catalogLoaded: true };
     if (Array.isArray(b.panels) && b.panels.length) patch.catalog = b.panels;
     if (Array.isArray(b.parts)) { patch.parts = b.parts; patch.partsLoaded = true; }
+    if (Array.isArray(b.roles)) { patch.roles = b.roles; patch.rolesLoaded = true; }
     if (typeof b.workspaceDir === "string" && b.workspaceDir) patch.workspaceDir = b.workspaceDir;
     if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
       patch.ticketsSnapshot = b.tickets;

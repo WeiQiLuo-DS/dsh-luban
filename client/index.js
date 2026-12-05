@@ -388,6 +388,11 @@ var store = (function () {
     catalogLoaded: false,
     parts: [],
     partsLoaded: false,
+    roles: [],
+    rolesLoaded: false,
+    showRoleWorkshop: true,
+    showRoleForm: false,
+    roleForm: { name: "", id: "", parent: "worker.dev", workflowSteps: "", promptInjection: "" },
     workspaceDir: "",
     sessionId: "",
     roleModels: {},
@@ -578,14 +583,14 @@ var SSE_EVENT_NAMES = [
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed", "coordinator.presence",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned",
+  "agent.sync", "session.bound", "session.spawned", "role.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -694,6 +699,7 @@ function loadState() {
     var patch = { catalogLoaded: true };
     if (Array.isArray(b.panels) && b.panels.length) patch.catalog = b.panels;
     if (Array.isArray(b.parts)) { patch.parts = b.parts; patch.partsLoaded = true; }
+    if (Array.isArray(b.roles)) { patch.roles = b.roles; patch.rolesLoaded = true; }
     if (typeof b.workspaceDir === "string" && b.workspaceDir) patch.workspaceDir = b.workspaceDir;
     if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
       patch.ticketsSnapshot = b.tickets;
@@ -1229,6 +1235,7 @@ function controlsBody(state, expandedByDefault) {
           }));
       })),
       h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
+    roleWorkshopCard(state),
     h("div", null,
       !expandedByDefault
         ? h("button", {
@@ -1242,6 +1249,167 @@ function controlsBody(state, expandedByDefault) {
             : h("p", { className: "wb-muted" }, "暂未读取到零件列表，请点「刷新状态」。"))
           : h("p", { className: "wb-muted" }, "正在读取 /api/workbench-v2/parts …"))
         : null));
+}
+
+/* Role workshop: inheritable role tree + inline creation form. ES5 syntax only (no build step). */
+var ROLE_PARENT_OPTIONS = [
+  { id: "", label: "不继承（独立顶层角色）" },
+  { id: "worker.dev", label: "worker.dev · 开发执行" },
+  { id: "worker.research", label: "worker.research · 研究分析" }
+];
+
+function roleFormDefaults() {
+  return { name: "", id: "", parent: "worker.dev", workflowSteps: "", promptInjection: "" };
+}
+
+function roleIdFromName(name) {
+  var slug = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return "worker." + (slug || ("custom-" + String(Date.now()).slice(-5)));
+}
+
+function roleToolText(role) {
+  var tools = role.tools || {};
+  var allow = Array.isArray(tools.allow) ? tools.allow : [];
+  var deny = Array.isArray(tools.deny) ? tools.deny : [];
+  if (allow.length) return "工具白名单 " + allow.length + " 项";
+  if (deny.length) return "禁用 " + deny.join(" / ");
+  return "工具面全开";
+}
+
+function roleRow(state, role) {
+  var isCustom = !role.builtin;
+  var steps = Array.isArray(role.workflowSteps) ? role.workflowSteps : [];
+  var child = !!role.extends;
+  return h("div", {
+    key: role.id,
+    className: "wb-role",
+    "data-role-id": role.id,
+    "data-role-custom": isCustom ? "true" : "false",
+    style: {
+      display: "grid", gap: 2, padding: "6px 8px",
+      marginLeft: child ? 14 : 0,
+      borderLeft: "2px solid " + (child ? C.border : "transparent"),
+    },
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+    h("strong", { style: { fontSize: 11.5 } }, (role.icon || "🎭") + " " + (role.name || role.id) + (isCustom ? " · 自定义" : " · 内置")),
+    isCustom ? h("button", {
+      type: "button", className: "wb-btn", "data-role-delete": role.id,
+      disabled: state.busyId === "__role_delete__",
+      onClick: function () { deleteRole(role.id); },
+    }, "删除") : null),
+  h("div", { className: "wb-muted" },
+    role.id + (role.extends ? " · 继承自 " + role.extends : "") + " · " + roleToolText(role) + " · 隔离 " + (role.isolation || "none")),
+  steps.length ? h("div", { className: "wb-muted" }, "固定步骤 → " + steps.join(" → ")) : null);
+}
+
+function roleFormField(state, field, label, placeholder) {
+  var form = state.roleForm || roleFormDefaults();
+  return h("label", { className: "wb-field" }, label,
+    h("input", {
+      className: "wb-input", "data-role-field": field, value: form[field] || "", placeholder: placeholder || "",
+      onChange: function (e) { setRoleFormField(field, e.target.value); },
+    }));
+}
+
+function roleFormView(state) {
+  var form = state.roleForm || roleFormDefaults();
+  return h("div", { className: "wb-card", "data-role-form": "true", style: { marginTop: 8 } },
+    roleFormField(state, "name", "角色名", "如：论文文献速读员"),
+    roleFormField(state, "id", "角色 id（留空自动生成）", "worker.lit"),
+    h("label", { className: "wb-field" }, "继承父类",
+      h("select", {
+        className: "wb-input", "data-role-field": "parent", value: form.parent || "",
+        onChange: function (e) { setRoleFormField("parent", e.target.value); },
+      }, ROLE_PARENT_OPTIONS.map(function (opt) {
+        return h("option", { key: opt.id, value: opt.id }, opt.label);
+      }))),
+    roleFormField(state, "workflowSteps", "固定工作流步骤（用 -> 分隔，可留空继承父类）", "检索 -> 提炼 -> 出对比卡"),
+    roleFormField(state, "promptInjection", "职责提示", "只给文献检索和 PDF 工具，固定走三步"),
+    h("div", { className: "wb-row" },
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-role-save": "true",
+        disabled: state.busyId === "__role_save__", onClick: submitRoleForm,
+      }, "保存角色并热生效"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-role-cancel": "true",
+        onClick: function () { store.set({ showRoleForm: false }); },
+      }, "取消")),
+    state.notice ? h("p", { className: "wb-muted" }, state.notice) : null);
+}
+
+function roleWorkshopCard(state) {
+  var roles = Array.isArray(state.roles) ? state.roles : [];
+  var open = !!state.showRoleWorkshop;
+  return h("div", { className: "wb-card", "data-role-workshop": "true" },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("h4", {
+        className: "wb-card-title", "data-role-workshop-toggle": "true", style: { cursor: "pointer" },
+        onClick: toggleRoleWorkshop,
+      }, (open ? "▾ " : "▸ ") + "🎭 角色工坊（可继承角色树 · 特化子角色）"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-role-new": "true",
+        onClick: function () {
+          store.set({ showRoleWorkshop: true, showRoleForm: !store.get().showRoleForm, notice: "" });
+        },
+      }, "+ 新建特化角色")),
+    open
+      ? (roles.length
+        ? h("div", { style: { display: "grid", gap: 3 } }, roles.map(function (role) { return roleRow(state, role); }))
+        : h("p", { className: "wb-muted" }, "暂未读取到角色，请点「刷新状态」或等待 /state 同步。"))
+      : null,
+    open && state.showRoleForm ? roleFormView(state) : null);
+}
+
+function toggleRoleWorkshop() {
+  var cur = store.get();
+  store.set({ showRoleWorkshop: !cur.showRoleWorkshop, showRoleForm: false });
+}
+
+function setRoleFormField(field, value) {
+  var form = Object.assign({}, store.get().roleForm || roleFormDefaults());
+  form[field] = String(value == null ? "" : value);
+  store.set({ roleForm: form });
+}
+
+function submitRoleForm() {
+  var form = store.get().roleForm || roleFormDefaults();
+  var name = String(form.name || "").trim();
+  if (!name) { flash("请先填写角色名"); return Promise.resolve(null); }
+  var args = { action: "save", id: String(form.id || "").trim() || roleIdFromName(name), name: name, scope: "workspace" };
+  if (form.parent) args.extends = form.parent;
+  var steps = String(form.workflowSteps || "").split(/->|→/).map(function (item) { return item.trim(); }).filter(Boolean);
+  if (steps.length) args.workflowSteps = steps;
+  if (String(form.promptInjection || "").trim()) args.promptInjection = String(form.promptInjection).trim();
+  store.set({ busyId: "__role_save__", notice: "" });
+  return callTool("wb_role", args).then(function (res) {
+    var saved = res && res.role ? res.role : null;
+    store.set({
+      busyId: null, showRoleForm: false, roleForm: roleFormDefaults(),
+      notice: "已创建角色：" + (saved && saved.name ? saved.name : name) + (saved && saved.extends ? "（继承自 " + saved.extends + "）" : ""),
+    });
+    flash("角色已保存并热生效");
+    loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ busyId: null, notice: "创建角色失败：" + String((err && err.message) || err) });
+    return null;
+  });
+}
+
+function deleteRole(roleId) {
+  var id = String(roleId || "").trim();
+  if (!id) return Promise.resolve(null);
+  store.set({ busyId: "__role_delete__", notice: "" });
+  return callTool("wb_role", { action: "delete", id: id }).then(function (res) {
+    store.set({ busyId: null, notice: "已删除角色：" + id });
+    flash("已删除角色：" + id);
+    loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ busyId: null, notice: "删除失败：" + String((err && err.message) || err) });
+    return null;
+  });
 }
 
 /* Floating-panel layout engine: stagger allocation, open/close/pin/focus, drag, resize, persisted layout. */
@@ -2604,6 +2772,10 @@ module.exports = {
     jumpToCoordinator: jumpToCoordinator, maybeAutoJumpCoordinator: maybeAutoJumpCoordinator,
     clearTransientSurfaces: clearTransientSurfaces, loadAutoJump: loadAutoJump, AUTO_JUMP_KEY: AUTO_JUMP_KEY,
     approvePreview: approvePreview, sendPreviewFeedback: sendPreviewFeedback, reworkTicket: reworkTicket,
+    roleWorkshopCard: roleWorkshopCard, roleRow: roleRow, roleFormView: roleFormView,
+    roleFormDefaults: roleFormDefaults, roleIdFromName: roleIdFromName, ROLE_PARENT_OPTIONS: ROLE_PARENT_OPTIONS,
+    setRoleFormField: setRoleFormField, submitRoleForm: submitRoleForm, deleteRole: deleteRole,
+    toggleRoleWorkshop: toggleRoleWorkshop,
     adoptBlueprintDraft: adoptBlueprintDraft, annotateBlueprintNode: annotateBlueprintNode, resolveQuestion: resolveQuestion,
     maximizedRect: maximizedRect, resolveCapsulePos: resolveCapsulePos,
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,

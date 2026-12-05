@@ -64,7 +64,8 @@
         "role:builtin",
         "role:custom",
         "role:confinement",
-        "tool:confinement"
+        "tool:confinement",
+        "tool:wb_role"
       ],
       "standalone": true,
       "path": "parts/role-confinement"
@@ -271,6 +272,73 @@
           "type": "string",
           "description": "发送给目标代理的同步正文内容。",
           "required": true
+        }
+      }
+    },
+    {
+      "name": "wb_role",
+      "partId": "role-confinement",
+      "description": "角色工坊：一句话创建或删除可继承特化子角色（继承父类工具边界/隔离方式/知识源，可覆盖固定工作流与职责提示），落盘 JSON 后立即热生效。",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "操作类型：list（角色树）| save（创建/更新子角色）| delete（删除自定义角色）",
+          "required": true
+        },
+        "id": {
+          "type": "string",
+          "description": "角色主键（save 必填，如 worker.lit；delete 必填）"
+        },
+        "name": {
+          "type": "string",
+          "description": "角色显示名（save 可选，默认用 id）"
+        },
+        "extends": {
+          "type": "string",
+          "description": "继承的父类角色 id（save 可选，如 worker.dev）"
+        },
+        "category": {
+          "type": "string",
+          "description": "角色类别 coordinator | worker | qa（save 可选，默认继承父类）"
+        },
+        "icon": {
+          "type": "string",
+          "description": "图标（可选）"
+        },
+        "color": {
+          "type": "string",
+          "description": "主题色（可选）"
+        },
+        "allowTools": {
+          "type": "array",
+          "description": "额外工具白名单（可选）"
+        },
+        "workflowSteps": {
+          "type": "array",
+          "description": "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）"
+        },
+        "rules": {
+          "type": "array",
+          "description": "文本规则（可选，硬性上限 8 条，超出自动截断）"
+        },
+        "promptInjection": {
+          "type": "string",
+          "description": "职责提示（可选，硬性上限 8 行，超出自动截断）"
+        },
+        "qaHint": {
+          "type": "string",
+          "description": "验收提示（可选）"
+        },
+        "scope": {
+          "type": "string",
+          "description": "落盘范围 workspace（默认）| global"
+        },
+        "role": {
+          "type": "object",
+          "description": "完整 role 对象（与简写字段等价，可选）"
         }
       }
     },

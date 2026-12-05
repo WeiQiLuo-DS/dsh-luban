@@ -67,6 +67,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     timeline,
     registerPanel: (p) => panels.set(p.id, p),
     registerRole: (r) => roles.set(r.id, r),
+    unregisterRole: (roleId) => { roles.delete(roleId); },
     registerRuntime: (d) => runtimes.set(d.id, d),
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
