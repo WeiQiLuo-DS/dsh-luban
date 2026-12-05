@@ -14,8 +14,28 @@ import { join } from "node:path";
 /** Matches the hash declaration the built artifact must expose exactly once. */
 export const BUNDLE_HASH_RE = /var CLIENT_BUNDLE_HASH = "([0-9a-f]{12})";/;
 
+/** The one line every hash computation normalizes, so build output and disk edits agree. */
+export const HASH_PLACEHOLDER = 'var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";';
+const HASH_LINE_RE = /var CLIENT_BUNDLE_HASH = "[^"]*";/;
+
 export const shortHash = (text: string): string =>
   createHash("sha256").update(String(text), "utf8").digest("hex").slice(0, 12);
+
+/** Canonical text: LF line endings, hash declaration replaced by the fixed placeholder. */
+export function normalizeBundleSource(source: string): string {
+  return String(source ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(HASH_LINE_RE, HASH_PLACEHOLDER);
+}
+
+/**
+ * The single authoritative bundle hash: sha256 of the whole file with only the hash
+ * declaration normalized. Content edits (even a hand-appended comment, no rebuild) change
+ * it, and `scripts/build.mjs` injects the same value this function would compute.
+ */
+export function computeClientBundleHash(source: string): string {
+  return shortHash(normalizeBundleSource(source));
+}
 
 /** The browser bundle served at `/client-bundle.js`, or null when this package was never built. */
 export function readClientBundle(pkgRoot: string): { source: string; hash: string } | null {
@@ -24,8 +44,7 @@ export function readClientBundle(pkgRoot: string): { source: string; hash: strin
   if (!existsSync(file)) return null;
   try {
     const source = readFileSync(file, "utf8");
-    const match = BUNDLE_HASH_RE.exec(source);
-    return { source, hash: match ? match[1] : shortHash(source) };
+    return { source, hash: computeClientBundleHash(source) };
   } catch {
     return null;
   }

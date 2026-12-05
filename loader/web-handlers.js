@@ -129,6 +129,8 @@ export function createWebServerHandlers({
       }));
     },
     getConfig: async () => {
+      // First paint may race the kernel boot; the disk hash must reflect a booted kernel's view.
+      await awaitEntryReady(pool.primary);
       const llmSvc = hostBridge.resolveLlmService();
       let hostLlmProviders = [];
       const registeredModelsCount = {};

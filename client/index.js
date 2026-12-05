@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "1d6c77677b8c";
+      var CLIENT_BUNDLE_HASH = "af7dae9e5d25";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -333,6 +333,7 @@ var LIVE_RUNTIME_KEY = "__DSH_WB_LIVE_RUNTIME__";
 var PENDING_RUNTIME_KEY = "__DSH_WB_PENDING_RUNTIME__";
 var LIVE_SUBS_KEY = "__DSH_WB_LIVE_SUBS__";
 var USER_ACTIVITY_KEY = "__DSH_WB_LAST_USER_ACTIVITY_AT__";
+var LOADED_HASH_KEY = "__DSH_WB_LOADED_HASH__";
 
 function liveWindow() {
   return typeof window !== "undefined" && window ? window : null;
@@ -396,6 +397,29 @@ function readUserActivityAt() {
   if (typeof lastUserActivityAt === "number" && lastUserActivityAt > 0) return lastUserActivityAt;
   var w = liveWindow();
   return w && typeof w[USER_ACTIVITY_KEY] === "number" ? w[USER_ACTIVITY_KEY] : 0;
+}
+
+/**
+ * The hash this page is actually running — always the server's authoritative value for the file
+ * it last loaded, not necessarily the constant embedded in that file (a hand-edited bundle keeps
+ * an old constant). Without this, a freshly swapped page would look stale against /state forever.
+ */
+function loadedHashNow() {
+  var w = liveWindow();
+  if (w && typeof w[LOADED_HASH_KEY] === "string" && w[LOADED_HASH_KEY]) return w[LOADED_HASH_KEY];
+  var rt = currentRuntime();
+  if (rt && typeof rt.loadedHash === "string" && rt.loadedHash) return rt.loadedHash;
+  return typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "";
+}
+function setLoadedHash(hash) {
+  var h = typeof hash === "string" ? hash.trim() : "";
+  if (!h) return "";
+  var w = liveWindow();
+  if (w) w[LOADED_HASH_KEY] = h;
+  if (typeof hotSwapState === "object" && hotSwapState) hotSwapState.loadedHash = h;
+  var rt = currentRuntime();
+  if (rt) rt.loadedHash = h;
+  return h;
 }
 
 /* Injected stylesheet: glass panels, 300px drawer, cursors, toast. Inline <style> only (no eval). */
@@ -3466,7 +3490,7 @@ var lastActivityWriteAt = 0;
 var runtimeListeners = [];
 var listenersAttached = false;
 var runtimeDisposed = false;
-var hotSwapState = { busy: false, attempted: {}, failures: {}, lastError: "", lastSwappedAt: 0 };
+var hotSwapState = { busy: false, attempted: {}, failures: {}, lastError: "", lastSwappedAt: 0, loadedHash: "" };
 
 /* ---- passive user-activity clock (throttled: never more than one write per 500ms) ---- */
 function markUserActivity() {
@@ -3522,6 +3546,7 @@ function detachRuntimeListeners() {
 function runtimeRecord() {
   return {
     hash: typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "",
+    loadedHash: loadedHashNow(),
     store: store,
     getState: function () { return store.get(); },
     getHostContext: function () { return hostCtx; },
@@ -3553,6 +3578,9 @@ function installRuntimeRecord() {
 function needsHotSwap(hash) {
   var target = typeof hash === "string" ? hash.trim() : "";
   if (!target) return false;
+  /* Compare against the hash of the file we last loaded (server-authoritative), so a hand-edited
+     bundle whose embedded constant is older than its content cannot loop forever. */
+  if (target === loadedHashNow()) return false;
   if (target === (typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "")) return false;
   if (hotSwapState.busy) return false;
   if (hotSwapState.attempted[target]) return false;
@@ -3601,6 +3629,9 @@ function swapBundle(text, targetHash) {
     w[LIVE_RUNTIME_KEY] = next;
     w[PENDING_RUNTIME_KEY] = null;
   }
+  /* Stamp the server hash BEFORE hydration: its loadState() re-checks /state, and a stale stamp
+     would make the page consider itself outdated in the same tick and swap again. */
+  setLoadedHash(targetHash);
   next.hydrateFromHotSwap(snapshot, prevCtx);
   notifyLive();
   hotSwapState.lastSwappedAt = Date.now();
@@ -3611,6 +3642,7 @@ function swapBundle(text, targetHash) {
 function requestHotSwap(hash) {
   if (!needsHotSwap(hash)) return Promise.resolve(false);
   var target = String(hash).trim();
+  var loadedTargetHash = target;
   hotSwapState.busy = true;
   hotSwapState.attempted[target] = true;
   if (typeof fetch !== "function") {
@@ -3620,10 +3652,19 @@ function requestHotSwap(hash) {
   return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store" })
     .then(function (res) {
       if (!res || !res.ok) throw new Error("HTTP " + (res ? res.status : "?"));
+      /* The server's canonical hash wins over the constant baked into the file: a hand-edited
+         bundle keeps an older constant, and trusting it would re-trigger the same swap forever. */
+      var headerHash = "";
+      try {
+        headerHash = res.headers && typeof res.headers.get === "function"
+          ? String(res.headers.get("x-workbench-client-hash") || "").trim()
+          : "";
+      } catch (e) { headerHash = ""; }
+      loadedTargetHash = headerHash || target;
       return res.text();
     })
     .then(function (text) {
-      swapBundle(String(text || ""), target);
+      swapBundle(String(text || ""), loadedTargetHash);
       hotSwapState.failures[target] = 0;
       hotSwapState.busy = false;
       return true;
@@ -3707,6 +3748,7 @@ module.exports = {
     maybeHotSwapFromState: maybeHotSwapFromState, swapBundle: swapBundle,
     currentRuntime: currentRuntime, currentStore: currentStore, notifyLive: notifyLive,
     attachLiveSub: attachLiveSub, readUserActivityAt: readUserActivityAt, markUserActivity: markUserActivity,
+    loadedHashNow: loadedHashNow, setLoadedHash: setLoadedHash,
     attachRuntimeListeners: attachRuntimeListeners, detachRuntimeListeners: detachRuntimeListeners,
     runtime: installedRuntime, hotSwapState: hotSwapState,
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,

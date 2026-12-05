@@ -3,6 +3,7 @@ var LIVE_RUNTIME_KEY = "__DSH_WB_LIVE_RUNTIME__";
 var PENDING_RUNTIME_KEY = "__DSH_WB_PENDING_RUNTIME__";
 var LIVE_SUBS_KEY = "__DSH_WB_LIVE_SUBS__";
 var USER_ACTIVITY_KEY = "__DSH_WB_LAST_USER_ACTIVITY_AT__";
+var LOADED_HASH_KEY = "__DSH_WB_LOADED_HASH__";
 
 function liveWindow() {
   return typeof window !== "undefined" && window ? window : null;
@@ -66,4 +67,27 @@ function readUserActivityAt() {
   if (typeof lastUserActivityAt === "number" && lastUserActivityAt > 0) return lastUserActivityAt;
   var w = liveWindow();
   return w && typeof w[USER_ACTIVITY_KEY] === "number" ? w[USER_ACTIVITY_KEY] : 0;
+}
+
+/**
+ * The hash this page is actually running — always the server's authoritative value for the file
+ * it last loaded, not necessarily the constant embedded in that file (a hand-edited bundle keeps
+ * an old constant). Without this, a freshly swapped page would look stale against /state forever.
+ */
+function loadedHashNow() {
+  var w = liveWindow();
+  if (w && typeof w[LOADED_HASH_KEY] === "string" && w[LOADED_HASH_KEY]) return w[LOADED_HASH_KEY];
+  var rt = currentRuntime();
+  if (rt && typeof rt.loadedHash === "string" && rt.loadedHash) return rt.loadedHash;
+  return typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "";
+}
+function setLoadedHash(hash) {
+  var h = typeof hash === "string" ? hash.trim() : "";
+  if (!h) return "";
+  var w = liveWindow();
+  if (w) w[LOADED_HASH_KEY] = h;
+  if (typeof hotSwapState === "object" && hotSwapState) hotSwapState.loadedHash = h;
+  var rt = currentRuntime();
+  if (rt) rt.loadedHash = h;
+  return h;
 }

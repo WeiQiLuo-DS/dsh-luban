@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { computeShellHash } from "./host-config.js";
+import { readClientBundleHash } from "../core/client-bundle.ts";
 import { createWebServerHandlers } from "./web-handlers.js";
 
 const temps: string[] = [];
@@ -281,8 +282,7 @@ describe("two-tier hot swap truth (T-0011)", () => {
     expect(state.emits[1].payload).toMatchObject({ reason: "config-updated", clientBundleHash: "feedfacecafe" });
   });
 
-  it("hot-swaps on demand but refuses to fake a process restart", async () => {
-    const loaderDir = makeLoaderDir();
+  it("hot-swaps on demand but refuses to fake a process restart", async () => {    const loaderDir = makeLoaderDir();
     const bootShellHash = computeShellHash(loaderDir);
     const entry = { workspaceDir: "/ws-reload", loader: { getKernel: () => makeKernel("0011223344ff") } };
     const state = { activeWs: "/ws-reload", setActive: [], bind: [], emits: [] as Array<{ event: string; payload: unknown }> };
@@ -304,5 +304,39 @@ describe("two-tier hot swap truth (T-0011)", () => {
     const auto = await handlers.reloadHost({ mode: "auto" });
     expect(auto).toMatchObject({ ok: false, mode: "auto", shellDirty: true, needsHostReloader: true });
     expect(state.emits.filter((e) => e.event === "client.reload")).toHaveLength(1);
+  });
+
+  it("never caches the bundle hash: /config and /reload follow a hand-edited client/index.js immediately", async () => {
+    const pkgRoot = makeTemp();
+    mkdirSync(join(pkgRoot, "client"), { recursive: true });
+    const bundleFile = join(pkgRoot, "client", "index.js");
+    writeFileSync(bundleFile, 'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wb = 1;\n', "utf8");
+
+    const entry = {
+      workspaceDir: "/ws-fresh",
+      loader: { getKernel: () => ({ listParts: () => [], getClientBundleHash: () => readClientBundleHash(pkgRoot) }) },
+    };
+    const state = { activeWs: "/ws-fresh", setActive: [], bind: [], emits: [] as Array<{ event: string; payload: Record<string, unknown> }> };
+    const handlers = handlersFor(poolStub(entry, state), { configPath: join(makeTemp(), "config.json") });
+
+    const first = await handlers.getConfig();
+    expect(first.clientBundleHash).toMatch(/^[0-9a-f]{12}$/);
+    expect(first.clientBundleHash).not.toBe("aaaaaaaaaaaa");
+    expect(first.clientBundleHash).toBe(readClientBundleHash(pkgRoot));
+
+    // Hand edit on disk, no rebuild, no restart: the very next request must be fresh.
+    writeFileSync(bundleFile, `${'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wb = 1;\n'}// hand edit\n`, "utf8");
+    const second = await handlers.getConfig();
+    expect(second.clientBundleHash).not.toBe(first.clientBundleHash);
+    expect(second.clientBundleHash).toBe(readClientBundleHash(pkgRoot));
+
+    const status = await handlers.reloadHost({ mode: "status" });
+    expect(status).toMatchObject({ ok: true, mode: "status", clientBundleHash: second.clientBundleHash });
+
+    const hot = await handlers.reloadHost({ mode: "hot" });
+    expect(hot).toMatchObject({ ok: true, mode: "hot", clientBundleHash: second.clientBundleHash });
+    // The broadcast must carry the fresh hash, or the page would swap to the old target.
+    const broadcast = state.emits.filter((e) => e.event === "client.reload").pop();
+    expect(broadcast?.payload.clientBundleHash).toBe(second.clientBundleHash);
   });
 });

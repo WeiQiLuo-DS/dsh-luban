@@ -46,6 +46,7 @@ module.exports = {
     maybeHotSwapFromState: maybeHotSwapFromState, swapBundle: swapBundle,
     currentRuntime: currentRuntime, currentStore: currentStore, notifyLive: notifyLive,
     attachLiveSub: attachLiveSub, readUserActivityAt: readUserActivityAt, markUserActivity: markUserActivity,
+    loadedHashNow: loadedHashNow, setLoadedHash: setLoadedHash,
     attachRuntimeListeners: attachRuntimeListeners, detachRuntimeListeners: detachRuntimeListeners,
     runtime: installedRuntime, hotSwapState: hotSwapState,
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,

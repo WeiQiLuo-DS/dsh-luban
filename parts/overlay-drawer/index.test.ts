@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   PanelProvider,
@@ -5,6 +8,7 @@ import type {
   WorkbenchChassis,
   WorkbenchToolDef,
 } from "../../core/contracts.ts";
+import { readClientBundle, readClientBundleHash } from "../../core/client-bundle.ts";
 import {
   API_PREFIX,
   CORE_PANELS,
@@ -92,6 +96,16 @@ const pluginPanel: PanelProvider = {
 
 afterEach(() => {
   // Every test builds isolated in-memory state; no timers or files to clean up.
+});
+
+const diskTemps: string[] = [];
+const makeDiskTemp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-bridge-"));
+  diskTemps.push(dir);
+  return dir;
+};
+afterEach(() => {
+  while (diskTemps.length > 0) rmSync(diskTemps.pop()!, { recursive: true, force: true });
 });
 
 describe("core panels and semantic catalog", () => {
@@ -684,8 +698,7 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     bridge.dispose();
   });
 
-  it("routes POST /reload to the host entry and streams both reload events", async () => {
-    const host = makeRouteHost();
+  it("routes POST /reload to the host entry and streams both reload events", async () => {    const host = makeRouteHost();
     const seen: Array<Record<string, unknown>> = [];
     const names: string[] = [];
     const listeners = new Map<string, (payload: unknown) => void>();
@@ -719,6 +732,57 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     expect(events.body()).toContain("event: client.reload");
     expect(events.body()).toContain('"clientBundleHash":"abcdef123456"');
     expect(events.body()).toContain("event: reload.status");
+    bridge.dispose();
+  });
+
+  it("re-reads client/index.js from disk on every request, so a hand edit changes /state and the served hash", async () => {
+    const pkgRoot = makeDiskTemp();
+    mkdirSync(join(pkgRoot, "client"), { recursive: true });
+    const file = join(pkgRoot, "client", "index.js");
+    // A built-looking artifact: the constant is already here, but it is NOT what we report.
+    writeFileSync(file, 'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wbProbe = 1;\n', "utf8");
+
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      clientBundle: () => readClientBundle(pkgRoot),
+      getClientBundleHash: () => readClientBundleHash(pkgRoot),
+    });
+
+    const snapshot = async () => {
+      const state = makeResponse();
+      await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), state.res);
+      const bundle = makeResponse();
+      await host.routes.get(`${API_PREFIX}/client-bundle.js`)!(
+        request("GET", `${API_PREFIX}/client-bundle.js`),
+        bundle.res,
+      );
+      return {
+        stateHash: JSON.parse(state.body()).clientBundleHash as string,
+        header: bundle.headers["x-workbench-client-hash"],
+        body: bundle.body(),
+      };
+    };
+
+    const first = await snapshot();
+    // The hash is the content digest, not the stale constant baked into the file.
+    expect(first.stateHash).toMatch(/^[0-9a-f]{12}$/);
+    expect(first.stateHash).not.toBe("aaaaaaaaaaaa");
+    expect(first.header).toBe(first.stateHash);
+    expect(first.body).toContain("__wbProbe");
+
+    // Hand edit the artifact on disk (no rebuild): every endpoint must agree on the new content.
+    writeFileSync(file, `${first.body}\n// hand edit without rebuilding\n`, "utf8");
+    const second = await snapshot();
+    expect(second.stateHash).not.toBe(first.stateHash);
+    expect(second.header).toBe(second.stateHash);
+    expect(second.body).toContain("hand edit without rebuilding");
+
+    // Line-ending churn must not look like a content change.
+    writeFileSync(file, second.body.replace(/\n/g, "\r\n"), "utf8");
+    const third = await snapshot();
+    expect(third.stateHash).toBe(second.stateHash);
+    expect(third.header).toBe(second.stateHash);
     bridge.dispose();
   });
 });
