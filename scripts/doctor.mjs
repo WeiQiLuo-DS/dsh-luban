@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-/** 底板标配的 14 个零耦合零件；少一个就说明装载层的清单被改坏了。 */
+/** 底板标配的 15 个零耦合零件；少一个就说明装载层的清单被改坏了。 */
 export const EXPECTED_PARTS = [
   "worktree-isolation",
   "python-runtime",
@@ -28,6 +28,7 @@ export const EXPECTED_PARTS = [
   "virtual-cursors",
   "external-router",
   "client-bridge",
+  "host-reloader",
 ];
 
 /** 与 docs/HOST-SEAMS.md 一一对应的 7 个宿主焊点。 */
@@ -180,6 +181,20 @@ export async function runDoctor(options = {}) {
     } else {
       add("parts-complete", 4, STATUS_PASS, `${EXPECTED_PARTS.length} 个零件全部就位`);
     }
+  }
+
+  // 焊点 4：静态外壳新鲜度（99% 场景无需重启；需要时由工作台自己等空闲后静默更新）
+  if (config === undefined) {
+    add("shell-freshness", 4, STATUS_FAIL, "读不到 /config，无法确认静态外壳是否已是最新");
+  } else if (config.shellDirty === true) {
+    add(
+      "shell-freshness",
+      4,
+      STATUS_WARN,
+      "静态外壳已变更但进程仍在跑旧壳：让工作台在双空闲后静默自更新即可，不要手工强杀进程",
+    );
+  } else {
+    add("shell-freshness", 4, STATUS_PASS, "静态外壳与磁盘一致（shellDirty=false）");
   }
 
   // 焊点 1 / 6：静态外壳里的注入标记

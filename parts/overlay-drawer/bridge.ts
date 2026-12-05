@@ -303,11 +303,21 @@ export function mountWebServerBridge(
   ];
 
   const reserved = new Set(entries.map(([s]) => s));
+  /* A hot-reloadable part may take over `/reload`: the built-in handler is only the honest
+     fallback for builds where host-reloader is not mounted (e.g. the part was disabled). */
+  const OVERRIDABLE = new Set(["/reload"]);
   for (const route of deps.extraRoutes?.() ?? []) {
     const suffix = route.suffix.startsWith("/") ? route.suffix : `/${route.suffix}`;
-    if (reserved.has(suffix)) continue;
+    const kind: "exact" | "prefix" = route.kind === "prefix" ? "prefix" : "exact";
+    const handler = (req: Req, res: Res): unknown => route.handler({ req, res, url: parseUrl(req) });
+    if (reserved.has(suffix)) {
+      if (!OVERRIDABLE.has(suffix)) continue;
+      const index = entries.findIndex(([existing]) => existing === suffix);
+      if (index >= 0) entries[index] = [suffix, handler, kind];
+      continue;
+    }
     reserved.add(suffix);
-    entries.push([suffix, (req, res) => route.handler({ req, res, url: parseUrl(req) }), route.kind === "prefix" ? "prefix" : "exact"]);
+    entries.push([suffix, handler, kind]);
   }
 
   for (const [suffix, handler, kind] of entries) {

@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "4e1df4e26614";
+      var CLIENT_BUNDLE_HASH = "c97d4ea56398";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -31,6 +31,9 @@ var URLS = {
   cursor: API + "/cursor",
   clientBundle: API + "/client-bundle.js",
   reload: API + "/reload",
+  reloadState: API + "/reload/state",
+  reloadCancel: API + "/reload/cancel",
+  reloadActivity: API + "/reload/activity",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -428,6 +431,12 @@ var CSS_TEXT = [
   ".dsh-wb-root *{box-sizing:border-box}",
   ".dsh-wb-root button{font-family:inherit}",
   ".wb-drawer-anchor{position:fixed;right:18px;bottom:72px;display:inline-flex;align-items:center;pointer-events:auto;z-index:2147483009}",
+  /* host-reloader side-strip: small capsule neighbour, never a full-screen mask. */
+  ".wb-reload-strip{display:inline-flex;align-items:center;gap:6px;margin-right:6px;padding:5px 8px 5px 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(255,255,255,.86);backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);box-shadow:0 4px 14px rgba(16,24,40,.08);color:var(--dsw-alias-label-secondary,#646a73);font-size:11px;line-height:1;white-space:nowrap}",
+  ".wb-reload-strip[data-phase=counting]{border-color:rgba(217,119,6,.45);color:#b45309}",
+  ".wb-reload-text{padding-right:1px}",
+  ".wb-reload-btn{padding:2px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:transparent;color:inherit;font:inherit;font-size:11px;line-height:1.2;cursor:pointer}",
+  ".wb-reload-btn:hover{background:rgba(0,0,0,.06)}",
   ".wb-capsule{display:flex;align-items:center;gap:6px;padding:6px 13px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(255,255,255,.9);backdrop-filter:blur(10px) saturate(1.4);-webkit-backdrop-filter:blur(10px) saturate(1.4);box-shadow:0 6px 18px rgba(16,24,40,.1);color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:12px;font-weight:500;cursor:grab;user-select:none;touch-action:none;transition:background .14s,box-shadow .14s,color .14s}",
   ".wb-capsule[data-drag=true]{cursor:grabbing;transition:none}",
   ".wb-capsule:hover{background:rgba(255,255,255,.99);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 10px 26px rgba(16,24,40,.16)}",
@@ -589,6 +598,7 @@ var CSS_TEXT = [
   "html[data-theme=dark] .wb-panel,body[data-theme=dark] .wb-panel,body.dark .wb-panel{background:rgba(28,30,36,.86);border-color:rgba(255,255,255,.12)}",
   "html[data-theme=dark] .wb-panel-header,body[data-theme=dark] .wb-panel-header,body.dark .wb-panel-header{background:rgba(255,255,255,.04)}",
   "html[data-theme=dark] .wb-capsule,body[data-theme=dark] .wb-capsule,body.dark .wb-capsule{background:rgba(28,30,36,.92);color:#c9d1e0}",
+  "html[data-theme=dark] .wb-reload-strip,body[data-theme=dark] .wb-reload-strip,body.dark .wb-reload-strip{background:rgba(28,30,36,.9);color:#c9d1e0}",
   "html[data-theme=dark] .wb-tile,body[data-theme=dark] .wb-tile,body.dark .wb-tile{background:rgba(255,255,255,.05)}",
   "html[data-theme=dark] .wb-btn,body[data-theme=dark] .wb-btn,body.dark .wb-btn{background:rgba(255,255,255,.06);color:#e6ebf5}",
   "html[data-theme=dark] .wb-card,body[data-theme=dark] .wb-card,body.dark .wb-card{background:rgba(255,255,255,.04)}",
@@ -763,6 +773,9 @@ var store = (function () {
     bridgeBusy: "",
     bridgeCardOpen: false,
     coordinatorSessionId: "",
+    /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
+    reloadStatus: null,
+    reloadClock: 0,
   };
   var subs = [];
   function set(patch) {
@@ -1012,6 +1025,7 @@ function postSurface(body) {
   if (ctx.workspaceDir && !payload.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
   return postJson(withContextQuery(URLS.surface), payload);
 }
+
 function subscribeSessions(ctx) {
   if (!ctx || typeof ctx.get !== "function") return;
   var s = null;
@@ -1105,7 +1119,12 @@ function loadState() {
         wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
       };
     }
+    if (b.reloadStatus && typeof b.reloadStatus === "object") {
+      var reloadStatus = normalizeReloadStatus(b.reloadStatus);
+      if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }
+    }
     store.set(patch);
+    syncReloadTicker(store.get().reloadStatus);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
     /* Disk truth beats an optimistic local bundle: if the running page is stale, swap it in place. */
     if (typeof b.clientBundleHash === "string" && b.clientBundleHash) maybeHotSwapFromState(b.clientBundleHash);
@@ -1223,6 +1242,7 @@ function connectEvents() {
         store.ingest(parsed);
         var evType = eventName || (parsed && parsed.event) || "";
         if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
+        if (evType === "reload.status") applyReloadStatus(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };
@@ -1552,6 +1572,81 @@ function jumpToCoordinator(opts) {
 function maybeAutoJumpCoordinator() {
   if (!store.get().autoJumpCoordinator) return;
   jumpToCoordinator({ fromAuto: true });
+}
+
+/* host-reloader UI: status hydration, throttled activity, cancel / restart-now (ES5 only). */
+function normalizeReloadStatus(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var phase = typeof raw.phase === "string" ? raw.phase : "";
+  if (!phase) return null;
+  return {
+    phase: phase,
+    countingUntil: typeof raw.countingUntil === "string" ? raw.countingUntil : null,
+    quietWindowSec: typeof raw.quietWindowSec === "number" ? raw.quietWindowSec : 8,
+    countdownSec: typeof raw.countdownSec === "number" ? raw.countdownSec : 5,
+    shellDirty: raw.shellDirty === true,
+    lastError: typeof raw.lastError === "string" ? raw.lastError : "",
+  };
+}
+function reloadPhaseActive(phase) {
+  return phase === "armed" || phase === "counting" || phase === "restarting";
+}
+var reloadTickTimer = null;
+function stopReloadTicker() {
+  if (reloadTickTimer && typeof clearInterval === "function") {
+    try { clearInterval(reloadTickTimer); } catch (e) {}
+  }
+  reloadTickTimer = null;
+}
+function syncReloadTicker(rs) {
+  var counting = !!rs && rs.phase === "counting";
+  if (counting && !reloadTickTimer && typeof setInterval === "function") {
+    reloadTickTimer = setInterval(function () { store.set({ reloadClock: Date.now() }); }, 1000);
+  } else if (!counting) {
+    stopReloadTicker();
+  }
+}
+function applyReloadStatus(raw) {
+  var rs = normalizeReloadStatus(raw);
+  if (!rs) return null;
+  store.set({ reloadStatus: rs, reloadClock: Date.now() });
+  syncReloadTicker(rs);
+  return rs;
+}
+function reloadHeaders() {
+  return { "content-type": "application/json", "x-workbench-reload": "1" };
+}
+function postReload(path, body) {
+  if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
+  return fetchJson(path, { method: "POST", headers: reloadHeaders(), body: JSON.stringify(body || {}) });
+}
+var lastReloadActivityAt = 0;
+function reportReloadActivity() {
+  var rs = store.get().reloadStatus;
+  if (!rs || !reloadPhaseActive(rs.phase)) return;
+  var now = Date.now();
+  if (now - lastReloadActivityAt < 700) return;
+  lastReloadActivityAt = now;
+  postReload(withContextQuery(URLS.reloadActivity), { at: now }).then(function (res) {
+    if (res && typeof res.phase === "string") applyReloadStatus(res);
+  }).catch(function () {});
+}
+function cancelSilentRestart() {
+  postReload(withContextQuery(URLS.reloadCancel), {}).then(function (res) {
+    if (res && typeof res.phase === "string") applyReloadStatus(res);
+    store.set({ notice: "已取消静默重启，外壳将在下次手动重启时生效" });
+  }).catch(function (err) {
+    store.set({ notice: "取消静默重启失败：" + String((err && err.message) || err) });
+  });
+}
+function restartNow() {
+  postReload(withContextQuery(URLS.reload), { mode: "restart", countdownSec: 0 }).then(function (res) {
+    applyReloadStatus(res);
+    if (res && res.ok) store.set({ notice: "已请求立即静默重启：等当前代理空闲后执行" });
+    else store.set({ notice: "无法立即重启：" + String((res && (res.error || res.detail)) || "宿主不支持") });
+  }).catch(function (err) {
+    store.set({ notice: "立即重启失败：" + String((err && err.message) || err) });
+  });
 }
 
 /* Human control panel body: part toggles, project binding, concurrency, model overrides. */
@@ -2192,6 +2287,40 @@ function drawer(state) {
       h("div", { style: { display: "flex", gap: 2 } },
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "save", title: "记住每块浮窗的位置与大小", onClick: saveLayout }, "存布局"),
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "restore", title: "一键还原上次保存的布局", onClick: restoreLayout }, "还原"))));
+}
+
+function reloadSecondsLeft(rs) {
+  var until = typeof rs.countingUntil === "string" ? Date.parse(rs.countingUntil) : NaN;
+  if (isNaN(until)) return Math.max(1, Math.round(Number(rs.countdownSec) || 0));
+  return Math.max(1, Math.ceil((until - Date.now()) / 1000));
+}
+function reloadStripButton(action, label, onClick, title) {
+  return h("button", {
+    type: "button", className: "wb-reload-btn", "data-dsh-reload-action": action, title: title,
+    onClick: onClick,
+  }, label);
+}
+/** Quiet side-strip beside the capsule; never a full-screen mask, never steals focus. */
+function reloadStrip(state) {
+  var rs = state.reloadStatus;
+  if (!rs || typeof rs !== "object") return null;
+  var phase = String(rs.phase || "");
+  if (phase !== "armed" && phase !== "counting" && phase !== "restarting") return null;
+  var counting = phase === "counting";
+  var text = counting
+    ? "静默重启 " + reloadSecondsLeft(rs) + "s"
+    : phase === "restarting" ? "正在静默重启…" : "外壳待更新 · 空闲后静默自启";
+  var actions = phase === "restarting"
+    ? []
+    : [
+        reloadStripButton("now", "立即", restartNow, "跳过倒计时，等当前代理空闲后立即静默重启"),
+        reloadStripButton("cancel", "取消", cancelSilentRestart, "取消本次静默重启"),
+      ];
+  return h("span", {
+    className: "wb-reload-strip", "data-dsh-reload-strip": "true", "data-phase": phase,
+    title: counting ? "全宿主空闲，静默重启倒计时中；键鼠一动会自动顺延" : "静态外壳已变更，会等所有代理空闲且你停手几秒后静默自启",
+    style: { pointerEvents: "auto" },
+  }, h("span", { className: "wb-reload-text" }, text), actions);
 }
 
 function capsulePresence(state) {
@@ -3423,6 +3552,7 @@ function disposeRuntime() {
   runtimeDisposed = true;
   try { disconnectEvents(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
+  try { stopReloadTicker(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -3461,6 +3591,7 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
   attachRuntimeListeners();
   connectEvents();
   loadState();
+  syncReloadTicker(store.get().reloadStatus);
   notifyLive();
   return true;
 }
@@ -3484,7 +3615,7 @@ function Overlay() {
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
-  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), capsule(state)),
+  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 
@@ -3514,6 +3645,8 @@ function markUserActivity() {
   lastActivityWriteAt = now;
   var w = liveWindow();
   if (w) w[USER_ACTIVITY_KEY] = now;
+  /* A silent restart waits for a quiet window; a local keystroke during the countdown pushes it out. */
+  reportReloadActivity();
 }
 
 /* ---- runtime lifetime: listeners live as long as this bundle instance, not as long as React ---- */
@@ -3777,6 +3910,9 @@ module.exports = {
     toggleCursorPop: toggleCursorPop, closeCursorPop: closeCursorPop,
     updateCursorPopText: updateCursorPopText, submitCursorPop: submitCursorPop,
     capsulePresence: capsulePresence,
+    reloadStrip: reloadStrip, normalizeReloadStatus: normalizeReloadStatus,
+    applyReloadStatus: applyReloadStatus, reportReloadActivity: reportReloadActivity,
+    cancelSilentRestart: cancelSilentRestart, restartNow: restartNow,
     api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,

@@ -14,6 +14,8 @@ function markUserActivity() {
   lastActivityWriteAt = now;
   var w = liveWindow();
   if (w) w[USER_ACTIVITY_KEY] = now;
+  /* A silent restart waits for a quiet window; a local keystroke during the countdown pushes it out. */
+  reportReloadActivity();
 }
 
 /* ---- runtime lifetime: listeners live as long as this bundle instance, not as long as React ---- */

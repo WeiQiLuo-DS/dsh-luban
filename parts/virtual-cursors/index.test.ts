@@ -272,6 +272,11 @@ type Internals = {
   cursorPresence: (state: Record<string, unknown>) => { total: number; rendered: number; hidden: number; colors: string[] };
   cursorLayer: (state: Record<string, unknown>) => VNode | null;
   capsulePresence: (state: Record<string, unknown>) => VNode | null;
+  reloadStrip: (state: Record<string, unknown>) => VNode | null;
+  applyReloadStatus: (raw: Record<string, unknown>) => unknown;
+  reportReloadActivity: () => void;
+  cancelSilentRestart: () => void;
+  restartNow: () => void;
   humanizeCursorIntent: (action: string, intent?: string) => string;
   humanizeCursorPhase: (phase: string) => string;
   roleThemeColor: (roleId?: string, roleName?: string) => string;
@@ -318,7 +323,7 @@ const makeFakeDate = (nowFn: () => number) => {
 const loadOverlay = (options: {
   statePayload?: unknown;
   existingStyle?: { id: string; textContent: string };
-  fetchImpl?: (url: string, init?: { method?: string; body?: string }) => Promise<unknown>;
+  fetchImpl?: (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => Promise<unknown>;
   initialStorage?: Record<string, string>;
   dom?: {
     querySelector?: (selector: string) => unknown;
@@ -333,7 +338,7 @@ const loadOverlay = (options: {
   };
 } = {}) => {
   const source = bundleClientSource();
-  const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
+  const fetchCalls: Array<{ url: string; method: string; body?: string; headers?: Record<string, string> }> = [];
   let registration: Registration | undefined;
   const storage = new Map<string, string>();
   if (options.initialStorage) {
@@ -407,8 +412,8 @@ const loadOverlay = (options: {
     clearInterval: (() => undefined) as unknown as typeof clearInterval,
     fetch: options.statePayload === undefined && !options.fetchImpl
       ? undefined
-      : (url: string, init?: { method?: string; body?: string }) => {
-        fetchCalls.push({ url: String(url), method: init?.method ?? "GET", body: init?.body });
+      : (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
+        fetchCalls.push({ url: String(url), method: init?.method ?? "GET", body: init?.body, headers: init?.headers });
         if (options.fetchImpl) return options.fetchImpl(String(url), init) as Promise<unknown>;
         return Promise.resolve({ ok: true, json: () => Promise.resolve(options.statePayload) });
       },
@@ -2347,5 +2352,68 @@ describe("presence cursors: ghost-free targets, halo/ripple/badge, inline interv
     expect(JSON.parse(String(call!.body))).toMatchObject({
       agentId: "qa-1", x: 320, y: 240, click: true, anchorId: "panel:task-board",
     });
+  });
+});
+
+describe("host-reloader capsule side-strip (T-0012)", () => {
+  it("renders nothing while idle and only a compact span while armed / counting", () => {
+    const loaded = mountOverlay();
+    expect(loaded.internals.reloadStrip({ reloadStatus: null })).toBeNull();
+    expect(loaded.internals.reloadStrip({ reloadStatus: { phase: "idle" } })).toBeNull();
+    expect(loaded.internals.reloadStrip({ reloadStatus: { phase: "dry-run" } })).toBeNull();
+
+    const armed = loaded.internals.reloadStrip({ reloadStatus: { phase: "armed", countdownSec: 5 } });
+    expect(armed).not.toBeNull();
+    expect(armed!.props?.["data-dsh-reload-strip"]).toBe("true");
+    expect(String(armed!.type)).toBe("span");
+    expect(textOf(armed)).toContain("外壳待更新");
+    const armedActions = collect(armed, (node) => typeof node.props?.["data-dsh-reload-action"] === "string")
+      .map((node) => node.props?.["data-dsh-reload-action"]);
+    expect(armedActions).toEqual(["now", "cancel"]);
+
+    const counting = loaded.internals.reloadStrip({
+      reloadStatus: { phase: "counting", countingUntil: new Date(Date.now() + 3000).toISOString(), countdownSec: 5 },
+    });
+    expect(textOf(counting)).toContain("静默重启");
+    expect(String(counting!.type)).toBe("span");
+
+    const restarting = loaded.internals.reloadStrip({ reloadStatus: { phase: "restarting" } });
+    expect(textOf(restarting)).toContain("正在静默重启");
+    expect(collect(restarting, (node) => typeof node.props?.["data-dsh-reload-action"] === "string")).toEqual([]);
+  });
+
+  it("cancel posts to /reload/cancel with the loopback gate header", async () => {
+    const calls: Array<{ url: string; init?: { method?: string; headers?: Record<string, string> } }> = [];
+    const loaded = mountOverlay({
+      fetchImpl: (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, phase: "idle" }) });
+      },
+    });
+    loaded.internals.cancelSilentRestart();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const call = calls.find((entry) => entry.url.includes("/reload/cancel"));
+    expect(call).toBeTruthy();
+    expect(call!.init?.method).toBe("POST");
+    expect(call!.init?.headers?.["x-workbench-reload"]).toBe("1");
+  });
+
+  it("reports local activity only while a restart is armed/counting", () => {
+    const calls: Array<{ url: string; init?: { headers?: Record<string, string> } }> = [];
+    const loaded = mountOverlay({
+      fetchImpl: (url, init) => {
+        calls.push({ url, init });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, phase: "counting" }) });
+      },
+    });
+    loaded.internals.store.set({ reloadStatus: { phase: "idle" } });
+    loaded.internals.reportReloadActivity();
+    expect(calls.some((entry) => entry.url.includes("/reload/activity"))).toBe(false);
+
+    loaded.internals.store.set({ reloadStatus: { phase: "counting", countingUntil: null } });
+    loaded.internals.reportReloadActivity();
+    const call = calls.find((entry) => entry.url.includes("/reload/activity"));
+    expect(call).toBeTruthy();
+    expect(call!.init?.headers?.["x-workbench-reload"]).toBe("1");
   });
 });

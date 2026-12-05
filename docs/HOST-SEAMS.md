@@ -24,6 +24,7 @@
 
 - 改 `loader/*` 或 `client/*`：属于**静态外壳**，必须**重启一次 DSH** 才生效；
 - 改 `parts/*` 或 `core/*`：属于**热更内核**，`POST /config` 触发原子切换即可，工具句柄不断链。
+- 需要重启时**不要手工强杀进程**：`parts/host-reloader` 会在全宿主双空闲且用户静默后拉起独立脚本静默自启（保留前台窗口与最小化状态、不抢焦点），新进程就绪后自动恢复零件开关、重绑工程与主控。诊断入口是 `doctor` 的 `shell-freshness` 检查。
 
 ## 三步自愈 SOP
 
@@ -66,7 +67,8 @@ DSH 工作台宿主焊点体检（doctor）
 [PASS] http-manual · 焊点 4 — GET /manual → 200
 [PASS] session-controller · 焊点 2 — sessionControllerReady = true
 [PASS] llm-adapter · 焊点 5 — llmReady = true
-[PASS] parts-complete · 焊点 4 — 14 个零件全部就位
+[PASS] parts-complete · 焊点 4 — 15 个零件全部就位
+[PASS] shell-freshness · 焊点 4 — 静态外壳与磁盘一致（shellDirty=false）
 [PASS] loader-sync-pulse · 焊点 1 — 已带 workbench-sync-pulse v4 source 标记（kind + form）
 [PASS] loader-system-prompt · 焊点 6 — 已调用 systemPrompt.section 做会话级冻结注入
 [PASS] role-confinement · 焊点 3 — parts/role-confinement/index.ts 就位
@@ -89,7 +91,7 @@ DSH 工作台宿主焊点体检（doctor）
 
 DSH 换了版本、或你自己改完焊点后，按这四步走一遍，比读任何文档都快：
 
-1. `node scripts/wb.mjs doctor` —— 13 条检查里只要没有 FAIL，接缝就是通的；
+1. `node scripts/wb.mjs doctor` —— 14 条检查里只要没有 FAIL，接缝就是通的；
 2. 打开右下角胶囊，逐个点开原型 / 蓝图 / 看板面板 —— 验证焊点 7 与焊点 4 的静态资源；
 3. `curl -s <doctor 打印的 apiBase>/state` —— 验证 `/api/workbench-v2/*` 真的挂上了；
 4. 派一张一步快单（`wb_ticket quick`）看它能否拉起执行代理 —— 验证焊点 2、3 的完整链路。

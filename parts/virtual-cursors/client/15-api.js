@@ -78,6 +78,7 @@ function postSurface(body) {
   if (ctx.workspaceDir && !payload.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
   return postJson(withContextQuery(URLS.surface), payload);
 }
+
 function subscribeSessions(ctx) {
   if (!ctx || typeof ctx.get !== "function") return;
   var s = null;
@@ -171,7 +172,12 @@ function loadState() {
         wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
       };
     }
+    if (b.reloadStatus && typeof b.reloadStatus === "object") {
+      var reloadStatus = normalizeReloadStatus(b.reloadStatus);
+      if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }
+    }
     store.set(patch);
+    syncReloadTicker(store.get().reloadStatus);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
     /* Disk truth beats an optimistic local bundle: if the running page is stale, swap it in place. */
     if (typeof b.clientBundleHash === "string" && b.clientBundleHash) maybeHotSwapFromState(b.clientBundleHash);
@@ -289,6 +295,7 @@ function connectEvents() {
         store.ingest(parsed);
         var evType = eventName || (parsed && parsed.event) || "";
         if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
+        if (evType === "reload.status") applyReloadStatus(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };
