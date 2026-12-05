@@ -1,5 +1,17 @@
+# 瞬态运行态：只与单机当前一次运行绑定，永不入库
 node_modules/
 dist/
 .worktrees/
-.workbench/
 *.log
+*.tmp
+
+# .workbench 默认整体排除，只放行构成「活体示范」的核心真值
+.workbench/*
+!.workbench/blueprint.json
+!.workbench/preview/
+!.workbench/tickets/
+
+# 工单只看已完成切片；各目录下的 evidence/ 是 QA 本地取证（截图 / 端口报告），永不入库
+.workbench/tickets/*
+!.workbench/tickets/done/
+.workbench/tickets/done/*/evidence/

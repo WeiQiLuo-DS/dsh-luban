@@ -4,6 +4,8 @@
  * Auto-discovers the running DSH workbench endpoint from runtime-endpoint.json,
  * drives workspace binding/tools/surface/ticket inspection, and provides a
  * zero-polling SSE `watch` blocker aligned with Tier-B milestone notifications.
+ * `doctor` is the odd one out: it must survive a missing endpoint, so it runs
+ * before endpoint resolution and reports the detached seam instead of throwing.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,6 +13,7 @@ import http from "node:http";
 import https from "node:https";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { formatDoctorReport, runDoctor } from "./doctor.mjs";
 
 function defaultActor() {
   return process.env.WB_CLIENT_ID?.trim() || process.env.DSH_WORKBENCH_ACTOR?.trim() || "external:client";
@@ -365,11 +368,29 @@ async function main() {
   const { positional, flags } = parseCli(process.argv.slice(2));
   const cmd = positional[0] || "help";
   if (cmd === "help" || cmd === "--help") {
-    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch> [args] [--workspace dir] [--json]");
+    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|doctor> [args] [--workspace dir] [--json]");
+    console.log("");
+    console.log("  doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]");
+    console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、14 零件清单、");
+    console.log("      本地 loader/client/dist 产物。逐条标 [PASS]/[WARN]/[FAIL] 并指向 docs/HOST-SEAMS.md；");
+    console.log("      --json 输出 { ok, checks: [{ id, seam, status, detail }] }，有 FAIL 时退出码 1。");
     return;
   }
   const ws = flags.workspace ? resolve(String(flags.workspace)) : process.cwd();
   const actor = typeof flags.actor === "string" && flags.actor.trim() ? flags.actor.trim() : defaultActor();
+
+  // doctor 必须先于端点解析：端点缺失本身就是要报告的 FAIL，不能变成一次崩溃。
+  if (cmd === "doctor") {
+    const result = await runDoctor({
+      workspaceDir: ws,
+      ...(typeof flags.api === "string" ? { apiBase: flags.api } : {}),
+      ...(typeof flags.endpoint === "string" ? { endpointFile: flags.endpoint } : {}),
+    });
+    console.log(flags.json ? JSON.stringify({ ok: result.ok, checks: result.checks }, null, 2) : formatDoctorReport(result));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
   const { apiBase, pid } = readEndpoint(typeof flags.api === "string" ? flags.api : undefined);
 
   if (cmd === "bind") {
