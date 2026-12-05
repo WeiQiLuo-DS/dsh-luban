@@ -251,6 +251,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         getConfig: extra.getConfig,
         updateConfig: extra.updateConfig,
         bindProject: extra.bindProject,
+        emitEvent: extra.emitEvent ?? ((event, payload) => chassis.emit(event, payload)),
       });
     },
     confineAgent(agent, roleId) {

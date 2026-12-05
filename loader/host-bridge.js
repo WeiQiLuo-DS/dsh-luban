@@ -17,6 +17,89 @@ function sanitizeImageOutput(data) {
   return { cleanData: { ...rest, imagesMeta }, validImages };
 }
 
+/** Tools that only read or run commands in the background: they must never drag a visible cursor. */
+export const CURSOR_BACKGROUND_TOOLS = new Set([
+  "job_output", "job_list", "job_kill", "read", "read_file", "grep", "glob", "pwsh", "bash", "shell",
+  "exec", "web_fetch", "web_search", "web_call", "todo_write", "list_agents", "wait_agent",
+  "session_list", "session_search", "session_event_read", "session_event_search", "session_trace",
+]);
+
+const CURSOR_PHASE_BY_TOOL = {
+  wb_plan: "intent", wb_ticket: "intent", wb_submit: "execution", wb_review: "review",
+  wb_role: "presence", wb_bridge: "presence", wb_surface: "presence", wb_sync: "execution",
+  write: "execution", edit: "execution",
+};
+
+const PLAN_INTENTS = {
+  annotate: "正在把批注写到蓝图章节上", commit: "正在更新蓝图正文",
+  overview: "正在查看蓝图总纲与红线", draft: "正在起草蓝图草稿",
+};
+const TICKET_INTENTS = {
+  dispatch: "正在把施工切片派给执行代理", quick: "正在直派一步快单",
+  release: "正在开闸放行待派工单", start: "正在启动执行代理",
+  rework: "正在把工单退回返工", intervene: "正在把人类纠偏推进工单",
+  defer: "正在把待裁决问题摆到人类面前", resolve_question: "正在记录人类裁决",
+  snapshot: "正在刷新任务看板快照",
+};
+const TOOL_INTENTS = {
+  wb_submit: "正在交卷，等待黑盒 QA 验收", wb_review: "正在以住户视角黑盒验收",
+  wb_role: "正在调整角色分工与工作流", wb_bridge: "正在探测外部客户端的可用能力",
+  wb_surface: "正在把面板摆到桌面上", wb_sync: "正在向主控同步进展",
+  write: "正在改开工单对应的文件", edit: "正在修订工单对应的文件",
+};
+
+const str = (value) => (typeof value === "string" ? value.trim() : "");
+
+/** Semantic anchor: only workbench-surface tools get one; background reads and anchorless writes get "". */
+export function cursorAnchorFor(toolName, args = {}) {
+  const ticketId = str(args.ticketId);
+  const nodeId = str(args.nodeId);
+  if (toolName === "wb_plan") return nodeId ? `node:${nodeId}` : "panel:blueprint";
+  if (toolName === "wb_ticket" || toolName === "wb_submit" || toolName === "wb_review") {
+    return ticketId ? `ticket:${ticketId}` : "panel:task-board";
+  }
+  if (toolName === "wb_role") return "panel:workbench.settings";
+  if (toolName === "wb_bridge") return "panel:client-bridge";
+  if (toolName === "wb_surface") return str(args.panelId) ? `panel:${str(args.panelId)}` : "";
+  if (toolName === "wb_sync") return "panel:activity-stream";
+  if (toolName === "write" || toolName === "edit") return ticketId ? `ticket:${ticketId}` : "";
+  return "";
+}
+
+/** Human intent for a workbench tool; never leaks a raw tool name. */
+export function cursorIntentFor(toolName, args = {}) {
+  const verb = str(args.action);
+  if (toolName === "wb_plan") return PLAN_INTENTS[verb] || "正在整理蓝图与草稿";
+  if (toolName === "wb_ticket") return TICKET_INTENTS[verb] || "正在更新任务看板";
+  return TOOL_INTENTS[toolName] || "正在推进工作台任务";
+}
+
+/** Build the `agent.cursor` payload for one pre-execute hook, or null to stay silent. */
+export function cursorEventFor(toolName, args = {}, role = {}, ticketId = "") {
+  const name = str(toolName);
+  if (!name || CURSOR_BACKGROUND_TOOLS.has(name)) return null;
+  // ticketId normally comes from the orchestrator snapshot, not from the tool args.
+  const mergedArgs = ticketId && !str(args.ticketId) ? { ...args, ticketId } : args;
+  const anchorId = cursorAnchorFor(name, mergedArgs);
+  if (!anchorId) return null;
+  const phase = CURSOR_PHASE_BY_TOOL[name] || "presence";
+  const verb = str(args.action);
+  const roleId = str(role.id);
+  const payload = {
+    roleId,
+    roleName: str(role.name) || roleId,
+    slotId: roleId,
+    phase,
+    intent: cursorIntentFor(name, args),
+    action: verb ? `${name} · ${verb}` : name,
+    anchorId,
+    target: anchorId,
+  };
+  if (ticketId) payload.ticketId = ticketId;
+  if (str(args.nodeId)) payload.nodeId = str(args.nodeId);
+  return payload;
+}
+
 export function createHostBridge({
   ctx,
   defineToolFn,

@@ -71,6 +71,10 @@ export function createWebServerHandlers({
       return { ok: true, data: await target.loader.callTool(name, args, { actor, role, ...(sid ? { sessionId: sid } : {}) }) };
     },
     onClientsChanged: (count) => pool.setActiveClients(count),
+    emitEvent: (event, payload, url) => {
+      const chassis = pool.resolveEntryForUrl(url).loader.getKernel()?.getChassis?.();
+      if (chassis && typeof chassis.emit === "function") chassis.emit(event, payload);
+    },
     onEvent: (listener) =>
       pool.subscribeAllEvents((ev, payload, wsDir) => listener(ev, payload, wsDir ? normalizeWorkspaceKey(wsDir) : "")),
     resolveWorkspaceKey: (url) => normalizeWorkspaceKey(pool.resolveEntryForUrl(url).workspaceDir),

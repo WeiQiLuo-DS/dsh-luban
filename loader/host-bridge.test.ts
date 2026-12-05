@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
 import { apply } from "./index.js";
+import { cursorAnchorFor, cursorEventFor, cursorIntentFor } from "./host-bridge.js";
 import { createDshSessionRuntime, resolveWorkbenchHome } from "./host-config.js";
 
 const tempDirs: string[] = [];
@@ -273,5 +274,45 @@ describe("loader host integration", () => {
       expect(content[0].text).toMatch(/^pulse-/);
     }
     await loader.stop();
+  });
+});
+
+describe("pre-execute cursor mapping (T-0010)", () => {
+  const role = { id: "worker.dev", name: "开发执行" };
+
+  it("stays silent for background read/command tools even when a ticket is active", () => {
+    for (const tool of ["job_output", "read", "read_file", "grep", "glob", "pwsh", "bash", "shell", "web_fetch"]) {
+      expect(cursorEventFor(tool, { ticketId: "T-1" }, role, "T-1")).toBeNull();
+    }
+    // write/edit only anchor to a ticket when one is actually in play.
+    expect(cursorEventFor("write", { filePath: "a.ts" }, role, "")).toBeNull();
+    expect(cursorEventFor("edit", { ticketId: "T-9" }, role, "T-9")).toMatchObject({ anchorId: "ticket:T-9" });
+  });
+
+  it("maps workbench tools onto precise semantic anchors", () => {
+    expect(cursorAnchorFor("wb_plan", { nodeId: "node-1" })).toBe("node:node-1");
+    expect(cursorAnchorFor("wb_plan", {})).toBe("panel:blueprint");
+    expect(cursorAnchorFor("wb_ticket", {})).toBe("panel:task-board");
+    expect(cursorAnchorFor("wb_submit", { ticketId: "T-1" })).toBe("ticket:T-1");
+    expect(cursorAnchorFor("wb_review", {})).toBe("panel:task-board");
+    expect(cursorAnchorFor("wb_role")).toBe("panel:workbench.settings");
+    expect(cursorAnchorFor("wb_bridge")).toBe("panel:client-bridge");
+    expect(cursorAnchorFor("wb_surface", { panelId: "task-board" })).toBe("panel:task-board");
+    expect(cursorAnchorFor("wb_surface", {})).toBe("");
+    expect(cursorAnchorFor("write", {})).toBe("");
+  });
+
+  it("emits human phase + intent and never leaks a raw tool name", () => {
+    const payload = cursorEventFor("wb_ticket", { action: "dispatch" }, role, "T-1");
+    expect(payload).toMatchObject({
+      roleId: "worker.dev", roleName: "开发执行", phase: "intent", anchorId: "ticket:T-1", ticketId: "T-1",
+    });
+    expect(payload?.intent).toBe("正在把施工切片派给执行代理");
+    expect(payload?.intent).not.toContain("wb_ticket");
+
+    expect(cursorEventFor("wb_review", {}, { id: "qa.blackbox", name: "黑盒验收" }, "")?.phase).toBe("review");
+    expect(cursorEventFor("wb_submit", {}, role, "")?.phase).toBe("execution");
+    expect(cursorIntentFor("wb_ticket", { action: "unknown-verb" })).toBe("正在更新任务看板");
+    expect(cursorIntentFor("wb_plan", {})).toBe("正在整理蓝图与草稿");
   });
 });

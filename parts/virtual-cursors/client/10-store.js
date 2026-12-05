@@ -31,6 +31,52 @@ function flattenTicketSnapshot(snap) {
 }
 
 var toastTimer = null;
+/**
+ * Stable per-agent badge numbers for the two-line nameplate. The backend tracker assigns one too,
+ * but SSE cursor payloads carry no number, so the client keeps its own monotonic registry.
+ */
+var cursorBadgeSeq = 0;
+var cursorBadgeByAgent = {};
+function cursorBadgeNo(agentId, explicit) {
+  var given = String(explicit || "").trim();
+  if (/^#\d+$/.test(given)) return given;
+  if (cursorBadgeByAgent[agentId]) return cursorBadgeByAgent[agentId];
+  cursorBadgeSeq += 1;
+  cursorBadgeByAgent[agentId] = "#" + (cursorBadgeSeq < 10 ? "0" + cursorBadgeSeq : String(cursorBadgeSeq));
+  return cursorBadgeByAgent[agentId];
+}
+/** Normalize one wire cursor record into the client store shape (role theme + human phase carried over). */
+function normalizeCursor(agentId, raw, now) {
+  if (!raw || typeof raw !== "object") return null;
+  var rec = {
+    agentId: agentId,
+    roleName: roleLabel(raw),
+    color: raw.color || roleThemeColor(raw.roleId, roleLabel(raw)) || C.link,
+    anchorId: String(raw.anchorId || raw.anchor || raw.target || ""),
+    action: String(raw.action || "move"),
+    phase: String(raw.phase || ""),
+    intent: String(raw.intent || ""),
+    badgeNo: cursorBadgeNo(agentId, raw.badgeNo),
+    roleId: String(raw.roleId || ""),
+    ticketId: raw.ticketId || null,
+    nodeId: raw.nodeId || null,
+    seenAt: timeOf(raw.at, now),
+  };
+  if (typeof raw.selector === "string" && raw.selector.trim()) rec.selector = raw.selector.trim();
+  if (typeof raw.x === "number" && isFinite(raw.x)) rec.x = raw.x;
+  if (typeof raw.y === "number" && isFinite(raw.y)) rec.y = raw.y;
+  if (raw.click === true) rec.click = true;
+  return rec;
+}
+
+function pruneCursors(cursors, now) {
+  var kept = {};
+  Object.keys(cursors || {}).forEach(function (id) {
+    if (now - (cursors[id].seenAt || 0) <= CURSOR_TTL_MS) kept[id] = cursors[id];
+  });
+  return kept;
+}
+
 var store = (function () {
   var state = {
     drawerOpen: false,
@@ -56,6 +102,7 @@ var store = (function () {
     pressure: null,
     drafts: {},
     cursors: {},
+    cursorPop: null,
     events: [],
     tickets: [],
     ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
@@ -97,21 +144,17 @@ var store = (function () {
   function set(patch) {
     state = Object.assign({}, state, patch);
     subs.slice().forEach(function (fn) { try { fn(state); } catch (e) {} });
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "cursors")) armCursorExpiry();
   }
   function subscribe(fn) {
     subs.push(fn);
     return function () { subs = subs.filter(function (x) { return x !== fn; }); };
   }
-  function prune(cursors, now) {
-    var kept = {};
-    Object.keys(cursors).forEach(function (id) { if (now - (cursors[id].seenAt || 0) <= CURSOR_TTL_MS) kept[id] = cursors[id]; });
-    return kept;
-  }
   function ingest(raw) {
     if (!raw || typeof raw !== "object") return;
     var now = Date.now();
     var type = String(raw.event || raw.type || "");
-    var cursors = prune(state.cursors, now);
+    var cursors = pruneCursors(state.cursors, now);
     var drafts = state.drafts;
     var events = state.events;
     var tickets = state.tickets;
@@ -122,14 +165,10 @@ var store = (function () {
     }
     if (type === "surface.cursor" && raw.cursors && typeof raw.cursors === "object") {
       Object.keys(raw.cursors).forEach(function (k) {
-        var c = raw.cursors[k];
-        if (!c || typeof c !== "object") return;
+        var rec = normalizeCursor(k, raw.cursors[k], now);
+        if (!rec) return;
         cursors = Object.assign({}, cursors);
-        cursors[k] = {
-          agentId: k, roleName: roleLabel(c), color: c.color || C.link,
-          anchorId: String(c.anchorId || c.anchor || ""), action: String(c.action || "move"),
-          ticketId: c.ticketId || null, seenAt: timeOf(c.at, now),
-        };
+        cursors[k] = rec;
       });
     }
     if (type === "agent.cursor" || raw.anchorId || raw.anchor) {
@@ -138,11 +177,8 @@ var store = (function () {
       if (raw.cleared === true) {
         delete cursors[aid];
       } else {
-        cursors[aid] = {
-          agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
-          anchorId: String(raw.anchorId || raw.anchor || raw.target || ""), action: String(raw.action || "move"),
-          ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
-        };
+        var rec = normalizeCursor(aid, raw, now);
+        if (rec) cursors[aid] = rec;
       }
     }
     if (type === "surface.draft" && raw.liveDraft && typeof raw.liveDraft === "object") {
@@ -201,6 +237,40 @@ var store = (function () {
   }
   return { get: function () { return state; }, set: set, subscribe: subscribe, ingest: ingest };
 })();
+
+/*
+ * Zero-idle-cost TTL sweep: exactly one timer, armed only while live cursors exist.
+ * It fires at the earliest expiry so an agent that stops posting still fades out
+ * (arrow, halo, ripple, badge and the capsule presence dot) without any further events.
+ */
+var cursorExpiryTimer = null;
+function disarmCursorExpiry() {
+  if (cursorExpiryTimer === null) return;
+  try { clearTimeout(cursorExpiryTimer); } catch (e) {}
+  cursorExpiryTimer = null;
+}
+function armCursorExpiry() {
+  disarmCursorExpiry();
+  var cursors = store.get().cursors || {};
+  var ids = Object.keys(cursors);
+  if (!ids.length) return;
+  var now = Date.now();
+  var earliest = 0;
+  for (var i = 0; i < ids.length; i += 1) {
+    var left = CURSOR_TTL_MS - (now - (cursors[ids[i]].seenAt || 0));
+    if (i === 0 || left < earliest) earliest = left;
+  }
+  cursorExpiryTimer = setTimeout(expireCursors, earliest > 0 ? earliest + 8 : 0);
+}
+function expireCursors() {
+  cursorExpiryTimer = null;
+  var state = store.get();
+  var kept = pruneCursors(state.cursors, Date.now());
+  var patch = { cursors: kept };
+  var pop = state.cursorPop;
+  if (pop && !kept[pop.agentId]) patch.cursorPop = null;
+  store.set(patch);
+}
 
 function flash(text) {
   store.set({ toast: { id: Date.now(), text: String(text) } });

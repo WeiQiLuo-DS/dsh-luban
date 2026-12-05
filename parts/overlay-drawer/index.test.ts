@@ -382,6 +382,7 @@ describe("webServer bridge", () => {
       `${API_PREFIX}/refresh-models`,
       `${API_PREFIX}/bind`,
       `${API_PREFIX}/tool`,
+      `${API_PREFIX}/cursor`,
     ]);
     expect(host.registered.every((route) => route.kind === "exact")).toBe(true);
     expect(host.taps).toHaveLength(1);
@@ -476,6 +477,48 @@ describe("webServer bridge", () => {
       events.res,
     );
     expect(events.ended()).toBe(true);
+    bridge.dispose();
+  });
+
+  it("accepts POST /cursor, whitelists the pointer payload, and emits agent.cursor", async () => {
+    const host = makeRouteHost();
+    const emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      emitEvent: (event, payload) => { emitted.push({ event, payload: payload as Record<string, unknown> }); },
+    });
+
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/cursor`)!(
+      request("POST", `${API_PREFIX}/cursor`, {
+        agentId: "qa-1", roleId: "qa.blackbox", anchorId: "ticket:T-0010", ticketId: "T-0010",
+        x: 320, y: 240, click: true, selector: ".wb-btn", evil: "drop-me",
+      }),
+      res.res,
+    );
+    expect(res.res.statusCode).toBe(200);
+    expect(JSON.parse(res.body())).toEqual({ ok: true });
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].event).toBe("agent.cursor");
+    expect(emitted[0].payload).toMatchObject({
+      agentId: "qa-1", roleId: "qa.blackbox", anchorId: "ticket:T-0010", ticketId: "T-0010",
+      x: 320, y: 240, click: true, selector: ".wb-btn", phase: "execution",
+    });
+    expect(emitted[0].payload.evil).toBeUndefined();
+    expect(typeof emitted[0].payload.at).toBe("string");
+
+    // No emitter wired -> honest 200 with ok:false instead of pretending the cursor moved.
+    const bareHost = makeRouteHost();
+    const bareBridge = mountWebServerBridge(bareHost.server, makeDeps(new AbortController().signal).deps);
+    const bareRes = makeResponse();
+    await bareHost.routes.get(`${API_PREFIX}/cursor`)!(request("POST", `${API_PREFIX}/cursor`, { x: 1 }), bareRes.res);
+    expect(JSON.parse(bareRes.body()).ok).toBe(false);
+    bareBridge.dispose();
+
+    const wrongMethod = makeResponse();
+    await host.routes.get(`${API_PREFIX}/cursor`)!(request("GET", `${API_PREFIX}/cursor`), wrongMethod.res);
+    expect(wrongMethod.res.statusCode).toBe(405);
+    expect(wrongMethod.headers["allow"]).toBe("POST");
     bridge.dispose();
   });
 

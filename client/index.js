@@ -27,6 +27,7 @@ var URLS = {
   preview: API + "/preview",
   jumpCoordinator: API + "/jump-coordinator",
   manual: API + "/manual",
+  cursor: API + "/cursor",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -109,15 +110,142 @@ function overlaps(a, b) {
 function rectList(panels) {
   return Object.keys(panels).map(function (id) { return panels[id].rect; });
 }
-/** Semantic anchor for virtual cursors; falls back to the top-left corner. */
-function anchorPoint(id) {
-  if (!id || typeof document === "undefined" || !document.querySelector) return { x: 24, y: 24 };
-  var n = null;
-  try { n = document.querySelector('[data-cursor-anchor="' + String(id).replace(/"/g, '\\"') + '"]'); } catch (e) {}
-  if (!n || typeof n.getBoundingClientRect !== "function") return { x: 24, y: 24 };
-  var r = n.getBoundingClientRect();
-  return { x: r.left + Math.min(10, (r.width || 0) / 2), y: r.top + Math.min(10, (r.height || 0) / 2) };
+/* ---- Presence cursors: role theme, human intent, and dual-mode visible-anchor resolution ---- */
+var ROLE_THEME = {
+  coordinator: "#3370ff",
+  "worker.dev": "#7b61ff",
+  "worker.research": "#14c9c9",
+  qa: "#ff7d00",
+  "qa.blackbox": "#ff7d00",
+};
+var PHASE_HUMAN = { presence: "在场", intent: "准备", execution: "执行中", review: "验收中" };
+/* Client-side fallback translator: a raw tool name must never reach a badge. */
+var INTENT_TABLE = {
+  wb_plan: "正在整理蓝图与草稿",
+  wb_ticket: "正在更新任务看板",
+  wb_submit: "正在交卷，等待黑盒 QA 验收",
+  wb_review: "正在以住户视角黑盒验收",
+  wb_role: "正在调整角色分工与工作流",
+  wb_bridge: "正在探测外部客户端的可用能力",
+  wb_surface: "正在把面板摆到桌面上",
+  wb_sync: "正在向主控同步进展",
+  write: "正在改开工单对应的文件",
+  edit: "正在修订工单对应的文件",
+};
+function roleThemeColor(roleId, roleName) {
+  var id = String(roleId || "").toLowerCase();
+  var name = String(roleName || "").toLowerCase();
+  if (id && ROLE_THEME[id]) return ROLE_THEME[id];
+  var keys = Object.keys(ROLE_THEME);
+  for (var i = 0; i < keys.length; i += 1) if (id.indexOf(keys[i]) === 0) return ROLE_THEME[keys[i]];
+  if (/qa|review|验收/.test(id) || /qa|review|验收/.test(name)) return ROLE_THEME.qa;
+  if (/research|科研/.test(id) || /research|科研/.test(name)) return ROLE_THEME["worker.research"];
+  if (/coordinator|lead|main|主控/.test(id) || /coordinator|lead|main|主控/.test(name)) return ROLE_THEME.coordinator;
+  if (/worker|dev|执行/.test(id) || /worker|dev|执行/.test(name)) return ROLE_THEME["worker.dev"];
+  return "";
 }
+function humanizeCursorIntent(action, intent) {
+  var explicit = String(intent || "").trim();
+  if (explicit) return explicit;
+  var tool = String(action || "").split("·")[0].trim();
+  if (INTENT_TABLE[tool]) return INTENT_TABLE[tool];
+  return "正在推进工作台任务";
+}
+function humanizeCursorPhase(phase) {
+  return PHASE_HUMAN[String(phase || "")] || "在场";
+}
+function cursorAnchorId(c) {
+  var raw = String((c && (c.anchorId || c.anchor || c.target)) || "").trim();
+  return raw === "board" ? "panel:task-board" : raw;
+}
+function escapeCursorAttr(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+/** Main document plus same-origin preview iframes (their rects are offset to the parent screen). */
+function cursorRoots() {
+  var roots = [];
+  if (typeof document === "undefined" || !document) return roots;
+  roots.push({ doc: document, x: 0, y: 0 });
+  var frames = null;
+  try {
+    frames = typeof document.querySelectorAll === "function"
+      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame")
+      : null;
+  } catch (e) { frames = null; }
+  for (var i = 0; frames && i < frames.length; i += 1) {
+    var frame = frames[i];
+    var sub = null;
+    try { sub = frame && frame.contentDocument; } catch (e2) { sub = null; }
+    if (!sub) continue;
+    var fr = typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
+    roots.push({ doc: sub, x: fr && isFinite(fr.left) ? fr.left : 0, y: fr && isFinite(fr.top) ? fr.top : 0 });
+  }
+  return roots;
+}
+function cursorRect(node) {
+  if (!node || typeof node.getBoundingClientRect !== "function") return null;
+  var r = node.getBoundingClientRect();
+  if (!r || !isFinite(r.left) || !isFinite(r.top) || !(r.width > 0) || !(r.height > 0)) return null;
+  return r;
+}
+function findCursorNode(selector, anchor) {
+  var roots = cursorRoots();
+  var probes = [];
+  if (selector) probes.push(selector);
+  if (anchor) probes.push('[data-cursor-anchor="' + escapeCursorAttr(anchor) + '"]');
+  for (var i = 0; i < roots.length; i += 1) {
+    var root = roots[i];
+    for (var j = 0; j < probes.length; j += 1) {
+      var node = null;
+      try { node = typeof root.doc.querySelector === "function" ? root.doc.querySelector(probes[j]) : null; } catch (e) { node = null; }
+      if (!node) continue;
+      // A matched-but-invisible target (panel closed, zero size) is a strict miss: never fall through.
+      var r = cursorRect(node);
+      return r ? { node: node, rect: r, x: root.x, y: root.y } : null;
+    }
+  }
+  return null;
+}
+/**
+ * Resolve one cursor to a visible on-screen target: real coordinates → CSS selector → semantic anchor.
+ * Under a real browser DOM an unmatched (or zero-size) target resolves to null, so no ghost arrow
+ * can ever be dumped into the top-left (24,24) corner and cover the host menu.
+ */
+function resolveCursorTarget(c) {
+  if (!c) return null;
+  if (typeof c.x === "number" && typeof c.y === "number" && isFinite(c.x) && isFinite(c.y)) {
+    return { x: c.x, y: c.y, left: c.x, top: c.y, w: 0, h: 0, node: null, source: "point" };
+  }
+  if (typeof document === "undefined" || !document) return null;
+  var selector = typeof c.selector === "string" ? c.selector.trim() : "";
+  var anchor = cursorAnchorId(c);
+  var hit = findCursorNode(selector, anchor);
+  if (!hit) return null;
+  var left = hit.rect.left + hit.x;
+  var top = hit.rect.top + hit.y;
+  return {
+    x: left + Math.min(10, hit.rect.width / 2),
+    y: top + Math.min(10, hit.rect.height / 2),
+    left: left,
+    top: top,
+    w: hit.rect.width,
+    h: hit.rect.height,
+    node: hit.node,
+    source: selector ? "selector" : "anchor",
+  };
+}
+/**
+ * Legacy semantic anchor lookup. Only a DOM-less unit environment keeps the {24,24} contract;
+ * in a real browser an unresolved anchor now returns null instead of a phantom corner arrow.
+ */
+function anchorPoint(id) {
+  if (!id || typeof document === "undefined" || !document || typeof document.querySelector !== "function") {
+    return { x: 24, y: 24 };
+  }
+  var hit = resolveCursorTarget({ anchorId: id });
+  return hit ? { x: hit.x, y: hit.y } : null;
+}
+
 function clampCapsulePos(pos) {
   var vp = viewport();
   return {
@@ -298,6 +426,24 @@ var CSS_TEXT = [
   ".wb-cursors{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2147483008}",
   ".wb-cursor{position:fixed;left:0;top:0;display:flex;align-items:flex-start;gap:3px;transition:transform .42s cubic-bezier(.22,1,.36,1),opacity .25s ease;will-change:transform}",
   ".wb-cursor-name{padding:2px 7px;border-radius:999px;color:#fff;font-size:10.5px;font-weight:600;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.18)}",
+  ".wb-cursor-halo{position:fixed;border:1.5px solid;border-radius:10px;pointer-events:none;z-index:2147483007;background:transparent;transition:left .3s ease,top .3s ease,width .3s ease,height .3s ease}",
+  ".wb-cursor-ripple{position:fixed;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid;border-radius:999px;pointer-events:none;z-index:2147483009;animation:wb-cursor-ripple .62s ease-out 1 forwards}",
+  "@keyframes wb-cursor-ripple{0%{transform:scale(.5);opacity:.95}100%{transform:scale(3.4);opacity:0}}",
+  ".wb-cursor-badge{display:flex;flex-direction:column;gap:1px;margin-top:9px;padding:3px 8px 4px;border-radius:9px;background:rgba(24,29,39,.92);color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.24);pointer-events:auto;cursor:pointer;max-width:260px;white-space:nowrap;user-select:none}",
+  ".wb-cursor-badge:hover{background:rgba(24,29,39,.99)}",
+  ".wb-cursor-badge-top{display:flex;align-items:center;gap:5px;font-size:10.5px;font-weight:600;line-height:1.3;min-width:0}",
+  ".wb-cursor-no{padding:0 4px;border-radius:4px;font-size:9.5px;font-weight:700;color:#fff;flex-shrink:0}",
+  ".wb-cursor-role{overflow:hidden;text-overflow:ellipsis}",
+  ".wb-cursor-badge-sub{font-size:10px;line-height:1.3;color:#c9d1e0;overflow:hidden;text-overflow:ellipsis}",
+  ".wb-cursor-pop{display:flex;flex-direction:column;gap:4px;margin-left:2px;padding:6px 7px;border-radius:9px;background:rgba(24,29,39,.96);box-shadow:0 8px 22px rgba(0,0,0,.3);pointer-events:auto;cursor:default;min-width:230px}",
+  ".wb-cursor-pop-head{font-size:10.5px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+  ".wb-cursor-pop-row{display:flex;align-items:center;gap:4px}",
+  ".wb-cursor-pop-input{flex:1;min-width:0;padding:4px 7px;border-radius:6px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#fff;font-size:11px;outline:none}",
+  ".wb-cursor-pop-input::placeholder{color:rgba(255,255,255,.5)}",
+  ".wb-cursor-pop-send,.wb-cursor-pop-close{padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.22);background:rgba(51,112,255,.9);color:#fff;font-size:11px;cursor:pointer}",
+  ".wb-cursor-pop-close{background:transparent;padding:4px 6px}",
+  ".wb-presence{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;background:rgba(100,106,115,.14);color:var(--dsw-alias-label-secondary,#646a73);font-size:10px;font-weight:600}",
+  ".wb-presence-dot{width:6px;height:6px;border-radius:999px;flex-shrink:0}",
   ".wb-status-dot{display:inline-block;width:6px;height:6px;border-radius:999px;background:#16a34a;flex-shrink:0}",
   ".wb-badge-warn{font-size:9.5px;padding:0 5px;border-radius:999px;background:rgba(217,119,6,.14);color:#d97706;font-weight:600}",
   ".wb-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;flex:1;min-height:220px;height:100%}",
@@ -412,6 +558,52 @@ function flattenTicketSnapshot(snap) {
 }
 
 var toastTimer = null;
+/**
+ * Stable per-agent badge numbers for the two-line nameplate. The backend tracker assigns one too,
+ * but SSE cursor payloads carry no number, so the client keeps its own monotonic registry.
+ */
+var cursorBadgeSeq = 0;
+var cursorBadgeByAgent = {};
+function cursorBadgeNo(agentId, explicit) {
+  var given = String(explicit || "").trim();
+  if (/^#\d+$/.test(given)) return given;
+  if (cursorBadgeByAgent[agentId]) return cursorBadgeByAgent[agentId];
+  cursorBadgeSeq += 1;
+  cursorBadgeByAgent[agentId] = "#" + (cursorBadgeSeq < 10 ? "0" + cursorBadgeSeq : String(cursorBadgeSeq));
+  return cursorBadgeByAgent[agentId];
+}
+/** Normalize one wire cursor record into the client store shape (role theme + human phase carried over). */
+function normalizeCursor(agentId, raw, now) {
+  if (!raw || typeof raw !== "object") return null;
+  var rec = {
+    agentId: agentId,
+    roleName: roleLabel(raw),
+    color: raw.color || roleThemeColor(raw.roleId, roleLabel(raw)) || C.link,
+    anchorId: String(raw.anchorId || raw.anchor || raw.target || ""),
+    action: String(raw.action || "move"),
+    phase: String(raw.phase || ""),
+    intent: String(raw.intent || ""),
+    badgeNo: cursorBadgeNo(agentId, raw.badgeNo),
+    roleId: String(raw.roleId || ""),
+    ticketId: raw.ticketId || null,
+    nodeId: raw.nodeId || null,
+    seenAt: timeOf(raw.at, now),
+  };
+  if (typeof raw.selector === "string" && raw.selector.trim()) rec.selector = raw.selector.trim();
+  if (typeof raw.x === "number" && isFinite(raw.x)) rec.x = raw.x;
+  if (typeof raw.y === "number" && isFinite(raw.y)) rec.y = raw.y;
+  if (raw.click === true) rec.click = true;
+  return rec;
+}
+
+function pruneCursors(cursors, now) {
+  var kept = {};
+  Object.keys(cursors || {}).forEach(function (id) {
+    if (now - (cursors[id].seenAt || 0) <= CURSOR_TTL_MS) kept[id] = cursors[id];
+  });
+  return kept;
+}
+
 var store = (function () {
   var state = {
     drawerOpen: false,
@@ -437,6 +629,7 @@ var store = (function () {
     pressure: null,
     drafts: {},
     cursors: {},
+    cursorPop: null,
     events: [],
     tickets: [],
     ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
@@ -478,21 +671,17 @@ var store = (function () {
   function set(patch) {
     state = Object.assign({}, state, patch);
     subs.slice().forEach(function (fn) { try { fn(state); } catch (e) {} });
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "cursors")) armCursorExpiry();
   }
   function subscribe(fn) {
     subs.push(fn);
     return function () { subs = subs.filter(function (x) { return x !== fn; }); };
   }
-  function prune(cursors, now) {
-    var kept = {};
-    Object.keys(cursors).forEach(function (id) { if (now - (cursors[id].seenAt || 0) <= CURSOR_TTL_MS) kept[id] = cursors[id]; });
-    return kept;
-  }
   function ingest(raw) {
     if (!raw || typeof raw !== "object") return;
     var now = Date.now();
     var type = String(raw.event || raw.type || "");
-    var cursors = prune(state.cursors, now);
+    var cursors = pruneCursors(state.cursors, now);
     var drafts = state.drafts;
     var events = state.events;
     var tickets = state.tickets;
@@ -503,14 +692,10 @@ var store = (function () {
     }
     if (type === "surface.cursor" && raw.cursors && typeof raw.cursors === "object") {
       Object.keys(raw.cursors).forEach(function (k) {
-        var c = raw.cursors[k];
-        if (!c || typeof c !== "object") return;
+        var rec = normalizeCursor(k, raw.cursors[k], now);
+        if (!rec) return;
         cursors = Object.assign({}, cursors);
-        cursors[k] = {
-          agentId: k, roleName: roleLabel(c), color: c.color || C.link,
-          anchorId: String(c.anchorId || c.anchor || ""), action: String(c.action || "move"),
-          ticketId: c.ticketId || null, seenAt: timeOf(c.at, now),
-        };
+        cursors[k] = rec;
       });
     }
     if (type === "agent.cursor" || raw.anchorId || raw.anchor) {
@@ -519,11 +704,8 @@ var store = (function () {
       if (raw.cleared === true) {
         delete cursors[aid];
       } else {
-        cursors[aid] = {
-          agentId: aid, roleName: roleLabel(raw), color: raw.color || C.link,
-          anchorId: String(raw.anchorId || raw.anchor || raw.target || ""), action: String(raw.action || "move"),
-          ticketId: raw.ticketId || null, seenAt: timeOf(raw.at, now),
-        };
+        var rec = normalizeCursor(aid, raw, now);
+        if (rec) cursors[aid] = rec;
       }
     }
     if (type === "surface.draft" && raw.liveDraft && typeof raw.liveDraft === "object") {
@@ -582,6 +764,40 @@ var store = (function () {
   }
   return { get: function () { return state; }, set: set, subscribe: subscribe, ingest: ingest };
 })();
+
+/*
+ * Zero-idle-cost TTL sweep: exactly one timer, armed only while live cursors exist.
+ * It fires at the earliest expiry so an agent that stops posting still fades out
+ * (arrow, halo, ripple, badge and the capsule presence dot) without any further events.
+ */
+var cursorExpiryTimer = null;
+function disarmCursorExpiry() {
+  if (cursorExpiryTimer === null) return;
+  try { clearTimeout(cursorExpiryTimer); } catch (e) {}
+  cursorExpiryTimer = null;
+}
+function armCursorExpiry() {
+  disarmCursorExpiry();
+  var cursors = store.get().cursors || {};
+  var ids = Object.keys(cursors);
+  if (!ids.length) return;
+  var now = Date.now();
+  var earliest = 0;
+  for (var i = 0; i < ids.length; i += 1) {
+    var left = CURSOR_TTL_MS - (now - (cursors[ids[i]].seenAt || 0));
+    if (i === 0 || left < earliest) earliest = left;
+  }
+  cursorExpiryTimer = setTimeout(expireCursors, earliest > 0 ? earliest + 8 : 0);
+}
+function expireCursors() {
+  cursorExpiryTimer = null;
+  var state = store.get();
+  var kept = pruneCursors(state.cursors, Date.now());
+  var patch = { cursors: kept };
+  var pop = state.cursorPop;
+  if (pop && !kept[pop.agentId]) patch.cursorPop = null;
+  store.set(patch);
+}
 
 function flash(text) {
   store.set({ toast: { id: Date.now(), text: String(text) } });
@@ -1875,6 +2091,19 @@ function drawer(state) {
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "restore", title: "一键还原上次保存的布局", onClick: restoreLayout }, "还原"))));
 }
 
+function capsulePresence(state) {
+  var presence = cursorPresence(state);
+  // Only cursors hidden because their panel is closed count as "N 在场".
+  // A cursor already rendered on screen must never be double-reported here.
+  if (!(presence.hidden > 0)) return null;
+  var dots = presence.colors.map(function (color, i) {
+    return h("i", { key: "dot-" + i, className: "wb-presence-dot", style: { background: color } });
+  });
+  return h("span", {
+    className: "wb-presence", "data-dsh-presence": "true",
+    title: "有 " + presence.hidden + " 个代理在工作台里，目标面板未打开，光标暂不浮空",
+  }, dots, h("span", null, presence.hidden + " 在场"));
+}
 function capsule(state) {
   var count = Object.keys(state.panels).length;
   return h("button", {
@@ -1891,7 +2120,7 @@ function capsule(state) {
       if (next) { connectEvents(); loadState(); loadParts(); }
     },
     style: { pointerEvents: "auto", opacity: state.drawerOpen ? 1 : 0.82 },
-  }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null);
+  }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
 }
 
 /* Living sectioned blueprint: overview, principles, section tree, inline notes, and per-section floating draft popovers. */
@@ -2912,34 +3141,155 @@ function panelFrame(state, id, maxZ) {
   }));
 }
 
-/* Figma-style agent cursors: semantic anchor lookup, colored name capsule, CSS spring transition. */
-function cursorLayer(state) {
+/* Presence cursors: visible-target resolution, target halo, click ripple, two-line badge, inline intervention. */
+function activeCursors(state) {
   var parts = state.parts || [];
   for (var i = 0; i < parts.length; i += 1) {
-    if (parts[i] && parts[i].id === "virtual-cursors" && parts[i].status === "disabled") return null;
+    if (parts[i] && parts[i].id === "virtual-cursors" && parts[i].status === "disabled") return [];
   }
   var now = Date.now();
-  var list = Object.keys(state.cursors)
-    .map(function (id) { return state.cursors[id]; })
-    .filter(function (c) { return c && now - (c.seenAt || 0) <= CURSOR_TTL_MS; });
-  if (!list.length) return null;
-  return h("div", { className: "wb-cursors", "data-cursor-layer": "true", "aria-hidden": "true" },
-    list.map(function (c) {
-      var p = anchorPoint(c.anchorId);
-      return h("div", {
-        key: c.agentId,
-        className: "wb-cursor",
-        "data-cursor-agent": c.agentId,
-        style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color },
+  var list = [];
+  var keys = Object.keys(state.cursors || {});
+  for (var k = 0; k < keys.length; k += 1) {
+    var c = state.cursors[keys[k]];
+    if (c && now - (c.seenAt || 0) <= CURSOR_TTL_MS) list.push(c);
+  }
+  return list;
+}
+/**
+ * Quiet presence receipt: only cursors whose target is NOT visible on screen count as presence.
+ * A cursor already rendered on its panel must not be double-reported in the capsule.
+ */
+function cursorPresence(state) {
+  var list = activeCursors(state);
+  var hidden = 0;
+  var colors = [];
+  for (var i = 0; i < list.length; i += 1) {
+    if (resolveCursorTarget(list[i])) continue;
+    hidden += 1;
+    if (list[i].color && colors.indexOf(list[i].color) < 0) colors.push(list[i].color);
+  }
+  return { total: list.length, rendered: list.length - hidden, hidden: hidden, colors: colors };
+}
+/** Inline intervention: one click on the badge opens a minimal "✋ 插话纠偏" input. */
+function toggleCursorPop(c) {
+  var cur = store.get().cursorPop;
+  if (cur && cur.agentId === c.agentId) { closeCursorPop(); return; }
+  store.set({ cursorPop: { agentId: c.agentId, ticketId: c.ticketId || "", nodeId: c.nodeId || "", text: "" } });
+}
+function closeCursorPop() { store.set({ cursorPop: null }); }
+function updateCursorPopText(ev) {
+  var pop = store.get().cursorPop;
+  if (!pop) return;
+  var el = ev && ev.target;
+  var value = el && typeof el.value === "string" ? el.value : pop.text;
+  store.set({ cursorPop: Object.assign({}, pop, { text: value }) });
+}
+function submitCursorPop(c) {
+  var pop = store.get().cursorPop;
+  if (!pop) return;
+  var text = String(pop.text || "").trim();
+  if (!text) { flash("先写一句要插进去的纠偏"); return; }
+  closeCursorPop();
+  if (c && c.ticketId) { interveneTicket(c.ticketId, text, "紧急纠偏"); return; }
+  if (c && c.nodeId) { annotateBlueprintNode(c.nodeId, text); return; }
+  flash("这把光标没绑定工单或蓝图小节，无法原地插话");
+}
+/** Public hook for the prototype sandbox / black-box QA script: window.__dshWorkbenchCursor.point({...}). */
+function cursorPoint(payload) {
+  if (!payload || typeof payload !== "object" || typeof fetch !== "function") return Promise.resolve(false);
+  return postJson(withContextQuery(URLS.cursor), payload).then(function () { return true; }).catch(function () { return false; });
+}
+if (typeof window !== "undefined") {
+  window.__dshWorkbenchCursor = { point: cursorPoint, post: cursorPoint };
+}
+function cursorBadge(c, p) {
+  var pop = store.get().cursorPop;
+  var opened = pop && pop.agentId === c.agentId;
+  var hint = c.ticketId ? "工单 " + c.ticketId : c.nodeId ? "蓝图小节 " + c.nodeId : c.roleName;
+  var roleLine = c.roleName + (c.ticketId ? " · " + c.ticketId : "");
+  return h("div", {
+    key: "badge-" + c.agentId,
+    className: "wb-cursor",
+    "data-cursor-agent": c.agentId,
+    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color },
+  },
+  h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
+    h("path", {
+      d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z",
+      fill: "currentColor", stroke: "rgba(255,255,255,.85)", strokeWidth: 1,
+    })),
+  h("div", {
+    className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
+    title: "点击原地插话纠偏 · " + hint,
+    onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); toggleCursorPop(c); },
+  },
+  h("span", { className: "wb-cursor-badge-top" },
+    h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
+    h("span", { className: "wb-cursor-role" }, roleLine)),
+  h("span", { className: "wb-cursor-badge-sub" },
+    humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
+  opened ? cursorPopover(c) : null);
+}
+function cursorPopover(c) {
+  var pop = store.get().cursorPop || {};
+  var label = c.ticketId || c.nodeId || c.roleName;
+  return h("div", {
+    className: "wb-cursor-pop", "data-cursor-pop": c.agentId,
+    onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); },
+  },
+  h("div", { className: "wb-cursor-pop-head" }, "✋ 插话纠偏 · " + label),
+  h("div", { className: "wb-cursor-pop-row" },
+    h("input", {
+      className: "wb-cursor-pop-input", "data-cursor-pop-input": c.agentId, type: "text",
+      value: pop.text || "", placeholder: "一句话纠偏，回车直达该代理当前轮次",
+      onInput: updateCursorPopText,
+      onKeyDown: function (ev) {
+        if (!ev) return;
+        if (ev.key === "Enter") { if (ev.preventDefault) ev.preventDefault(); submitCursorPop(c); }
+        else if (ev.key === "Escape") closeCursorPop();
       },
-      h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
-        h("path", {
-          d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z",
-          fill: "currentColor", stroke: "rgba(255,255,255,.85)", strokeWidth: 1,
-        })),
-      h("span", { className: "wb-cursor-name", style: { background: c.color } },
-        c.roleName + (c.action ? " · " + c.action : "")));
-    }));
+    }),
+    h("button", {
+      type: "button", className: "wb-cursor-pop-send", "data-cursor-pop-send": c.agentId,
+      onClick: function () { submitCursorPop(c); },
+    }, "发送"),
+    h("button", { type: "button", className: "wb-cursor-pop-close", title: "关闭", onClick: closeCursorPop }, "×")));
+}
+function cursorHalo(c, p) {
+  if (!p || !(p.w > 0) || !(p.h > 0)) return null;
+  return h("div", {
+    key: "halo-" + c.agentId, className: "wb-cursor-halo", "data-cursor-halo": c.agentId, "aria-hidden": "true",
+    style: {
+      left: (p.left - 4) + "px", top: (p.top - 4) + "px",
+      width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
+      borderColor: c.color, boxShadow: "0 0 0 4px " + c.color + "1f",
+    },
+  });
+}
+function cursorRipple(c, p) {
+  if (!c.click || !p) return null;
+  return h("div", {
+    key: "ripple-" + c.agentId + ":" + (c.seenAt || 0), className: "wb-cursor-ripple", "data-cursor-ripple": c.agentId,
+    "aria-hidden": "true", style: { left: p.x + "px", top: p.y + "px", borderColor: c.color },
+  });
+}
+function cursorLayer(state) {
+  var list = activeCursors(state);
+  if (!list.length) return null;
+  var items = [];
+  for (var i = 0; i < list.length; i += 1) {
+    var c = list[i];
+    var p = resolveCursorTarget(c);
+    if (!p) continue;
+    var halo = cursorHalo(c, p);
+    if (halo) items.push(halo);
+    var ripple = cursorRipple(c, p);
+    if (ripple) items.push(ripple);
+    items.push(cursorBadge(c, p));
+  }
+  if (!items.length) return null;
+  return h("div", { className: "wb-cursors", "data-cursor-layer": "true" }, items);
 }
 
 /* Overlay composition + native settings section. */
@@ -3052,6 +3402,12 @@ module.exports = {
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
     anchorPoint: anchorPoint, connectEvents: connectEvents, disconnectEvents: disconnectEvents, ensureStyle: ensureStyle,
+    resolveCursorTarget: resolveCursorTarget, cursorPresence: cursorPresence, activeCursors: activeCursors,
+    humanizeCursorIntent: humanizeCursorIntent, humanizeCursorPhase: humanizeCursorPhase,
+    roleThemeColor: roleThemeColor, normalizeCursor: normalizeCursor, cursorPoint: cursorPoint,
+    toggleCursorPop: toggleCursorPop, closeCursorPop: closeCursorPop,
+    updateCursorPopText: updateCursorPopText, submitCursorPop: submitCursorPop,
+    capsulePresence: capsulePresence,
     api: api, postSurface: postSurface,
     loadState: loadState, loadParts: loadParts, togglePart: togglePart,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,

@@ -25,8 +25,29 @@ export type BridgeDeps = {
   refreshModels?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   bindProject?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   invokeTool?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
+  /** Emit one workbench event on the chassis serving the request (used by POST /cursor). */
+  emitEvent?: (event: string, payload: unknown, url?: URL) => unknown;
   /** Dynamic part-contributed routes mounted under API_PREFIX + suffix (e.g. /preview). */
   extraRoutes?: () => RegisteredRoute[];
+};
+
+/** Whitelist a pointer payload so external QA scripts cannot smuggle arbitrary event fields. */
+const normalizeCursorBody = (body: Record<string, unknown>): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const key of [
+    "agentId", "agent", "id", "roleId", "roleName", "name", "color", "badgeNo", "phase", "intent",
+    "anchorId", "anchor", "target", "action", "ticketId", "nodeId", "selector", "slotId", "at",
+  ]) {
+    if (typeof body[key] === "string" && String(body[key]).trim()) out[key] = String(body[key]).trim();
+  }
+  for (const key of ["x", "y"]) {
+    const value = body[key];
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+  }
+  if (typeof body.click === "boolean") out.click = body.click;
+  if (out.click === true && !out.phase) out.phase = "execution";
+  out.at = typeof body.at === "string" && body.at.trim() ? body.at.trim() : new Date().toISOString();
+  return out;
 };
 
 const ALL_SSE_EVENTS = [
@@ -249,6 +270,12 @@ export function mountWebServerBridge(
     ["/refresh-models", postRoute(deps.refreshModels), "exact"],
     ["/bind", postRoute(deps.bindProject), "exact"],
     ["/tool", postRoute(deps.invokeTool), "exact"],
+    ["/cursor", postRoute((body, _req, url) => {
+      if (typeof deps.emitEvent !== "function") return { ok: false, error: "Cursor channel not configured" };
+      const payload = normalizeCursorBody(body);
+      deps.emitEvent("agent.cursor", payload, url);
+      return { ok: true };
+    }), "exact"],
   ];
 
   const reserved = new Set(entries.map(([s]) => s));
