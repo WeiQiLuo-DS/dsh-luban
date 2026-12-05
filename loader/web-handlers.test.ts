@@ -54,6 +54,32 @@ function poolStub(entry, state, primaryEntry = entry) {
   };
 }
 
+describe("POST /cursor emission (T-0010)", () => {
+  it("emits agent.cursor on the chassis serving the request workspace", () => {
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    const entry = {
+      workspaceDir: "/ws-cursor",
+      loader: {
+        getKernel: () => ({
+          getChassis: () => ({ emit: (event: string, payload: unknown) => { emitted.push({ event, payload }); } }),
+        }),
+      },
+    };
+    const state = { activeWs: "/ws-cursor", setActive: [], bind: [] };
+    const handlers = handlersFor(poolStub(entry, state));
+    handlers.emitEvent("agent.cursor", { agentId: "qa-1", x: 10 }, new URL("http://x/api/workbench-v2/cursor"));
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({ event: "agent.cursor", payload: { agentId: "qa-1", x: 10 } });
+  });
+
+  it("stays a no-op when the kernel exposes no chassis", () => {
+    const entry = { workspaceDir: "/ws-empty", loader: { getKernel: () => null } };
+    const state = { activeWs: "/ws-empty", setActive: [], bind: [] };
+    const handlers = handlersFor(poolStub(entry, state));
+    expect(() => handlers.emitEvent("agent.cursor", {}, new URL("http://x/"))).not.toThrow();
+  });
+});
+
 describe("web handlers first-paint readiness", () => {
   it("awaits entry.startPromise before serving /state and /parts", async () => {
     let kernel = null;

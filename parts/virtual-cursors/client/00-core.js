@@ -14,6 +14,7 @@ var URLS = {
   preview: API + "/preview",
   jumpCoordinator: API + "/jump-coordinator",
   manual: API + "/manual",
+  cursor: API + "/cursor",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -96,15 +97,142 @@ function overlaps(a, b) {
 function rectList(panels) {
   return Object.keys(panels).map(function (id) { return panels[id].rect; });
 }
-/** Semantic anchor for virtual cursors; falls back to the top-left corner. */
-function anchorPoint(id) {
-  if (!id || typeof document === "undefined" || !document.querySelector) return { x: 24, y: 24 };
-  var n = null;
-  try { n = document.querySelector('[data-cursor-anchor="' + String(id).replace(/"/g, '\\"') + '"]'); } catch (e) {}
-  if (!n || typeof n.getBoundingClientRect !== "function") return { x: 24, y: 24 };
-  var r = n.getBoundingClientRect();
-  return { x: r.left + Math.min(10, (r.width || 0) / 2), y: r.top + Math.min(10, (r.height || 0) / 2) };
+/* ---- Presence cursors: role theme, human intent, and dual-mode visible-anchor resolution ---- */
+var ROLE_THEME = {
+  coordinator: "#3370ff",
+  "worker.dev": "#7b61ff",
+  "worker.research": "#14c9c9",
+  qa: "#ff7d00",
+  "qa.blackbox": "#ff7d00",
+};
+var PHASE_HUMAN = { presence: "在场", intent: "准备", execution: "执行中", review: "验收中" };
+/* Client-side fallback translator: a raw tool name must never reach a badge. */
+var INTENT_TABLE = {
+  wb_plan: "正在整理蓝图与草稿",
+  wb_ticket: "正在更新任务看板",
+  wb_submit: "正在交卷，等待黑盒 QA 验收",
+  wb_review: "正在以住户视角黑盒验收",
+  wb_role: "正在调整角色分工与工作流",
+  wb_bridge: "正在探测外部客户端的可用能力",
+  wb_surface: "正在把面板摆到桌面上",
+  wb_sync: "正在向主控同步进展",
+  write: "正在改开工单对应的文件",
+  edit: "正在修订工单对应的文件",
+};
+function roleThemeColor(roleId, roleName) {
+  var id = String(roleId || "").toLowerCase();
+  var name = String(roleName || "").toLowerCase();
+  if (id && ROLE_THEME[id]) return ROLE_THEME[id];
+  var keys = Object.keys(ROLE_THEME);
+  for (var i = 0; i < keys.length; i += 1) if (id.indexOf(keys[i]) === 0) return ROLE_THEME[keys[i]];
+  if (/qa|review|验收/.test(id) || /qa|review|验收/.test(name)) return ROLE_THEME.qa;
+  if (/research|科研/.test(id) || /research|科研/.test(name)) return ROLE_THEME["worker.research"];
+  if (/coordinator|lead|main|主控/.test(id) || /coordinator|lead|main|主控/.test(name)) return ROLE_THEME.coordinator;
+  if (/worker|dev|执行/.test(id) || /worker|dev|执行/.test(name)) return ROLE_THEME["worker.dev"];
+  return "";
 }
+function humanizeCursorIntent(action, intent) {
+  var explicit = String(intent || "").trim();
+  if (explicit) return explicit;
+  var tool = String(action || "").split("·")[0].trim();
+  if (INTENT_TABLE[tool]) return INTENT_TABLE[tool];
+  return "正在推进工作台任务";
+}
+function humanizeCursorPhase(phase) {
+  return PHASE_HUMAN[String(phase || "")] || "在场";
+}
+function cursorAnchorId(c) {
+  var raw = String((c && (c.anchorId || c.anchor || c.target)) || "").trim();
+  return raw === "board" ? "panel:task-board" : raw;
+}
+function escapeCursorAttr(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+/** Main document plus same-origin preview iframes (their rects are offset to the parent screen). */
+function cursorRoots() {
+  var roots = [];
+  if (typeof document === "undefined" || !document) return roots;
+  roots.push({ doc: document, x: 0, y: 0 });
+  var frames = null;
+  try {
+    frames = typeof document.querySelectorAll === "function"
+      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame")
+      : null;
+  } catch (e) { frames = null; }
+  for (var i = 0; frames && i < frames.length; i += 1) {
+    var frame = frames[i];
+    var sub = null;
+    try { sub = frame && frame.contentDocument; } catch (e2) { sub = null; }
+    if (!sub) continue;
+    var fr = typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
+    roots.push({ doc: sub, x: fr && isFinite(fr.left) ? fr.left : 0, y: fr && isFinite(fr.top) ? fr.top : 0 });
+  }
+  return roots;
+}
+function cursorRect(node) {
+  if (!node || typeof node.getBoundingClientRect !== "function") return null;
+  var r = node.getBoundingClientRect();
+  if (!r || !isFinite(r.left) || !isFinite(r.top) || !(r.width > 0) || !(r.height > 0)) return null;
+  return r;
+}
+function findCursorNode(selector, anchor) {
+  var roots = cursorRoots();
+  var probes = [];
+  if (selector) probes.push(selector);
+  if (anchor) probes.push('[data-cursor-anchor="' + escapeCursorAttr(anchor) + '"]');
+  for (var i = 0; i < roots.length; i += 1) {
+    var root = roots[i];
+    for (var j = 0; j < probes.length; j += 1) {
+      var node = null;
+      try { node = typeof root.doc.querySelector === "function" ? root.doc.querySelector(probes[j]) : null; } catch (e) { node = null; }
+      if (!node) continue;
+      // A matched-but-invisible target (panel closed, zero size) is a strict miss: never fall through.
+      var r = cursorRect(node);
+      return r ? { node: node, rect: r, x: root.x, y: root.y } : null;
+    }
+  }
+  return null;
+}
+/**
+ * Resolve one cursor to a visible on-screen target: real coordinates → CSS selector → semantic anchor.
+ * Under a real browser DOM an unmatched (or zero-size) target resolves to null, so no ghost arrow
+ * can ever be dumped into the top-left (24,24) corner and cover the host menu.
+ */
+function resolveCursorTarget(c) {
+  if (!c) return null;
+  if (typeof c.x === "number" && typeof c.y === "number" && isFinite(c.x) && isFinite(c.y)) {
+    return { x: c.x, y: c.y, left: c.x, top: c.y, w: 0, h: 0, node: null, source: "point" };
+  }
+  if (typeof document === "undefined" || !document) return null;
+  var selector = typeof c.selector === "string" ? c.selector.trim() : "";
+  var anchor = cursorAnchorId(c);
+  var hit = findCursorNode(selector, anchor);
+  if (!hit) return null;
+  var left = hit.rect.left + hit.x;
+  var top = hit.rect.top + hit.y;
+  return {
+    x: left + Math.min(10, hit.rect.width / 2),
+    y: top + Math.min(10, hit.rect.height / 2),
+    left: left,
+    top: top,
+    w: hit.rect.width,
+    h: hit.rect.height,
+    node: hit.node,
+    source: selector ? "selector" : "anchor",
+  };
+}
+/**
+ * Legacy semantic anchor lookup. Only a DOM-less unit environment keeps the {24,24} contract;
+ * in a real browser an unresolved anchor now returns null instead of a phantom corner arrow.
+ */
+function anchorPoint(id) {
+  if (!id || typeof document === "undefined" || !document || typeof document.querySelector !== "function") {
+    return { x: 24, y: 24 };
+  }
+  var hit = resolveCursorTarget({ anchorId: id });
+  return hit ? { x: hit.x, y: hit.y } : null;
+}
+
 function clampCapsulePos(pos) {
   var vp = viewport();
   return {

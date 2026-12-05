@@ -211,7 +211,12 @@ type Internals = {
     get: () => {
       pressure: number;
       panels: Record<string, { pinned: boolean; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
-      cursors: Record<string, { roleName: string; color: string }>;
+      cursors: Record<string, {
+        roleName: string; color: string; anchorId?: string; badgeNo?: string; roleId?: string;
+        action?: string; phase?: string; intent?: string; click?: boolean; seenAt?: number;
+        selector?: string; x?: number; y?: number; ticketId?: string | null; nodeId?: string | null;
+      }>;
+      cursorPop?: { agentId: string; ticketId?: string; nodeId?: string; text?: string } | null;
       selectedPreviewId?: string | null;
       previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
       capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
@@ -259,6 +264,20 @@ type Internals = {
   anchorCapsulePos: (pos: { x: number; y: number }) => Record<string, number | string>;
   saveCapsulePos: (pos: { x: number; y: number } | null) => Record<string, number | string> | null;
   ensureStyle: () => void;
+  anchorPoint: (id: string) => { x: number; y: number } | null;
+  resolveCursorTarget: (cursor: Record<string, unknown>) => {
+    x: number; y: number; left: number; top: number; w: number; h: number; source: string;
+  } | null;
+  cursorPresence: (state: Record<string, unknown>) => { total: number; rendered: number; hidden: number; colors: string[] };
+  cursorLayer: (state: Record<string, unknown>) => VNode | null;
+  capsulePresence: (state: Record<string, unknown>) => VNode | null;
+  humanizeCursorIntent: (action: string, intent?: string) => string;
+  humanizeCursorPhase: (phase: string) => string;
+  roleThemeColor: (roleId?: string, roleName?: string) => string;
+  toggleCursorPop: (cursor: Record<string, unknown>) => void;
+  closeCursorPop: () => void;
+  submitCursorPop: (cursor: Record<string, unknown>) => void;
+  cursorPoint: (payload: Record<string, unknown>) => Promise<unknown>;
   disconnectEvents: () => void;
   toggleInlinePreview: (secKey: string) => void;
   setHostContext: (ctx: Record<string, unknown>) => void;
@@ -274,11 +293,34 @@ type Internals = {
   ) => { versionId: string; filePath: string; label: string };
 };
 
+/** Date shim backed by an injected clock, so `Date.now()` inside the vm follows the fake timers. */
+const makeFakeDate = (nowFn: () => number) => {
+  const fake = function (...args: unknown[]) {
+    if (args.length === 0) return new Date(nowFn());
+    return new (Date as unknown as new (...values: unknown[]) => Date)(...args);
+  } as unknown as DateConstructor & (() => Date);
+  fake.now = () => nowFn();
+  fake.parse = Date.parse;
+  fake.UTC = Date.UTC;
+  return fake;
+};
+
 const loadOverlay = (options: {
   statePayload?: unknown;
   existingStyle?: { id: string; textContent: string };
   fetchImpl?: (url: string, init?: { method?: string; body?: string }) => Promise<unknown>;
   initialStorage?: Record<string, string>;
+  dom?: {
+    querySelector?: (selector: string) => unknown;
+    querySelectorAll?: (selector: string) => unknown[];
+  };
+  /** Controllable wall clock for TTL tests; defaults to the real Date. */
+  now?: () => number;
+  /** Controllable timers so the single TTL sweep can be advanced deterministically. */
+  timers?: {
+    setTimeout?: (fn: () => void, ms?: number) => unknown;
+    clearTimeout?: (id: unknown) => void;
+  };
 } = {}) => {
   const source = bundleClientSource();
   const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
@@ -326,9 +368,11 @@ const loadOverlay = (options: {
       return appendedStyles.find((s) => s.id === id) ?? null;
     },
     createElement: (tag: string) => ({ tagName: tag.toUpperCase(), id: "", textContent: "" }),
-    querySelector: () => null,
+    querySelector: options.dom?.querySelector ?? (() => null),
+    querySelectorAll: options.dom?.querySelectorAll ?? (() => [] as unknown[]),
   };
   const setIntervalCalls: number[] = [];
+  const sandboxDate = options.now ? makeFakeDate(options.now) : Date;
   const sandbox: Record<string, unknown> = {
     window: windowObj,
     document: docObj,
@@ -343,8 +387,9 @@ const loadOverlay = (options: {
     },
     EventSource: FakeEventSource,
     console,
-    setTimeout: (() => 0) as unknown as typeof setTimeout,
-    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+    Date: sandboxDate,
+    setTimeout: (options.timers?.setTimeout ?? (() => 0)) as unknown as typeof setTimeout,
+    clearTimeout: (options.timers?.clearTimeout ?? (() => undefined)) as unknown as typeof clearTimeout,
     setInterval: ((_fn: unknown, ms: number) => {
       setIntervalCalls.push(ms);
       return 0;
@@ -632,19 +677,20 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(textOf(settingsPanel)).toContain("角色模型覆盖");
     internals.closePanel("workbench.settings");
 
-    // Virtual cursor: colored name capsule from the SSE stream.
+    // Virtual cursor: this harness has no resolvable DOM target, so the old ghost arrow at (24,24)
+    // must be gone — and the capsule honestly reports the hidden presence instead.
     FakeEventSource.last?.onmessage?.({
       data: JSON.stringify({
-        event: "agent.cursor", agentId: "qa-1", roleName: "QA 验收代理",
+        event: "agent.cursor", agentId: "qa-1", roleName: "QA 验收代理", roleId: "qa.blackbox",
         anchorId: "board", action: "review", color: "#f53f3f",
       }),
     });
     const cursorTree = injected[0].component();
-    const cursor = find(cursorTree, (node) => node.props?.["data-cursor-agent"] === "qa-1");
-    expect(cursor).toBeDefined();
-    expect(textOf(cursor)).toContain("QA 验收代理 · review");
-    expect(find(cursorTree, (node) => node.type === "svg")).toBeDefined();
+    expect(find(cursorTree, (node) => node.props?.["data-cursor-agent"] === "qa-1")).toBeUndefined();
+    expect(find(cursorTree, (node) => node.type === "svg")).toBeUndefined();
+    expect(find(cursorTree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeDefined();
     expect(internals.store.get().cursors["qa-1"].color).toBe("#f53f3f");
+    expect(internals.store.get().cursors["qa-1"].anchorId).toBe("board");
 
     // Agent-presented panel arrives through surface.changed: a free host rect is honoured
     // exactly, and unpinned windows carry the "临时呈递" tag.
@@ -1759,5 +1805,289 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     expect((source.match(/"bridge\.updated"/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(source).toContain('callTool("wb_bridge"');
     expect(source).toContain('if (id === "client-bridge") return clientBridgeBody(state, false)');
+  });
+});
+
+describe("presence cursors: ghost-free targets, halo/ripple/badge, inline intervention (T-0010)", () => {
+  const nodeAt = (left: number, top: number, width: number, height: number) => ({
+    getBoundingClientRect: () => ({ left, top, width, height }),
+  });
+
+  /** A DOM where only the listed `data-cursor-anchor` values resolve to a visible 200x120 element. */
+  const mountWithAnchors = (
+    anchors: string[],
+    options: Parameters<typeof loadOverlay>[0] = {},
+  ) => {
+    const anchorNode = nodeAt(400, 300, 200, 120);
+    const wanted = anchors.map((anchor) => `[data-cursor-anchor="${anchor}"]`);
+    return mountOverlay({
+      ...options,
+      dom: {
+        querySelector: (selector: string) => (wanted.includes(selector) ? anchorNode : null),
+        querySelectorAll: () => [],
+      },
+    });
+  };
+
+  const push = (loaded: ReturnType<typeof mountOverlay>, payload: Record<string, unknown>) => {
+    loaded.FakeEventSource.last?.onmessage?.({ data: JSON.stringify(payload) });
+  };
+
+  it("renders zero floating cursors for an unresolvable anchor and reports honest presence", () => {
+    const loaded = mountOverlay({ dom: { querySelector: () => null, querySelectorAll: () => [] } });
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-1", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:task-board", action: "wb_ticket", phase: "intent",
+      intent: "正在把施工切片派给执行代理",
+    });
+
+    const tree = loaded.tree();
+    expect(find(tree, (node) => node.props?.["data-cursor-agent"] === "w-1")).toBeUndefined();
+    expect(find(tree, (node) => node.props?.["data-cursor-halo"] === "w-1")).toBeUndefined();
+    expect(loaded.internals.anchorPoint("panel:task-board")).toBeNull();
+    expect(loaded.internals.resolveCursorTarget({ anchorId: "panel:nowhere" })).toBeNull();
+
+    const presence = loaded.internals.cursorPresence(
+      loaded.internals.store.get() as unknown as Record<string, unknown>,
+    );
+    expect(presence).toMatchObject({ total: 1, rendered: 0, hidden: 1 });
+    expect(find(tree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeDefined();
+    expect(textOf(tree)).toContain("1 在场");
+
+    // Explicit coordinates need no DOM element at all (QA scripts / sandbox preview).
+    expect(loaded.internals.resolveCursorTarget({ x: 320, y: 240 })).toMatchObject({ x: 320, y: 240, source: "point" });
+  });
+
+  it("draws a target halo, a two-line badge and a click ripple on a visible element", () => {
+    const loaded = mountWithAnchors(["panel:task-board"]);
+    push(loaded, {
+      event: "agent.cursor", agentId: "qa-1", roleName: "QA 验收代理", roleId: "qa.blackbox",
+      badgeNo: "#07", anchorId: "panel:task-board", action: "wb_review", phase: "review", click: true,
+    });
+
+    const tree = loaded.tree();
+    const badge = find(tree, (node) => node.props?.["data-cursor-badge"] === "qa-1");
+    expect(badge).toBeDefined();
+    const badgeText = textOf(badge);
+    expect(badgeText).toContain("#07");
+    expect(badgeText).toContain("QA 验收代理");
+    expect(badgeText).toContain("验收中");
+    expect(badgeText).toContain("正在以住户视角黑盒验收");
+    // Two distinct lines: identity on top, human phase + intent below.
+    const lines = collect(badge, (node) => typeof node.props?.className === "string" && /wb-cursor-badge-(top|sub)/.test(String(node.props.className)));
+    expect(lines.map((line) => line.props?.className)).toEqual(["wb-cursor-badge-top", "wb-cursor-badge-sub"]);
+
+    const halo = find(tree, (node) => node.props?.["data-cursor-halo"] === "qa-1");
+    expect(halo?.props?.style).toMatchObject({ left: "396px", top: "296px", width: "208px", height: "128px" });
+    expect(find(tree, (node) => node.props?.["data-cursor-ripple"] === "qa-1")).toBeDefined();
+
+    const stored = loaded.internals.store.get().cursors["qa-1"];
+    expect(stored.color).toBe("#ff7d00"); // fixed QA theme color, not a rotating palette
+    expect(stored.badgeNo).toBe("#07");
+    expect(stored.phase).toBe("review");
+
+    // No click flag -> no ripple; still halo + badge.
+    push(loaded, {
+      event: "agent.cursor", agentId: "qa-2", roleName: "QA 验收代理", roleId: "qa.blackbox",
+      anchorId: "panel:task-board", action: "wb_review", phase: "review",
+    });
+    const next = loaded.tree();
+    expect(find(next, (node) => node.props?.["data-cursor-badge"] === "qa-2")).toBeDefined();
+    expect(find(next, (node) => node.props?.["data-cursor-ripple"] === "qa-2")).toBeUndefined();
+    // A payload without badgeNo still gets a stable, monotonic client-side number.
+    expect(loaded.internals.store.get().cursors["qa-2"].badgeNo).toBe("#01");
+    expect(textOf(find(next, (node) => node.props?.["data-cursor-badge"] === "qa-2"))).toContain("#01");
+  });
+
+  it("maps the legacy board alias and resolves same-origin iframe content coordinates", () => {
+    const loaded = mountWithAnchors(["panel:task-board"]);
+    expect(loaded.internals.resolveCursorTarget({ anchorId: "board" })).toMatchObject({ left: 400, top: 300 });
+
+    // Selector wins over anchor and an iframe hit adds the frame's own screen offset.
+    const inner = nodeAt(20, 30, 100, 50);
+    const frame = { contentDocument: { querySelector: (s: string) => (s === ".wb-btn" ? inner : null) } };
+    const iframeLoaded = mountOverlay({
+      dom: {
+        querySelector: () => null,
+        querySelectorAll: () => [frame],
+        // getBoundingClientRect on the frame itself
+      },
+    });
+    // The sandbox iframe is a bare object; give it a rect via Object.assign before resolving.
+    Object.assign(frame, { getBoundingClientRect: () => ({ left: 500, top: 200, width: 400, height: 300 }) });
+    const hit = iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" });
+    expect(hit).toMatchObject({ left: 520, top: 230, w: 100, h: 50, source: "selector" });
+
+    // Matched but zero-size (closed/collapsed panel) is a strict miss, not a corner fallback.
+    const hidden = mountOverlay({
+      dom: {
+        querySelector: () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }),
+        querySelectorAll: () => [],
+      },
+    });
+    expect(hidden.internals.resolveCursorTarget({ anchorId: "panel:task-board" })).toBeNull();
+    expect(hidden.internals.resolveCursorTarget({ selector: ".wb-gone" })).toBeNull();
+  });
+
+  it("never prints a raw background tool name in the badge", () => {
+    const loaded = mountWithAnchors(["panel:task-board"]);
+    expect(loaded.internals.humanizeCursorIntent("job_output")).toBe("正在推进工作台任务");
+    expect(loaded.internals.humanizeCursorIntent("read_file")).toBe("正在推进工作台任务");
+    expect(loaded.internals.humanizeCursorIntent("wb_submit")).toBe("正在交卷，等待黑盒 QA 验收");
+    expect(loaded.internals.humanizeCursorPhase("execution")).toBe("执行中");
+
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-2", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:task-board", action: "job_output", phase: "execution",
+    });
+    const badge = find(loaded.tree(), (node) => node.props?.["data-cursor-badge"] === "w-2");
+    expect(badge).toBeDefined();
+    expect(textOf(badge)).not.toContain("job_output");
+    expect(textOf(badge)).toContain("执行中");
+  });
+
+  it("opens the inline ✋ popover from the badge and steers the agent via wb_ticket(intervene)", async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const loaded = mountWithAnchors(["ticket:T-0010"], {
+      fetchImpl: (url, init) => {
+        calls.push({ url, body: init?.body });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, data: { delivered: true } }) });
+      },
+    });
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-3", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "ticket:T-0010", ticketId: "T-0010", action: "wb_ticket", phase: "intent",
+      intent: "正在把施工切片派给执行代理",
+    });
+
+    const badge = find(loaded.tree(), (node) => node.props?.["data-cursor-badge"] === "w-3");
+    expect(badge).toBeDefined();
+    (badge!.props!.onClick as () => void)();
+
+    const pop = find(loaded.tree(), (node) => node.props?.["data-cursor-pop"] === "w-3");
+    expect(pop).toBeDefined();
+    expect(textOf(pop)).toContain("✋ 插话纠偏");
+    expect(textOf(pop)).toContain("T-0010");
+
+    const input = find(loaded.tree(), (node) => node.props?.["data-cursor-pop-input"] === "w-3");
+    (input!.props!.onInput as (ev: unknown) => void)({ target: { value: "先别改后端，先补测试" } });
+    const typed = find(loaded.tree(), (node) => node.props?.["data-cursor-pop-input"] === "w-3");
+    expect(typed!.props!.value).toBe("先别改后端，先补测试");
+    (typed!.props!.onKeyDown as (ev: Record<string, unknown>) => void)({ key: "Enter", preventDefault: () => undefined });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const intervene = calls.find((call) => String(call.body).includes('"intervene"'));
+    expect(intervene).toBeDefined();
+    expect(String(intervene!.body)).toContain("T-0010");
+    expect(String(intervene!.body)).toContain("紧急纠偏");
+    expect(find(loaded.tree(), (node) => node.props?.["data-cursor-pop"] === "w-3")).toBeUndefined();
+  });
+
+  it("hides the capsule presence badge whenever the cursor is actually rendered on screen", () => {
+    const loaded = mountWithAnchors(["panel:task-board"]);
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-vis", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:task-board", action: "wb_ticket", phase: "execution",
+    });
+
+    let tree = loaded.tree();
+    expect(find(tree, (node) => node.props?.["data-cursor-badge"] === "w-vis")).toBeDefined();
+    expect(find(tree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeUndefined();
+    expect(loaded.internals.cursorPresence(
+      loaded.internals.store.get() as unknown as Record<string, unknown>,
+    )).toMatchObject({ total: 1, rendered: 1, hidden: 0 });
+
+    // Only the cursor whose panel is closed counts toward presence; the visible one never does.
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-hidden", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:blueprint", action: "wb_plan", phase: "intent",
+    });
+    tree = loaded.tree();
+    const presence = find(tree, (node) => node.props?.["data-dsh-presence"] === "true");
+    expect(presence).toBeDefined();
+    expect(textOf(presence)).toContain("1 在场");
+    expect(textOf(presence)).not.toContain("2 在场");
+    expect(find(tree, (node) => node.props?.["data-cursor-badge"] === "w-vis")).toBeDefined();
+  });
+
+  it("sweeps expired cursors, halo and presence after CURSOR_TTL_MS with zero further events", () => {
+    let now = 1_000_000;
+    let seq = 0;
+    const timers = new Map<number, { fn: () => void; at: number }>();
+    const clock = {
+      setTimeout: (fn: () => void, ms = 0) => {
+        seq += 1;
+        timers.set(seq, { fn, at: now + Math.max(0, ms) });
+        return seq;
+      },
+      clearTimeout: (id: unknown) => { timers.delete(Number(id)); },
+    };
+    const advance = (ms: number) => {
+      const target = now + ms;
+      for (let guard = 0; guard < 20; guard += 1) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= target)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = target;
+    };
+
+    const loaded = mountWithAnchors(["panel:task-board"], {
+      now: () => now,
+      timers: { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout },
+    });
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-ttl", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:task-board", action: "wb_ticket", phase: "execution", click: true,
+    });
+    push(loaded, {
+      event: "agent.cursor", agentId: "w-hidden", roleName: "执行代理", roleId: "worker.dev",
+      anchorId: "panel:blueprint", action: "wb_plan", phase: "intent",
+    });
+    const hiddenCursor = loaded.internals.store.get().cursors["w-hidden"] as unknown as Record<string, unknown>;
+    loaded.internals.toggleCursorPop(hiddenCursor);
+
+    let tree = loaded.tree();
+    expect(find(tree, (node) => node.props?.["data-cursor-halo"] === "w-ttl")).toBeDefined();
+    expect(find(tree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeDefined();
+    expect(loaded.internals.store.get().cursorPop).not.toBeNull();
+    // One single sweep timer covers both cursors (armed at the earliest expiry).
+    expect(timers.size).toBe(1);
+
+    advance(CURSOR_TTL_MS + 20);
+
+    tree = loaded.tree();
+    expect(loaded.internals.store.get().cursors).toEqual({});
+    expect(loaded.internals.store.get().cursorPop).toBeNull();
+    expect(find(tree, (node) => node.props?.["data-cursor-badge"] === "w-ttl")).toBeUndefined();
+    expect(find(tree, (node) => node.props?.["data-cursor-halo"] === "w-ttl")).toBeUndefined();
+    expect(find(tree, (node) => node.props?.["data-cursor-ripple"] === "w-ttl")).toBeUndefined();
+    expect(find(tree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeUndefined();
+    // Zero live cursors => zero timers (no idle polling).
+    expect(timers.size).toBe(0);
+  });
+
+  it("exposes window.__dshWorkbenchCursor.point posting to /cursor", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const loaded = mountOverlay({
+      fetchImpl: (url, init) => {
+        calls.push({ url, method: init?.method, body: init?.body });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+      },
+    });
+    const api = (loaded.windowObj as Record<string, unknown>).__dshWorkbenchCursor as
+      | { point: (payload: Record<string, unknown>) => Promise<unknown> }
+      | undefined;
+    expect(typeof api?.point).toBe("function");
+    await api!.point({ agentId: "qa-1", x: 320, y: 240, click: true, anchorId: "panel:task-board" });
+    const call = calls.find((entry) => entry.url.includes("/cursor"));
+    expect(call?.method).toBe("POST");
+    expect(JSON.parse(String(call!.body))).toMatchObject({
+      agentId: "qa-1", x: 320, y: 240, click: true, anchorId: "panel:task-board",
+    });
   });
 });

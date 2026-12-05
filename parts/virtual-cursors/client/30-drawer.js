@@ -54,6 +54,19 @@ function drawer(state) {
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "restore", title: "一键还原上次保存的布局", onClick: restoreLayout }, "还原"))));
 }
 
+function capsulePresence(state) {
+  var presence = cursorPresence(state);
+  // Only cursors hidden because their panel is closed count as "N 在场".
+  // A cursor already rendered on screen must never be double-reported here.
+  if (!(presence.hidden > 0)) return null;
+  var dots = presence.colors.map(function (color, i) {
+    return h("i", { key: "dot-" + i, className: "wb-presence-dot", style: { background: color } });
+  });
+  return h("span", {
+    className: "wb-presence", "data-dsh-presence": "true",
+    title: "有 " + presence.hidden + " 个代理在工作台里，目标面板未打开，光标暂不浮空",
+  }, dots, h("span", null, presence.hidden + " 在场"));
+}
 function capsule(state) {
   var count = Object.keys(state.panels).length;
   return h("button", {
@@ -70,5 +83,5 @@ function capsule(state) {
       if (next) { connectEvents(); loadState(); loadParts(); }
     },
     style: { pointerEvents: "auto", opacity: state.drawerOpen ? 1 : 0.82 },
-  }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null);
+  }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
 }

@@ -6,7 +6,7 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBootloader } from "./bootloader.js";
-import { createHostBridge } from "./host-bridge.js";
+import { createHostBridge, cursorEventFor } from "./host-bridge.js";
 import {
   createDshSessionRuntime,
   loadDefineTool,
@@ -271,19 +271,10 @@ export function apply(ctx, config = {}) {
           ...(ticketId ? { ticketId } : {}),
         });
         const nowMs = Date.now();
-        if (nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
+        const cursorEvent = cursorEventFor(toolName, args, role, ticketId);
+        if (cursorEvent && nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
           lastCursorEmit.set(String(sid), nowMs);
-          k.getChassis?.()?.emit?.("agent.cursor", {
-            agent: String(sid),
-            actor: role.id,
-            role: role.id,
-            roleName: role.name,
-            action: `${toolName}${detail ? ` · ${detail}` : ""}`,
-            anchorId: ticketId ? `ticket:${ticketId}` : "panel:task-board",
-            target: ticketId ? `ticket:${ticketId}` : "panel:task-board",
-            ...(ticketId ? { ticketId } : {}),
-            at,
-          });
+          k.getChassis?.()?.emit?.("agent.cursor", { ...cursorEvent, agent: String(sid), at });
         }
       }
       return typeof next === "function" ? next() : undefined;
