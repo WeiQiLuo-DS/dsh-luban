@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PartEnv, RoleProvider, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 import {
   BUILTIN_ROLES,
+  ROLE_TEXT_LIMITS,
   applyRoleConfinement,
+  clampRoleLimits,
   loadRolesFromDir,
   resolveRole,
   roleConfinementPart,
@@ -37,6 +39,10 @@ function makeRole(id: string, overrides: Partial<RoleProvider> = {}): RoleProvid
     ...overrides,
   };
 }
+const lines = (count: number, prefix = "line"): string =>
+  Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`).join("\n");
+const many = (count: number, prefix = "item"): string[] =>
+  Array.from({ length: count }, (_, index) => `${prefix}${index + 1}`);
 function strictAgent(names: string[]) {
   const known = new Set(names);
   const calls: ToolRestriction[] = [];
@@ -198,6 +204,73 @@ describe("resolveRole", () => {
     const orphan = makeRole("orphan", { extends: "ghost" });
     expect(() => resolveRole("orphan", [orphan])).toThrow(/Role "orphan" extends missing parent "ghost"/);
     expect(() => resolveRole("nobody", [])).toThrow(/Unknown role "nobody"/);
+  });
+});
+
+describe("role text limits", () => {
+  it("clamps prompt lines, rules, and workflow steps to eight and reports truncation", () => {
+    const over = makeRole("over", {
+      promptInjection: lines(12),
+      rules: many(12, "rule"),
+      workflowSteps: many(12, "step"),
+    });
+
+    const limited = clampRoleLimits(over);
+
+    expect(ROLE_TEXT_LIMITS).toEqual({ promptLines: 8, rules: 8, workflowSteps: 8 });
+    expect(limited.truncated).toBe(true);
+    const promptLines = limited.role.promptInjection.split("\n");
+    expect(promptLines).toHaveLength(8);
+    expect(promptLines[0]).toBe("line 1");
+    expect(promptLines[7]).toBe("line 8");
+    expect(limited.role.rules).toEqual(many(8, "rule"));
+    expect(limited.role.workflowSteps).toEqual(many(8, "step"));
+    // 原对象不被就地改写，调用方可继续持有完整原始数据。
+    expect(over.rules).toHaveLength(12);
+    expect(over.workflowSteps).toHaveLength(12);
+    expect(over.promptInjection.split("\n")).toHaveLength(12);
+  });
+
+  it("keeps text at the limit intact and reports truncated:false", () => {
+    const atLimit = makeRole("at-limit", {
+      promptInjection: lines(8),
+      rules: many(8, "rule"),
+      workflowSteps: many(8, "step"),
+    });
+
+    const limited = clampRoleLimits(atLimit);
+
+    expect(limited.truncated).toBe(false);
+    expect(limited.role.promptInjection).toBe(atLimit.promptInjection);
+    expect(limited.role.rules).toEqual(atLimit.rules);
+    expect(limited.role.workflowSteps).toEqual(atLimit.workflowSteps);
+
+    const small = makeRole("small", { promptInjection: "single line", rules: ["one"], workflowSteps: ["only"] });
+    expect(clampRoleLimits(small).truncated).toBe(false);
+  });
+
+  it("applies the same budget when resolving inheritance and loading roles from disk", () => {
+    const parent = makeRole("parent", { rules: many(6, "parent") });
+    const child = makeRole("child", {
+      extends: "parent",
+      rules: many(6, "child"),
+      workflowSteps: many(12, "step"),
+      promptInjection: lines(12),
+    });
+
+    const resolved = resolveRole("child", [parent, child]);
+    expect(resolved.rules).toHaveLength(8);
+    expect(resolved.workflowSteps).toHaveLength(8);
+    expect(resolved.promptInjection.split("\n")).toHaveLength(8);
+
+    const root = tempRoot();
+    const rolesDir = join(root, "roles");
+    mkdirSync(rolesDir, { recursive: true });
+    writeFileSync(join(rolesDir, "worker.stale.json"), JSON.stringify({ ...child, rules: many(12, "disk") }), "utf8");
+    const loaded = loadRolesFromDir(rolesDir);
+    expect(loaded[0].rules).toHaveLength(8);
+    expect(loaded[0].workflowSteps).toHaveLength(8);
+    expect(loaded[0].promptInjection.split("\n")).toHaveLength(8);
   });
 });
 
@@ -482,6 +555,48 @@ describe("wb_role role workshop", () => {
     expect(mounted.events.at(-1)?.[0]).toBe("role.updated");
     expect((mounted.events.at(-1)?.[1] as { roleId: string; scope: string }).roleId).toBe("worker.lit");
     expect((mounted.events.at(-1)?.[1] as { scope: string }).scope).toBe("workspace");
+  });
+
+  it("truncates over-limit text on save, flags truncated:true, and persists the capped role", async () => {
+    const root = tempRoot();
+    const mounted = await mountWorkshop(root, join(root, "home"));
+
+    const saved = (await mounted.run({
+      action: "save",
+      id: "worker.big",
+      name: "超量角色",
+      extends: "worker.dev",
+      rules: many(12, "rule"),
+      workflowSteps: many(12, "step"),
+      promptInjection: lines(12),
+    })) as { ok: boolean; truncated: boolean; path: string; role: { workflowSteps: string[] } };
+
+    expect(saved.ok).toBe(true);
+    expect(saved.truncated).toBe(true);
+    expect(saved.role.workflowSteps).toHaveLength(8);
+
+    const raw = JSON.parse(readFileSync(saved.path, "utf8")) as RoleProvider;
+    expect(raw.rules).toHaveLength(8);
+    expect(raw.workflowSteps).toHaveLength(8);
+    expect(raw.promptInjection.split("\n")).toHaveLength(8);
+    expect(resolveRole("worker.big", [...mounted.roles.values()]).rules).toHaveLength(8);
+  });
+
+  it("reports truncated:false for a within-budget save", async () => {
+    const root = tempRoot();
+    const mounted = await mountWorkshop(root, join(root, "home"));
+
+    const saved = (await mounted.run({
+      action: "save",
+      id: "worker.small",
+      name: "小角色",
+      rules: ["a", "b"],
+      workflowSteps: "检索 -> 提炼",
+      promptInjection: "第一行\n第二行",
+    })) as { truncated: boolean; role: { workflowSteps: string[] } };
+
+    expect(saved.truncated).toBe(false);
+    expect(saved.role.workflowSteps).toEqual(["检索", "提炼"]);
   });
 
   it("writes global-scope roles under <home>/roles and keeps the qa guard", async () => {

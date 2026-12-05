@@ -2,11 +2,10 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { PartEnv, RoleProvider, WorkbenchChassis } from "../../core/contracts.ts";
-import { BUILTIN_ROLES, loadRolesFromDir, resolveRole, safeRoleId, saveCustomRole } from "./index.ts";
+import { BUILTIN_ROLES, clampRoleLimits, loadRolesFromDir, resolveRole, safeRoleId, saveCustomRole } from "./index.ts";
 
 /** 执行层物理封闭红线：worker / qa 无论怎么写都必须带上这四个禁问工具。 */
 const NO_ASK_GUARD = ["ask_user_question", "ask_user", "ask_question", "user_questions"];
-const MAX_RULES = 8;
 const CATEGORY_IDS = ["coordinator", "worker", "qa"] as const;
 type Category = (typeof CATEGORY_IDS)[number];
 
@@ -79,7 +78,7 @@ function buildRole(args: Record<string, unknown>, existing: RoleProvider[]): Rol
       `你是${name}${parentId ? `（继承自 ${parentId}）` : ""}，只在角色边界内完成专职任务，并通过 wb_sync / wb_submit 如实汇报。`,
     tools,
     runtime,
-    rules: (list(args.rules).length ? list(args.rules) : list(full.rules)).slice(0, MAX_RULES),
+    rules: list(args.rules).length ? list(args.rules) : list(full.rules),
     qaHint: text(args.qaHint) || text(full.qaHint) || `核验${name}的产出与边界内工具使用。`,
   };
   if (parentId) role.extends = parentId;
@@ -123,8 +122,9 @@ export function mountRoleTool(chassis: WorkbenchChassis, env: PartEnv): void {
       icon: { type: "string", description: "图标（可选）" },
       color: { type: "string", description: "主题色（可选）" },
       allowTools: { type: "array", description: "额外工具白名单（可选）" },
-      workflowSteps: { type: "array", description: "固定工作流步骤，或用 -> 分隔的字符串（可选）" },
-      promptInjection: { type: "string", description: "职责提示（可选）" },
+      workflowSteps: { type: "array", description: "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）" },
+      rules: { type: "array", description: "文本规则（可选，硬性上限 8 条，超出自动截断）" },
+      promptInjection: { type: "string", description: "职责提示（可选，硬性上限 8 行，超出自动截断）" },
       qaHint: { type: "string", description: "验收提示（可选）" },
       scope: { type: "string", description: "落盘范围 workspace（默认）| global" },
       role: { type: "object", description: "完整 role 对象（与简写字段等价，可选）" },
@@ -143,13 +143,13 @@ export function mountRoleTool(chassis: WorkbenchChassis, env: PartEnv): void {
       }
 
       if (action === "save") {
-        const role = buildRole(args, chassis.getRoles());
+        const { role, truncated } = clampRoleLimits(buildRole(args, chassis.getRoles()));
         const dir = roleDirOf(scope, env);
         const path = saveCustomRole(dir, role);
         resolveRole(role.id, [...chassis.getRoles().filter((item) => item.id !== role.id), role]);
         chassis.registerRole(role);
         chassis.emit("role.updated", { action: "save", roleId: role.id, scope, path });
-        return { ok: true, action: "save", scope, path, role: serialise(role) };
+        return { ok: true, action: "save", scope, path, role: serialise(role), truncated };
       }
 
       if (action === "delete") {

@@ -4,6 +4,11 @@ import { join } from "node:path";
 import type { PartDefinition, PartEnv, RoleProvider, WorkbenchChassis } from "../../core/contracts.ts";
 import { customRoleDirs, mountRoleTool } from "./role-tool.ts";
 const MAX_RULES = 8;
+const MAX_PROMPT_LINES = 8;
+const MAX_WORKFLOW_STEPS = 8;
+/** 上下文经济学硬预算：任何角色的文本面（提示行 / 规则条数 / 固定步骤）都不超过 8。 */
+export const ROLE_TEXT_LIMITS = { promptLines: MAX_PROMPT_LINES, rules: MAX_RULES, workflowSteps: MAX_WORKFLOW_STEPS } as const;
+export interface RoleLimitResult { role: RoleProvider; truncated: boolean }
 const CATEGORIES = ["coordinator", "worker", "qa"] as const;
 type Category = (typeof CATEGORIES)[number];
 type ToolRestriction = { deny?: string[]; allow?: string[] };
@@ -14,6 +19,30 @@ function uniq(values: Iterable<string>): string[] {
 }
 function mergeList(parent?: readonly string[], child?: readonly string[]): string[] {
   return uniq([...(parent ?? []), ...(child ?? [])]);
+}
+/**
+ * Enforce the blueprint 3.3 text budget: prompt lines, rules and fixed workflow
+ * steps are each hard-capped at eight. Returns a copy plus whether anything was cut.
+ */
+export function clampRoleLimits(role: RoleProvider): RoleLimitResult {
+  let truncated = false;
+  const promptLines = role.promptInjection.split(/\r?\n/);
+  let promptInjection = role.promptInjection;
+  if (promptLines.length > MAX_PROMPT_LINES) {
+    promptInjection = promptLines.slice(0, MAX_PROMPT_LINES).join("\n").trim();
+    truncated = true;
+  }
+  let rules = role.rules;
+  if (rules.length > MAX_RULES) {
+    rules = rules.slice(0, MAX_RULES);
+    truncated = true;
+  }
+  const result: RoleProvider = { ...role, promptInjection, rules: [...rules] };
+  if (role.workflowSteps !== undefined) {
+    result.workflowSteps = role.workflowSteps.slice(0, MAX_WORKFLOW_STEPS);
+    if (role.workflowSteps.length > MAX_WORKFLOW_STEPS) truncated = true;
+  }
+  return { role: result, truncated };
 }
 function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): RoleProvider {
   const tools: RoleProvider["tools"] = {};
@@ -41,7 +70,7 @@ function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): Role
     promptInjection: child.promptInjection,
     tools,
     runtime,
-    rules: uniq([...(parent?.rules ?? []), ...child.rules]).slice(0, MAX_RULES),
+    rules: uniq([...(parent?.rules ?? []), ...child.rules]),
     qaHint: child.qaHint,
   };
   if (child.extends) result.extends = child.extends;
@@ -49,7 +78,7 @@ function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): Role
   if (mounts.length) result.knowledgeMounts = mounts;
   const steps = child.workflowSteps ?? parent?.workflowSteps;
   if (steps !== undefined) result.workflowSteps = [...steps];
-  return result;
+  return clampRoleLimits(result).role;
 }
 function resolve(roleId: string, allRoles: RoleProvider[], trail: string[]): RoleProvider {
   const role = allRoles.find((candidate) => candidate.id === roleId);
@@ -240,7 +269,7 @@ export function loadRolesFromDir(rolesDir: string): RoleProvider[] {
     try {
       const parsed: unknown = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
       assertRole(parsed);
-      return parsed;
+      return clampRoleLimits(parsed).role;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Invalid role file "${path}": ${message}`, { cause: error });

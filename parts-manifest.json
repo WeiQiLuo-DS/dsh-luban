@@ -318,11 +318,15 @@
         },
         "workflowSteps": {
           "type": "array",
-          "description": "固定工作流步骤，或用 -> 分隔的字符串（可选）"
+          "description": "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）"
+        },
+        "rules": {
+          "type": "array",
+          "description": "文本规则（可选，硬性上限 8 条，超出自动截断）"
         },
         "promptInjection": {
           "type": "string",
-          "description": "职责提示（可选）"
+          "description": "职责提示（可选，硬性上限 8 行，超出自动截断）"
         },
         "qaHint": {
           "type": "string",
