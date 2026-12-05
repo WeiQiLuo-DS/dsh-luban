@@ -1,0 +1,14 @@
+{
+  "ticketId": "T-0009",
+  "nodeId": "isolated-workers-and-python",
+  "title": "底盘减法修复：worktree清槽、首屏与/bind保护及QA队列不抢跑",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-05T03:09:08.079Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0009/ticket.md",
+  "workDir": "<workspace>\\.worktrees\\slot-2",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-2",
+  "workerSessionId": "session-c19e556e-d0c0-42bf-a69d-0dc861a3f823",
+  "branch": "worktree/T-0009"
+}

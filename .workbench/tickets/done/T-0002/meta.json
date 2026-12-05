@@ -1,0 +1,14 @@
+{
+  "ticketId": "T-0002",
+  "nodeId": "ui-viewport-polish",
+  "title": "浮窗内容自适应铺满、一键放大还原、悬浮胶囊缩放贴边跟随与沙盘版本同步",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-02T13:24:41.043Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0002/ticket.md",
+  "workDir": "<workspace>\\.worktrees\\slot-1",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-1",
+  "workerSessionId": "session-58a72ec4-0cad-44dc-97e0-75f4f4e37502",
+  "branch": "worktree/T-0002"
+}

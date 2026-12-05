@@ -1,0 +1,18 @@
+{
+  "ticketId": "T-0010",
+  "nodeId": "tabletop-presence-and-cursors",
+  "title": "虚拟光标重塑：消幽灵落点、人话双行铭牌、QA点击波纹与点击铭牌原地插话",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-05T14:25:42.736Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0010/ticket.md",
+  "dependsOn": [
+    "T-0007"
+  ],
+  "workDir": "<workspace>\\.worktrees\\slot-4",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-4",
+  "workerSessionId": "session-1973de74-fdd9-4070-80d4-c7494862aa49",
+  "branch": "worktree/T-0010",
+  "reworkCount": 1
+}

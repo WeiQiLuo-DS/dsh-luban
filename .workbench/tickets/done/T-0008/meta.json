@@ -1,0 +1,19 @@
+{
+  "ticketId": "T-0008",
+  "nodeId": "open-source-tutorial-showcase",
+  "title": "开源示范工程脱敏固化脚本与全流程实战及外接 Harness 指南",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.368Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0008/ticket.md",
+  "dependsOn": [
+    "T-0007",
+    "T-0010"
+  ],
+  "workDir": "<workspace>\\.worktrees\\slot-5",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-5",
+  "workerSessionId": "session-2de91fcd-f8a5-4da4-accf-200b898d56c0",
+  "branch": "worktree/T-0008",
+  "reworkCount": 1
+}

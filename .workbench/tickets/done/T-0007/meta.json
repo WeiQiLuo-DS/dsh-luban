@@ -1,0 +1,18 @@
+{
+  "ticketId": "T-0007",
+  "nodeId": "client-bridge",
+  "title": "跨端大脑触手双入口浮窗与折叠活说明书 UI",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.358Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0007/ticket.md",
+  "dependsOn": [
+    "T-0006",
+    "T-0009"
+  ],
+  "workDir": "<workspace>\\.worktrees\\slot-3",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-3",
+  "workerSessionId": "session-fc60c3c1-0d26-42bd-8349-8fbd85bbe92c",
+  "branch": "worktree/T-0007"
+}

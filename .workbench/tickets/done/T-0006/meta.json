@@ -1,0 +1,18 @@
+{
+  "ticketId": "T-0006",
+  "nodeId": "role-tree-and-confinement",
+  "title": "角色工坊通电上桌：wb_role 对话建角色工具与设置面板可视化角色树",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.348Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0006/ticket.md",
+  "dependsOn": [
+    "T-0005"
+  ],
+  "branch": "worktree/T-0006",
+  "reworkCount": 1,
+  "workDir": "<workspace>\\.worktrees\\slot-1",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-1",
+  "workerSessionId": "session-31c72aa4-2a8e-4ffa-9ab1-8a5d32672717"
+}

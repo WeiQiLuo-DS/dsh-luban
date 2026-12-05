@@ -1,0 +1,14 @@
+{
+  "ticketId": "T-0004",
+  "nodeId": "client-bridge",
+  "title": "client-bridge 后端零件：外部客户端技能探测、15 行受管门铃发放与活说明书路由",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.328Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0004/ticket.md",
+  "workDir": "<workspace>\\.worktrees\\slot-2",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-2",
+  "workerSessionId": "session-151015d4-6b1c-48ea-b187-4be6bfbd8554",
+  "branch": "worktree/T-0004"
+}

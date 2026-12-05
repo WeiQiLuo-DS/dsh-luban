@@ -1,0 +1,19 @@
+{
+  "ticketId": "T-0005",
+  "nodeId": "external-acp-and-butler-loop",
+  "title": "反馈后「↗ 回到主控」一键跳转与可选自动跳回主控开关",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.338Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0005/ticket.md",
+  "reuseFrom": "T-0003",
+  "dependsOn": [
+    "T-0003",
+    "T-0004"
+  ],
+  "workDir": "<workspace>\\.worktrees\\slot-1",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-1",
+  "workerSessionId": "session-58a72ec4-0cad-44dc-97e0-75f4f4e37502",
+  "branch": "worktree/T-0005"
+}

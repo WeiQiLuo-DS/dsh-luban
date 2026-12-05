@@ -1,0 +1,15 @@
+{
+  "ticketId": "T-0003",
+  "nodeId": "living-blueprint",
+  "title": "活蓝图章节内原地折叠展开关联沙盘预览",
+  "roleId": "worker.dev",
+  "actor": "external:antigravity",
+  "createdAt": "2026-12-03T11:36:47.305Z",
+  "ticketPath": ".workbench/tickets/in-review/T-0003/ticket.md",
+  "reuseFrom": "T-0002",
+  "workDir": "<workspace>\\.worktrees\\slot-1",
+  "isolationDriver": "git-worktree",
+  "slotId": "slot-1",
+  "workerSessionId": "session-58a72ec4-0cad-44dc-97e0-75f4f4e37502",
+  "branch": "worktree/T-0003"
+}

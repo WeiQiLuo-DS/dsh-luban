@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>跨端大脑触手 · 原型沙盘 v1</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: rgba(255, 255, 255, 0.92);
+      --soft: rgba(0, 0, 0, 0.03);
+      --text: #1f2329;
+      --muted: #646a73;
+      --border: rgba(15, 23, 42, 0.12);
+      --link: #3370ff;
+      --ok: #16a34a;
+      --warn: #d97706;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #15181e;
+        --card: rgba(28, 30, 36, 0.92);
+        --soft: rgba(255, 255, 255, 0.05);
+        --text: #e6ebf5;
+        --muted: #98a2b3;
+        --border: rgba(255, 255, 255, 0.12);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 10px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+    }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+    h2 { margin: 0 0 3px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+    .muted { color: var(--muted); font-size: 11.5px; margin: 0; }
+    .btn {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .btn:hover { border-color: var(--link); }
+    .btn[data-tone="primary"] {
+      background: rgba(51, 112, 255, 0.1);
+      border-color: var(--link);
+      color: var(--link);
+      font-weight: 600;
+    }
+    .btn[data-tone="danger"] {
+      background: rgba(22, 163, 74, 0.1);
+      border-color: rgba(22, 163, 74, 0.45);
+      color: var(--ok);
+      font-weight: 600;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px; }
+    .target {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+      background: var(--soft);
+      display: grid;
+      gap: 6px;
+    }
+    .target[data-linked="true"] {
+      border-color: rgba(22, 163, 74, 0.45);
+      background: rgba(22, 163, 74, 0.05);
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .badge {
+      font-size: 10.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(22, 163, 74, 0.14); color: var(--ok); }
+    .badge.idle { background: rgba(100, 106, 115, 0.14); color: var(--muted); }
+    .badge.det { background: rgba(51, 112, 255, 0.12); color: var(--link); }
+    .path { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: var(--muted); word-break: break-all; }
+    .drawer {
+      border: 1px dashed rgba(51, 112, 255, 0.4);
+      border-radius: 9px;
+      padding: 10px;
+      background: rgba(51, 112, 255, 0.04);
+      display: grid;
+      gap: 8px;
+    }
+    pre {
+      margin: 0;
+      padding: 9px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.06);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 10.8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
+    .foot { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .toast {
+      position: fixed; right: 14px; bottom: 14px;
+      background: rgba(24, 29, 39, 0.92); color: #fff;
+      padding: 6px 12px; border-radius: 999px; font-size: 11.5px;
+      opacity: 0; transform: translateY(6px); transition: all 0.18s; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="head">
+        <div>
+          <h2>🐙 跨端大脑触手（Client Bridge） <span class="badge det">第 14 号独立零件原型</span></h2>
+          <p class="muted">让本机其他 AI 客户端（Antigravity / Claude Code / Codex）免 MCP、免反代直接遥控本 DSH 并行车间；平时 0 干扰，仅写官方 skills/ 受管 15 行门铃。</p>
+        </div>
+        <button id="toggleManual" class="btn" data-tone="primary" type="button">📖 预览内置活说明书 /manual</button>
+      </div>
+
+      <div id="targetsGrid" class="grid"></div>
+
+      <div id="manualDrawer" class="drawer" hidden>
+        <div class="row">
+          <strong style="font-size:12px;">GET /api/workbench-v2/manual（内核动态生成 · 含热插拔 Drop-in 零件）</strong>
+          <button id="copyCmd" class="btn" type="button">复制极客零安装口令</button>
+        </div>
+        <pre id="manualText"></pre>
+      </div>
+
+      <div class="foot">
+        <span class="pill">✓ 绝不静默偷写</span>
+        <span class="pill">✓ 绝不修改私有配置/二进制</span>
+        <span class="pill">✓ 受管标记校验、1键0残留收回</span>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    var TARGETS = [
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        detected: true,
+        dir: "~/.gemini/config/skills/dsh-workbench/",
+        files: "SKILL.md (<!-- dsh-workbench-v2:managed -->) + scripts/wb.mjs",
+        linked: false,
+        linkLabel: "伸出触手（连接）",
+        unlinkLabel: "已连接 · 收回触手"
+      },
+      {
+        id: "claude-code",
+        name: "Claude Code",
+        detected: false,
+        dir: "~/.claude/skills/dsh-workbench/",
+        files: "SKILL.md (<!-- dsh-workbench-v2:managed -->) + scripts/wb.mjs",
+        linked: false,
+        linkLabel: "伸出触手（连接）",
+        unlinkLabel: "已连接 · 收回触手"
+      },
+      {
+        id: "codex-cli",
+        name: "Codex CLI",
+        detected: false,
+        dir: "~/.codex/skills/dsh-workbench/",
+        files: "SKILL.md (<!-- dsh-workbench-v2:managed -->) + scripts/wb.mjs",
+        linked: false,
+        linkLabel: "伸出触手（连接）",
+        unlinkLabel: "已连接 · 收回触手"
+      },
+      {
+        id: "workspace-agents",
+        name: "当前工程通用 (.agents/skills/)",
+        detected: true,
+        dir: "<workspace>/.agents/skills/dsh-workbench/",
+        files: "SKILL.md (<!-- dsh-workbench-v2:managed -->) + scripts/wb.mjs",
+        linked: false,
+        linkLabel: "放入工程",
+        unlinkLabel: "已放入 · 收回"
+      }
+    ];
+
+    var MANUAL_MD = [
+      "# DSH Workbench v2 · 内置活说明书 (Live Kernel Manual)",
+      "- Endpoint: http://127.0.0.1:10977/api/workbench-v2 (自动从 runtime-endpoint.json 发现)",
+      "- Active Roles: coordinator | worker.dev | qa.blackbox",
+      "- Active Tools (14): wb_surface, wb_plan, wb_ticket, wb_sync, wb_vault, wb_submit, wb_review, wb_python (+ .workbench/parts/* Drop-ins)",
+      "- Panels: prototype-preview | blueprint | task-board | activity-stream",
+      "",
+      "## 外部贴身管家（档位 B）三步闭环：",
+      "1. node scripts/wb.mjs bind --workspace <dir>         # 以 external 主控身份绑定当前工程",
+      "2. node scripts/wb.mjs quick/dispatch ... --hold     # 落盘三面蓝图与依赖工单，按需 release 开闸",
+      "3. node scripts/wb.mjs watch --workspace <dir>       # 静默忽略 intermediate info，仅在全部 done(milestone) / 异常 / 人工拍板时唤醒"
+    ].join("\n");
+
+    var toastTimer = null;
+    function flash(msg) {
+      var el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2200);
+    }
+
+    function renderTargets() {
+      var grid = document.getElementById("targetsGrid");
+      grid.innerHTML = "";
+      TARGETS.forEach(function (t) {
+        var box = document.createElement("div");
+        box.className = "target";
+        box.setAttribute("data-linked", t.linked ? "true" : "false");
+
+        var top = document.createElement("div");
+        top.className = "row";
+        var left = document.createElement("div");
+        left.style.display = "flex";
+        left.style.alignItems = "center";
+        left.style.gap = "6px";
+        var title = document.createElement("strong");
+        title.textContent = t.name;
+        var badge = document.createElement("span");
+        badge.className = "badge " + (t.linked ? "ok" : t.detected ? "det" : "idle");
+        badge.textContent = t.linked ? "已连接" : (t.detected ? "已检测到本机目录" : "未检测到目录（可手动建并连接）");
+        left.appendChild(title);
+        left.appendChild(badge);
+
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.setAttribute("data-tone", t.linked ? "danger" : "primary");
+        btn.textContent = t.linked ? t.unlinkLabel : t.linkLabel;
+        btn.onclick = function () {
+          t.linked = !t.linked;
+          renderTargets();
+          flash(t.linked
+            ? ("已写入受管 15 行门铃至 " + t.dir)
+            : ("已校验受管标记并 0 残留收回 " + t.name + " 触手"));
+        };
+        top.appendChild(left);
+        top.appendChild(btn);
+
+        var path = document.createElement("div");
+        path.className = "path";
+        path.textContent = "目录：" + t.dir;
+
+        var files = document.createElement("div");
+        files.className = "path";
+        files.textContent = "写入产物：" + t.files;
+
+        box.appendChild(top);
+        box.appendChild(path);
+        box.appendChild(files);
+        grid.appendChild(box);
+      });
+    }
+
+    document.getElementById("manualText").textContent = MANUAL_MD;
+    document.getElementById("toggleManual").onclick = function () {
+      var drawer = document.getElementById("manualDrawer");
+      drawer.hidden = !drawer.hidden;
+    };
+    document.getElementById("copyCmd").onclick = function () {
+      var cmd = "运行 node scripts/wb.mjs manual 并按说明接管本机 DSH 并行车间";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(cmd).then(function () { flash("已复制零安装口令"); }, function () { flash(cmd); });
+      } else {
+        flash("零安装口令：" + cmd);
+      }
+    };
+    renderTargets();
+  </script>
+</body>
+</html>

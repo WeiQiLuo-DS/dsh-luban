@@ -1,0 +1,20 @@
+{
+  "currentVersionId": "sandbox-v1",
+  "approvedVersionId": "sandbox-v1",
+  "versions": [
+    {
+      "versionId": "sandbox-v1",
+      "filePath": "sandbox/tabletop-v2-sandbox.html",
+      "label": "已定稿原型：右下角 300px 抽屉选单 + 独立可拖缩钉住毛玻璃浮窗 + Figma 虚拟光标",
+      "registeredAt": "2026-11-28T07:26:52.750Z",
+      "approvedAt": "2026-12-03T05:05:21.690Z"
+    },
+    {
+      "versionId": "client-bridge-v1",
+      "filePath": ".workbench/preview/client-bridge-v1.html",
+      "label": "跨端触手原型 v1",
+      "registeredAt": "2026-12-02T12:44:59.338Z",
+      "approvedAt": "2026-12-03T03:53:26.224Z"
+    }
+  ]
+}
