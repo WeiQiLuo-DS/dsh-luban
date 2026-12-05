@@ -1,13 +1,71 @@
-/* Overlay composition + native settings section. */
+/* Overlay composition + native settings section + runtime lifetime (dispose / hot-swap hydration). */
 function useStoreTick() {
   var pair = useState(0);
   var tick = pair[1];
   useEffect(function () {
-    return store.subscribe(function () {
+    /* Subscribe through the live registry, not this module's store: after a hot swap the visible
+       store belongs to the newer bundle instance while this hook is still the mounted one. */
+    return attachLiveSub(function () {
       try { tick(function (v) { return (v || 0) + 1; }); } catch (e) { try { tick(1); } catch (ignored) {} }
     });
   }, []);
-  return store.get();
+  return currentStore().get();
+}
+
+/*
+ * Transient locks that must NOT cross a swap: carrying a stale "busy"/"dragging" flag into the
+ * new instance would freeze its UI until something else cleared it. Everything else in the
+ * store is user-visible state (open windows, drafts, expanded sections, popovers) and is carried
+ * over wholesale — a hand-maintained whitelist is exactly how a note draft gets dropped.
+ */
+var HOT_SWAP_SKIP_KEYS = { busyId: 1, bridgeBusy: 1, manualLoading: 1, capsuleDragging: 1, dragging: 1, resizing: 1 };
+
+/** Tear this bundle instance down without touching the DOM the new instance is about to own. */
+function disposeRuntime() {
+  if (runtimeDisposed) return true;
+  runtimeDisposed = true;
+  try { disconnectEvents(); } catch (e) {}
+  try { disarmCursorExpiry(); } catch (e) {}
+  if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
+  detachRuntimeListeners();
+  return true;
+}
+
+/** Adopt the previous instance's visible state, refresh the stylesheet, and reconnect the stream. */
+function hydrateFromHotSwap(snapshot, prevHostCtx) {
+  runtimeDisposed = false;
+  var patch = {};
+  var snap = snapshot && typeof snapshot === "object" ? snapshot : null;
+  if (snap) {
+    var keys = Object.keys(snap);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (HOT_SWAP_SKIP_KEYS[key] === 1) continue;
+      if (snap[key] === undefined) continue;
+      patch[key] = snap[key];
+    }
+  }
+  patch.catalogLoaded = true;
+  store.set(patch);
+  /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
+  if (patch.toast) {
+    if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} }
+    if (typeof setTimeout === "function") {
+      toastTimer = setTimeout(function () { store.set({ toast: null }); }, 2400);
+    }
+  } else {
+    toastTimer = null;
+  }
+  ensureStyle();
+  if (prevHostCtx && typeof prevHostCtx.get === "function") {
+    setHostContext(prevHostCtx);
+    subscribeSessions(prevHostCtx);
+  }
+  attachRuntimeListeners();
+  connectEvents();
+  loadState();
+  notifyLive();
+  return true;
 }
 
 function Overlay() {
@@ -15,31 +73,6 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      var onVisibility = function () {
-        if (document.visibilityState === "visible") { connectEvents(); loadState(); }
-      };
-      var onKeyDown = function (e) {
-        if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
-      };
-      document.addEventListener("visibilitychange", onVisibility);
-      document.addEventListener("keydown", onKeyDown);
-      return function () {
-        document.removeEventListener("visibilitychange", onVisibility);
-        document.removeEventListener("keydown", onKeyDown);
-        disconnectEvents();
-      };
-    }
-    return function () { disconnectEvents(); };
-  }, []);
-  /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
-  useEffect(function () {
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-    var onResize = function () { syncViewport(); };
-    window.addEventListener("resize", onResize);
-    return function () {
-      if (typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
-    };
   }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);

@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { computeShellHash } from "./host-config.js";
+import { readClientBundleHash } from "../core/client-bundle.ts";
 import { createWebServerHandlers } from "./web-handlers.js";
 
 const temps: string[] = [];
@@ -51,6 +53,10 @@ function poolStub(entry, state, primaryEntry = entry) {
     reloadAll: async () => {},
     setActiveClients: () => {},
     subscribeAllEvents: () => () => {},
+    emitAll: (event: string, payload: unknown) => {
+      (state.emits ??= []).push({ event, payload });
+      return 1;
+    },
   };
 }
 
@@ -219,5 +225,118 @@ describe("/bind coordinator protection", () => {
     const out = await handlers.bindProject({ sessionId: "host-live" });
     expect(out).toMatchObject({ ok: true, sessionId: "host-live" });
     expect(calls.ensure).toBe(1);
+  });
+});
+
+describe("two-tier hot swap truth (T-0011)", () => {
+  const makeLoaderDir = () => {
+    const dir = makeTemp();
+    writeFileSync(join(dir, "index.js"), "// boot shell\n", "utf8");
+    writeFileSync(join(dir, "web-handlers.js"), "// boot handlers\n", "utf8");
+    return dir;
+  };
+  const makeKernel = (hash: string) => ({ listParts: () => [], getClientBundleHash: () => hash });
+
+  it("reports boot vs disk shell fingerprints and the built bundle hash on /config", async () => {
+    const loaderDir = makeLoaderDir();
+    const bootShellHash = computeShellHash(loaderDir);
+    expect(bootShellHash).toMatch(/^[0-9a-f]{12}$/);
+
+    const entry = { workspaceDir: "/ws-shell", loader: { getKernel: () => makeKernel("abc123abc123") } };
+    const state = { activeWs: "/ws-shell", setActive: [], bind: [] };
+    const handlers = handlersFor(poolStub(entry, state), { loaderDir, bootShellHash, configPath: join(makeTemp(), "config.json") });
+
+    const clean = await handlers.getConfig();
+    expect(clean).toMatchObject({
+      shellHash: bootShellHash,
+      diskShellHash: bootShellHash,
+      shellDirty: false,
+      clientBundleHash: "abc123abc123",
+    });
+
+    // Editing the static shell on disk only becomes visible as "dirty", never as a silent success.
+    writeFileSync(join(loaderDir, "index.js"), "// changed shell\n", "utf8");
+    const dirty = await handlers.getConfig();
+    expect(dirty.diskShellHash).not.toBe(bootShellHash);
+    expect(dirty.shellDirty).toBe(true);
+    expect(dirty.clientBundleHash).toBe("abc123abc123");
+  });
+
+  it("broadcasts client.reload after a part toggle and after a config update", async () => {
+    const configPath = join(makeTemp(), "config.json");
+    const entry = { workspaceDir: "/ws-emit", loader: { getKernel: () => makeKernel("feedfacecafe") } };
+    const state = { activeWs: "/ws-emit", setActive: [], bind: [], emits: [] as Array<{ event: string; payload: Record<string, unknown> }> };
+    const handlers = handlersFor(poolStub(entry, state), { configPath });
+
+    await handlers.togglePart({ partId: "virtual-cursors", enabled: false });
+    expect(state.emits.map((e) => e.event)).toEqual(["client.reload"]);
+    expect(state.emits[0].payload).toMatchObject({
+      event: "client.reload",
+      clientBundleHash: "feedfacecafe",
+      reason: "part-toggle:virtual-cursors",
+    });
+    expect(typeof state.emits[0].payload.at).toBe("string");
+
+    await handlers.updateConfig({ maxConcurrentWorkers: 3 });
+    expect(state.emits.map((e) => e.event)).toEqual(["client.reload", "client.reload"]);
+    expect(state.emits[1].payload).toMatchObject({ reason: "config-updated", clientBundleHash: "feedfacecafe" });
+  });
+
+  it("hot-swaps on demand but refuses to fake a process restart", async () => {    const loaderDir = makeLoaderDir();
+    const bootShellHash = computeShellHash(loaderDir);
+    const entry = { workspaceDir: "/ws-reload", loader: { getKernel: () => makeKernel("0011223344ff") } };
+    const state = { activeWs: "/ws-reload", setActive: [], bind: [], emits: [] as Array<{ event: string; payload: unknown }> };
+    const handlers = handlersFor(poolStub(entry, state), { loaderDir, bootShellHash, configPath: join(makeTemp(), "config.json") });
+
+    const status = await handlers.reloadHost({ mode: "status" });
+    expect(status).toMatchObject({ ok: true, mode: "status", clientBundleHash: "0011223344ff", shellDirty: false, hotReady: true });
+
+    const hot = await handlers.reloadHost({ mode: "hot" });
+    expect(hot).toMatchObject({ ok: true, mode: "hot", clientBundleHash: "0011223344ff", broadcast: true, reached: 1 });
+    expect(state.emits.map((e) => e.event)).toEqual(["reload.status", "client.reload"]);
+
+    const restart = await handlers.reloadHost({ mode: "restart" });
+    expect(restart).toMatchObject({ ok: false, mode: "restart", needsHostReloader: true });
+    expect(String((restart as Record<string, unknown>).error)).toContain("host-reloader");
+
+    // shellDirty + auto → honest "a restart is needed, and it is not ours to do"
+    writeFileSync(join(loaderDir, "web-handlers.js"), "// rebuilt shell\n", "utf8");
+    const auto = await handlers.reloadHost({ mode: "auto" });
+    expect(auto).toMatchObject({ ok: false, mode: "auto", shellDirty: true, needsHostReloader: true });
+    expect(state.emits.filter((e) => e.event === "client.reload")).toHaveLength(1);
+  });
+
+  it("never caches the bundle hash: /config and /reload follow a hand-edited client/index.js immediately", async () => {
+    const pkgRoot = makeTemp();
+    mkdirSync(join(pkgRoot, "client"), { recursive: true });
+    const bundleFile = join(pkgRoot, "client", "index.js");
+    writeFileSync(bundleFile, 'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wb = 1;\n', "utf8");
+
+    const entry = {
+      workspaceDir: "/ws-fresh",
+      loader: { getKernel: () => ({ listParts: () => [], getClientBundleHash: () => readClientBundleHash(pkgRoot) }) },
+    };
+    const state = { activeWs: "/ws-fresh", setActive: [], bind: [], emits: [] as Array<{ event: string; payload: Record<string, unknown> }> };
+    const handlers = handlersFor(poolStub(entry, state), { configPath: join(makeTemp(), "config.json") });
+
+    const first = await handlers.getConfig();
+    expect(first.clientBundleHash).toMatch(/^[0-9a-f]{12}$/);
+    expect(first.clientBundleHash).not.toBe("aaaaaaaaaaaa");
+    expect(first.clientBundleHash).toBe(readClientBundleHash(pkgRoot));
+
+    // Hand edit on disk, no rebuild, no restart: the very next request must be fresh.
+    writeFileSync(bundleFile, `${'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wb = 1;\n'}// hand edit\n`, "utf8");
+    const second = await handlers.getConfig();
+    expect(second.clientBundleHash).not.toBe(first.clientBundleHash);
+    expect(second.clientBundleHash).toBe(readClientBundleHash(pkgRoot));
+
+    const status = await handlers.reloadHost({ mode: "status" });
+    expect(status).toMatchObject({ ok: true, mode: "status", clientBundleHash: second.clientBundleHash });
+
+    const hot = await handlers.reloadHost({ mode: "hot" });
+    expect(hot).toMatchObject({ ok: true, mode: "hot", clientBundleHash: second.clientBundleHash });
+    // The broadcast must carry the fresh hash, or the page would swap to the old target.
+    const broadcast = state.emits.filter((e) => e.event === "client.reload").pop();
+    expect(broadcast?.payload.clientBundleHash).toBe(second.clientBundleHash);
   });
 });

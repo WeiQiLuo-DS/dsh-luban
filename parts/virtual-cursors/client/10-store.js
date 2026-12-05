@@ -145,6 +145,9 @@ var store = (function () {
     state = Object.assign({}, state, patch);
     subs.slice().forEach(function (fn) { try { fn(state); } catch (e) {} });
     if (patch && Object.prototype.hasOwnProperty.call(patch, "cursors")) armCursorExpiry();
+    /* The stable slot hosts live outside this closure: wake them too, or a hot-swapped bundle
+       would update the store while the mounted hosts keep rendering the previous generation. */
+    notifyLive();
   }
   function subscribe(fn) {
     subs.push(fn);

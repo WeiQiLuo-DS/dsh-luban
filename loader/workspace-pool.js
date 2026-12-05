@@ -144,6 +144,21 @@ export function createWorkspacePool({
     return () => sseListeners.delete(listener);
   }
 
+  /** Emit one event on every live kernel (used to tell all open pages to hot-swap their UI). */
+  function emitAll(event, payload) {
+    let reached = 0;
+    for (const entry of entries.values()) {
+      try {
+        const chassis = entry.loader.getKernel()?.getChassis?.();
+        if (chassis && typeof chassis.emit === "function") {
+          chassis.emit(event, payload);
+          reached += 1;
+        }
+      } catch { /* one broken workspace must not hide the broadcast from the others */ }
+    }
+    return reached;
+  }
+
   function registerRuntimeOnAll(runtime) {
     for (const entry of entries.values()) {
       entry.loader.setBootOptions({ sessionRuntime: runtime });
@@ -188,6 +203,7 @@ export function createWorkspacePool({
     resolveEntryForUrl,
     setActiveClients,
     subscribeAllEvents,
+    emitAll,
     registerRuntimeOnAll,
     reloadAll,
     stopAll,

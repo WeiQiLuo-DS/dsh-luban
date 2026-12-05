@@ -29,6 +29,9 @@ import { virtualCursorsPart } from "../parts/virtual-cursors/index.ts";
 import { externalRouterPart, getExternalRouterHub } from "../parts/external-router/index.ts";
 import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
 import { clientBridgePart } from "../parts/client-bridge/index.ts";
+import { buildPreExecuteCursor, wrapToolResultContexts } from "./pulse-hooks.ts";
+import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
+import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 
 /** Canonical 14 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
@@ -75,6 +78,8 @@ const BRIDGE_EVENTS = [
   "dropin.changed",
   "bridge.updated",
   "role.updated",
+  "client.reload",
+  "reload.status",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -110,9 +115,15 @@ export interface WorkbenchKernel extends KernelRuntime {
     guardCtx?: ToolGuardContext,
   ) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
   collectToolResultContexts: (ctx: ToolResultContext) => Promise<string[]>;
+  /** Hot-updatable pre-execute decision (activity record + cursor payload), null when unbound. */
+  buildPreExecuteCursor: (input: PreExecuteCursorInput) => PreExecuteCursorResult | null;
+  /** Hot-updatable v4 wrapper for synthetic tool-result messages. */
+  wrapToolResultContexts: (extras: string[]) => { additionalContexts: unknown[] };
   getOrchestrator: () => ReturnType<typeof getSessionOrchestrator>;
   getBootMemory: () => Promise<string>;
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
+  /** Disk hash of the built browser bundle (drives /config and /state staleness detection). */
+  getClientBundleHash: () => string;
   refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
 }
@@ -221,6 +232,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
   };
 
   const getRoutes = (): RegisteredRoute[] => chassis.getRoutes?.() ?? [];
+  const pkgRoot = typeof config.pkgRoot === "string" ? config.pkgRoot.trim() : "";
 
   return {
     ...kernel,
@@ -252,6 +264,11 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         updateConfig: extra.updateConfig,
         bindProject: extra.bindProject,
         emitEvent: extra.emitEvent ?? ((event, payload) => chassis.emit(event, payload)),
+        // Disk truth by default: `/client-bundle.js` + `/state.clientBundleHash` follow the built
+        // artifact on disk, so no restart is needed to hand a page its newest UI code.
+        clientBundle: extra.clientBundle ?? (() => readClientBundle(pkgRoot)),
+        getClientBundleHash: extra.getClientBundleHash ?? (() => readClientBundleHash(pkgRoot)),
+        reloadHost: extra.reloadHost,
       });
     },
     confineAgent(agent, roleId) {
@@ -293,9 +310,12 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       }
       return out;
     },
+    buildPreExecuteCursor: (input) => buildPreExecuteCursor(input),
+    wrapToolResultContexts: (extras) => wrapToolResultContexts(extras),
     getOrchestrator: () => orchestrator,
     getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
+    getClientBundleHash: () => readClientBundleHash(pkgRoot),
     async refreshExternalModels(profileId) {
       const hub = getExternalRouterHub(chassis) as { refreshModels?: (id?: string) => Promise<Record<string, number>> } | undefined;
       return hub?.refreshModels ? hub.refreshModels(profileId) : {};

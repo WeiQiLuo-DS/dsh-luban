@@ -11,6 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
+      var CLIENT_BUNDLE_HASH = "4e1df4e26614";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -28,6 +29,8 @@ var URLS = {
   jumpCoordinator: API + "/jump-coordinator",
   manual: API + "/manual",
   cursor: API + "/cursor",
+  clientBundle: API + "/client-bundle.js",
+  reload: API + "/reload",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -323,6 +326,100 @@ function saveAutoJump(on) {
 function tsLabel(v) {  var d = new Date(timeOf(v, Date.now()));
   var p = function (n) { return (n < 10 ? "0" : "") + n; };
   return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+/* Live-runtime registry: one stable window-level identity that the mounted hosts re-read on every render. */
+var LIVE_RUNTIME_KEY = "__DSH_WB_LIVE_RUNTIME__";
+var PENDING_RUNTIME_KEY = "__DSH_WB_PENDING_RUNTIME__";
+var LIVE_SUBS_KEY = "__DSH_WB_LIVE_SUBS__";
+var USER_ACTIVITY_KEY = "__DSH_WB_LAST_USER_ACTIVITY_AT__";
+var LOADED_HASH_KEY = "__DSH_WB_LOADED_HASH__";
+
+function liveWindow() {
+  return typeof window !== "undefined" && window ? window : null;
+}
+
+/** The runtime installed by the newest evaluated bundle; older bundles keep rendering through it. */
+function currentRuntime() {
+  var w = liveWindow();
+  return w && w[LIVE_RUNTIME_KEY] ? w[LIVE_RUNTIME_KEY] : null;
+}
+
+/** The store that owns the visible UI: always the live runtime's, never a stale module closure. */
+function currentStore() {
+  var rt = currentRuntime();
+  return rt && rt.store ? rt.store : store;
+}
+
+/** Resolve a component from the live runtime so a hot-swapped bundle draws the new UI. */
+function currentComponent(name, fallback) {
+  var rt = currentRuntime();
+  var comp = rt ? rt[name] : null;
+  return typeof comp === "function" ? comp : fallback;
+}
+
+function liveSubs() {
+  var w = liveWindow();
+  if (!w) return null;
+  if (!Array.isArray(w[LIVE_SUBS_KEY])) w[LIVE_SUBS_KEY] = [];
+  return w[LIVE_SUBS_KEY];
+}
+
+/** Subscribe a stable host to every store change, whichever bundle instance owns the store. */
+function attachLiveSub(fn) {
+  var subs = liveSubs();
+  if (!subs || typeof fn !== "function") return function () {};
+  subs.push(fn);
+  return function () {
+    var idx = subs.indexOf(fn);
+    if (idx >= 0) subs.splice(idx, 1);
+  };
+}
+
+/** Called by every store.set(): wakes the mounted hosts without leaking module-level closures. */
+function notifyLive() {
+  var subs = liveSubs();
+  if (!subs || !subs.length) return;
+  var copy = subs.slice();
+  for (var i = 0; i < copy.length; i += 1) {
+    try { copy[i](); } catch (e) {}
+  }
+}
+
+/** Passive, throttled user-activity clock shared across bundle instances (double-idle gate input). */
+function touchUserActivity() {
+  var now = Date.now();
+  lastUserActivityAt = now;
+  var w = liveWindow();
+  if (w) w[USER_ACTIVITY_KEY] = now;
+}
+function readUserActivityAt() {
+  if (typeof lastUserActivityAt === "number" && lastUserActivityAt > 0) return lastUserActivityAt;
+  var w = liveWindow();
+  return w && typeof w[USER_ACTIVITY_KEY] === "number" ? w[USER_ACTIVITY_KEY] : 0;
+}
+
+/**
+ * The hash this page is actually running — always the server's authoritative value for the file
+ * it last loaded, not necessarily the constant embedded in that file (a hand-edited bundle keeps
+ * an old constant). Without this, a freshly swapped page would look stale against /state forever.
+ */
+function loadedHashNow() {
+  var w = liveWindow();
+  if (w && typeof w[LOADED_HASH_KEY] === "string" && w[LOADED_HASH_KEY]) return w[LOADED_HASH_KEY];
+  var rt = currentRuntime();
+  if (rt && typeof rt.loadedHash === "string" && rt.loadedHash) return rt.loadedHash;
+  return typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "";
+}
+function setLoadedHash(hash) {
+  var h = typeof hash === "string" ? hash.trim() : "";
+  if (!h) return "";
+  var w = liveWindow();
+  if (w) w[LOADED_HASH_KEY] = h;
+  if (typeof hotSwapState === "object" && hotSwapState) hotSwapState.loadedHash = h;
+  var rt = currentRuntime();
+  if (rt) rt.loadedHash = h;
+  return h;
 }
 
 /* Injected stylesheet: glass panels, 300px drawer, cursors, toast. Inline <style> only (no eval). */
@@ -672,6 +769,9 @@ var store = (function () {
     state = Object.assign({}, state, patch);
     subs.slice().forEach(function (fn) { try { fn(state); } catch (e) {} });
     if (patch && Object.prototype.hasOwnProperty.call(patch, "cursors")) armCursorExpiry();
+    /* The stable slot hosts live outside this closure: wake them too, or a hot-swapped bundle
+       would update the store while the mounted hosts keep rendering the previous generation. */
+    notifyLive();
   }
   function subscribe(fn) {
     subs.push(fn);
@@ -845,7 +945,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated",
+  "bridge.updated", "client.reload", "reload.status",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -1007,6 +1107,8 @@ function loadState() {
     }
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
+    /* Disk truth beats an optimistic local bundle: if the running page is stale, swap it in place. */
+    if (typeof b.clientBundleHash === "string" && b.clientBundleHash) maybeHotSwapFromState(b.clientBundleHash);
   }).catch(function () { store.set({ catalogLoaded: true }); });
 }
 function loadParts() {
@@ -1120,6 +1222,7 @@ function connectEvents() {
         if (eventName && parsed && typeof parsed === "object" && !parsed.event) parsed = Object.assign({ event: eventName }, parsed);
         store.ingest(parsed);
         var evType = eventName || (parsed && parsed.event) || "";
+        if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };
@@ -3292,16 +3395,74 @@ function cursorLayer(state) {
   return h("div", { className: "wb-cursors", "data-cursor-layer": "true" }, items);
 }
 
-/* Overlay composition + native settings section. */
+/* Overlay composition + native settings section + runtime lifetime (dispose / hot-swap hydration). */
 function useStoreTick() {
   var pair = useState(0);
   var tick = pair[1];
   useEffect(function () {
-    return store.subscribe(function () {
+    /* Subscribe through the live registry, not this module's store: after a hot swap the visible
+       store belongs to the newer bundle instance while this hook is still the mounted one. */
+    return attachLiveSub(function () {
       try { tick(function (v) { return (v || 0) + 1; }); } catch (e) { try { tick(1); } catch (ignored) {} }
     });
   }, []);
-  return store.get();
+  return currentStore().get();
+}
+
+/*
+ * Transient locks that must NOT cross a swap: carrying a stale "busy"/"dragging" flag into the
+ * new instance would freeze its UI until something else cleared it. Everything else in the
+ * store is user-visible state (open windows, drafts, expanded sections, popovers) and is carried
+ * over wholesale — a hand-maintained whitelist is exactly how a note draft gets dropped.
+ */
+var HOT_SWAP_SKIP_KEYS = { busyId: 1, bridgeBusy: 1, manualLoading: 1, capsuleDragging: 1, dragging: 1, resizing: 1 };
+
+/** Tear this bundle instance down without touching the DOM the new instance is about to own. */
+function disposeRuntime() {
+  if (runtimeDisposed) return true;
+  runtimeDisposed = true;
+  try { disconnectEvents(); } catch (e) {}
+  try { disarmCursorExpiry(); } catch (e) {}
+  if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
+  detachRuntimeListeners();
+  return true;
+}
+
+/** Adopt the previous instance's visible state, refresh the stylesheet, and reconnect the stream. */
+function hydrateFromHotSwap(snapshot, prevHostCtx) {
+  runtimeDisposed = false;
+  var patch = {};
+  var snap = snapshot && typeof snapshot === "object" ? snapshot : null;
+  if (snap) {
+    var keys = Object.keys(snap);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (HOT_SWAP_SKIP_KEYS[key] === 1) continue;
+      if (snap[key] === undefined) continue;
+      patch[key] = snap[key];
+    }
+  }
+  patch.catalogLoaded = true;
+  store.set(patch);
+  /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
+  if (patch.toast) {
+    if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} }
+    if (typeof setTimeout === "function") {
+      toastTimer = setTimeout(function () { store.set({ toast: null }); }, 2400);
+    }
+  } else {
+    toastTimer = null;
+  }
+  ensureStyle();
+  if (prevHostCtx && typeof prevHostCtx.get === "function") {
+    setHostContext(prevHostCtx);
+    subscribeSessions(prevHostCtx);
+  }
+  attachRuntimeListeners();
+  connectEvents();
+  loadState();
+  notifyLive();
+  return true;
 }
 
 function Overlay() {
@@ -3309,31 +3470,6 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      var onVisibility = function () {
-        if (document.visibilityState === "visible") { connectEvents(); loadState(); }
-      };
-      var onKeyDown = function (e) {
-        if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
-      };
-      document.addEventListener("visibilitychange", onVisibility);
-      document.addEventListener("keydown", onKeyDown);
-      return function () {
-        document.removeEventListener("visibilitychange", onVisibility);
-        document.removeEventListener("keydown", onKeyDown);
-        disconnectEvents();
-      };
-    }
-    return function () { disconnectEvents(); };
-  }, []);
-  /* Window resize / OS maximize: capsule keeps its edge, maximized panels re-fill, others re-clamp. */
-  useEffect(function () {
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-    var onResize = function () { syncViewport(); };
-    window.addEventListener("resize", onResize);
-    return function () {
-      if (typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
-    };
   }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
@@ -3362,10 +3498,229 @@ function SettingsSection() {
     controlsBody(state, true));
 }
 
+/* Hot-swap driver + stable slot hosts: 0-close, 0-flash, 0-lost-keystroke in-place bundle replacement. */
+var lastUserActivityAt = Date.now();
+var lastActivityWriteAt = 0;
+var runtimeListeners = [];
+var listenersAttached = false;
+var runtimeDisposed = false;
+var hotSwapState = { busy: false, attempted: {}, failures: {}, lastError: "", lastSwappedAt: 0, loadedHash: "" };
+
+/* ---- passive user-activity clock (throttled: never more than one write per 500ms) ---- */
+function markUserActivity() {
+  var now = Date.now();
+  lastUserActivityAt = now;
+  if (now - lastActivityWriteAt < 500) return;
+  lastActivityWriteAt = now;
+  var w = liveWindow();
+  if (w) w[USER_ACTIVITY_KEY] = now;
+}
+
+/* ---- runtime lifetime: listeners live as long as this bundle instance, not as long as React ---- */
+function onRuntimeVisibility() {
+  if (typeof document !== "undefined" && document.visibilityState === "visible") {
+    connectEvents();
+    loadState();
+  }
+}
+function onRuntimeKeyDown(e) {
+  markUserActivity();
+  if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
+}
+function onRuntimeResize() {
+  syncViewport();
+}
+function attachRuntimeListeners() {
+  if (listenersAttached) return;
+  listenersAttached = true;
+  var add = function (target, name, fn, opts) {
+    if (!target || typeof target.addEventListener !== "function") return;
+    try { target.addEventListener(name, fn, opts); runtimeListeners.push([target, name, fn, opts]); } catch (e) {}
+  };
+  add(typeof document !== "undefined" ? document : null, "visibilitychange", onRuntimeVisibility);
+  add(typeof document !== "undefined" ? document : null, "keydown", onRuntimeKeyDown);
+  add(typeof document !== "undefined" ? document : null, "pointerdown", markUserActivity, { passive: true });
+  add(typeof window !== "undefined" ? window : null, "resize", onRuntimeResize);
+  add(typeof window !== "undefined" ? window : null, "keydown", markUserActivity, { passive: true });
+  add(typeof window !== "undefined" ? window : null, "wheel", markUserActivity, { passive: true });
+}
+function detachRuntimeListeners() {
+  listenersAttached = false;
+  var list = runtimeListeners;
+  runtimeListeners = [];
+  for (var i = 0; i < list.length; i += 1) {
+    var target = list[i][0];
+    try {
+      if (target && typeof target.removeEventListener === "function") target.removeEventListener(list[i][1], list[i][2], list[i][3]);
+    } catch (e) {}
+  }
+}
+
+/* ---- the window-visible identity of this bundle instance ---- */
+function runtimeRecord() {
+  return {
+    hash: typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "",
+    loadedHash: loadedHashNow(),
+    store: store,
+    getState: function () { return store.get(); },
+    getHostContext: function () { return hostCtx; },
+    hostCtx: hostCtx,
+    Overlay: Overlay,
+    SettingsSection: SettingsSection,
+    loadState: loadState,
+    loadParts: loadParts,
+    connectEvents: connectEvents,
+    disconnectEvents: disconnectEvents,
+    disposeRuntime: disposeRuntime,
+    hydrateFromHotSwap: hydrateFromHotSwap,
+    lastUserActivityAt: function () { return readUserActivityAt(); },
+    installedAt: Date.now(),
+  };
+}
+/** First evaluation becomes live; a later evaluation parks itself as pending until promoted. */
+function installRuntimeRecord() {
+  var w = liveWindow();
+  var rec = runtimeRecord();
+  if (!w) return rec;
+  if (!w[LIVE_RUNTIME_KEY]) {
+    w[LIVE_RUNTIME_KEY] = rec;
+    return rec;
+  }
+  w[PENDING_RUNTIME_KEY] = rec;
+  return rec;
+}
+
+/* ---- stale detection: only a real, different, not-yet-successful hash triggers a swap ---- */
+function needsHotSwap(hash) {
+  var target = typeof hash === "string" ? hash.trim() : "";
+  if (!target) return false;
+  /* Compare against the hash of the file we last loaded (server-authoritative), so a hand-edited
+     bundle whose embedded constant is older than its content cannot loop forever. */
+  if (target === loadedHashNow()) return false;
+  if (target === (typeof CLIENT_BUNDLE_HASH === "string" ? CLIENT_BUNDLE_HASH : "")) return false;
+  if (hotSwapState.busy) return false;
+  if (hotSwapState.attempted[target]) return false;
+  return true;
+}
+
+/** Evaluate a freshly fetched bundle in the page's global scope, capturing its registration. */
+function evaluateBundleSource(text, requireFn) {
+  var w = liveWindow();
+  var loader = w && w.__ModuleLoader__ ? w.__ModuleLoader__ : null;
+  if (!loader || typeof loader.load !== "function") throw new Error("__ModuleLoader__.load 不可用");
+  var original = loader.load;
+  var captured = null;
+  loader.load = function (reg) {
+    if (reg && typeof reg.factory === "function") captured = reg;
+    return undefined;
+  };
+  try {
+    var run = eval;
+    run(String(text));
+  } finally {
+    loader.load = original;
+  }
+  if (!captured) throw new Error("新界面包未通过 __ModuleLoader__.load 注册");
+  return captured.factory(requireFn);
+}
+
+/** Swap the live runtime: dispose the old instance, hydrate the new one from its snapshot, promote it. */
+function swapBundle(text, targetHash) {
+  var prev = currentRuntime();
+  var snapshot = prev && prev.store ? prev.store.get() : store.get();
+  var prevCtx = prev && typeof prev.getHostContext === "function" ? prev.getHostContext() : prev ? prev.hostCtx : null;
+  var mod = evaluateBundleSource(text, require);
+  var w = liveWindow();
+  var next = w && w[PENDING_RUNTIME_KEY] ? w[PENDING_RUNTIME_KEY] : null;
+  if (!next) {
+    var internals = mod && mod.__internals ? mod.__internals : null;
+    next = internals && typeof internals.installRuntimeRecord === "function" ? internals.installRuntimeRecord() : null;
+  }
+  if (!next) throw new Error("新界面包未暴露运行态");
+  if (prev && typeof prev.disposeRuntime === "function") {
+    try { prev.disposeRuntime(); } catch (e) {}
+  }
+  /* Promote before hydrating: hydration touches the store and must already be the visible one. */
+  if (w) {
+    w[LIVE_RUNTIME_KEY] = next;
+    w[PENDING_RUNTIME_KEY] = null;
+  }
+  /* Stamp the server hash BEFORE hydration: its loadState() re-checks /state, and a stale stamp
+     would make the page consider itself outdated in the same tick and swap again. */
+  setLoadedHash(targetHash);
+  next.hydrateFromHotSwap(snapshot, prevCtx);
+  notifyLive();
+  hotSwapState.lastSwappedAt = Date.now();
+  return next;
+}
+
+/** Ask the backend for the newest bundle and swap it in; never throws into an SSE handler. */
+function requestHotSwap(hash) {
+  if (!needsHotSwap(hash)) return Promise.resolve(false);
+  var target = String(hash).trim();
+  var loadedTargetHash = target;
+  hotSwapState.busy = true;
+  hotSwapState.attempted[target] = true;
+  if (typeof fetch !== "function") {
+    hotSwapState.busy = false;
+    return Promise.resolve(false);
+  }
+  return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store" })
+    .then(function (res) {
+      if (!res || !res.ok) throw new Error("HTTP " + (res ? res.status : "?"));
+      /* The server's canonical hash wins over the constant baked into the file: a hand-edited
+         bundle keeps an older constant, and trusting it would re-trigger the same swap forever. */
+      var headerHash = "";
+      try {
+        headerHash = res.headers && typeof res.headers.get === "function"
+          ? String(res.headers.get("x-workbench-client-hash") || "").trim()
+          : "";
+      } catch (e) { headerHash = ""; }
+      loadedTargetHash = headerHash || target;
+      return res.text();
+    })
+    .then(function (text) {
+      swapBundle(String(text || ""), loadedTargetHash);
+      hotSwapState.failures[target] = 0;
+      hotSwapState.busy = false;
+      return true;
+    })
+    .catch(function (err) {
+      hotSwapState.busy = false;
+      hotSwapState.lastError = String((err && err.message) || err);
+      var tries = (hotSwapState.failures[target] || 0) + 1;
+      hotSwapState.failures[target] = tries;
+      /* Allow a later event to retry a transient failure, but never spin on a broken bundle. */
+      if (tries < 2) delete hotSwapState.attempted[target];
+      try { currentStore().set({ notice: "界面热更新失败，继续使用当前版本：" + hotSwapState.lastError }); } catch (e) {}
+      return false;
+    });
+}
+
+/** One SSE/state hint can carry the hash as either clientBundleHash or hash. */
+function maybeHotSwapFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return;
+  var hash = payload.clientBundleHash || payload.hash || "";
+  if (needsHotSwap(hash)) void requestHotSwap(hash);
+}
+function maybeHotSwapFromState(stateHash) {
+  if (needsHotSwap(stateHash)) void requestHotSwap(stateHash);
+}
+
+/* ---- stable slot hosts: registered once, render the live runtime's view without adding a level ---- */
+function OverlayHost() {
+  return currentComponent("Overlay", Overlay)();
+}
+
+function SettingsHost() {
+  return currentComponent("SettingsSection", SettingsSection)();
+}
+
 /* Entry fragment (concatenated last): slot wiring + public module surface. */
 function apply(ctx) {
   ensureStyle();
   setHostContext(ctx);
+  attachRuntimeListeners();
   var slots = ctx && ctx.slots;
   if (!slots && ctx && typeof ctx.get === "function") {
     try { slots = ctx.get("slots"); } catch (e) { slots = null; }
@@ -3375,14 +3730,16 @@ function apply(ctx) {
   if (!slots || typeof slots.inject !== "function") return;
   var hasReg = typeof slots.register === "function";
   try {
+    /* Stable hosts: they never unmount and always delegate to window.__DSH_WB_LIVE_RUNTIME__,
+       so a rebuilt bundle can replace the whole UI without re-registering into the host slot. */
     var overlay = hasReg
       ? slots.inject("shell.overlay", function () {
-        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 工作台"; } }, Overlay);
+        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 工作台"; } }, OverlayHost);
       })
-      : slots.inject("shell.overlay", Overlay);
+      : slots.inject("shell.overlay", OverlayHost);
     if (hasReg) {
       slots.inject("settings.section", function () {
-        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "工作台"; } }, SettingsSection);
+        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "工作台"; } }, SettingsHost);
       });
     }
     return overlay;
@@ -3392,12 +3749,24 @@ function apply(ctx) {
 }
 
 var module = { exports: {} };
+var installedRuntime = installRuntimeRecord();
 module.exports = {
   name: "dsh-workbench-v2",
   inject: ["slots"],
   apply: apply,
   __internals: {
+    CLIENT_BUNDLE_HASH: CLIENT_BUNDLE_HASH,
     Overlay: Overlay, SettingsSection: SettingsSection,
+    OverlayHost: OverlayHost, SettingsHost: SettingsHost,
+    disposeRuntime: disposeRuntime, hydrateFromHotSwap: hydrateFromHotSwap,
+    installRuntimeRecord: installRuntimeRecord, runtimeRecord: runtimeRecord,
+    requestHotSwap: requestHotSwap, needsHotSwap: needsHotSwap, maybeHotSwapFromPayload: maybeHotSwapFromPayload,
+    maybeHotSwapFromState: maybeHotSwapFromState, swapBundle: swapBundle,
+    currentRuntime: currentRuntime, currentStore: currentStore, notifyLive: notifyLive,
+    attachLiveSub: attachLiveSub, readUserActivityAt: readUserActivityAt, markUserActivity: markUserActivity,
+    loadedHashNow: loadedHashNow, setLoadedHash: setLoadedHash,
+    attachRuntimeListeners: attachRuntimeListeners, detachRuntimeListeners: detachRuntimeListeners,
+    runtime: installedRuntime, hotSwapState: hotSwapState,
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,

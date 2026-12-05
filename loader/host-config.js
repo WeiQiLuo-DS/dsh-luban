@@ -1,8 +1,8 @@
 /**
  * DSH home/config persistence, manifest tool loading, and native sessionController adapter.
  */
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID, createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,24 @@ export function resolveWorkbenchHome(explicitHome, env = process.env) {
   const fromEnv = env.DSH_WORKBENCH_HOME?.trim();
   if (fromEnv) return resolve(fromEnv);
   return join(resolveDshRoot(env), "workbench-v2");
+}
+
+/**
+ * Concatenated sha256 of every `loader/*.js` file: the static shell fingerprint.
+ * A disk value that differs from the boot-time value means only a restart can pick it up.
+ */
+export function computeShellHash(loaderDir) {
+  if (typeof loaderDir !== "string" || !loaderDir.trim() || !existsSync(loaderDir)) return "";
+  try {
+    const files = readdirSync(loaderDir)
+      .filter((name) => name.endsWith(".js") && !name.includes(".test."))
+      .sort();
+    const parts = files.map((name) => `${name}\n${readFileSync(join(loaderDir, name), "utf8").replace(/\r\n/g, "\n")}`);
+    if (!parts.length) return "";
+    return createHash("sha256").update(parts.join("\n"), "utf8").digest("hex").slice(0, 12);
+  } catch {
+    return "";
+  }
 }
 
 export async function loadDefineTool() {

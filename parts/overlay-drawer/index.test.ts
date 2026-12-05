@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   PanelProvider,
@@ -5,6 +8,7 @@ import type {
   WorkbenchChassis,
   WorkbenchToolDef,
 } from "../../core/contracts.ts";
+import { readClientBundle, readClientBundleHash } from "../../core/client-bundle.ts";
 import {
   API_PREFIX,
   CORE_PANELS,
@@ -92,6 +96,16 @@ const pluginPanel: PanelProvider = {
 
 afterEach(() => {
   // Every test builds isolated in-memory state; no timers or files to clean up.
+});
+
+const diskTemps: string[] = [];
+const makeDiskTemp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-bridge-"));
+  diskTemps.push(dir);
+  return dir;
+};
+afterEach(() => {
+  while (diskTemps.length > 0) rmSync(diskTemps.pop()!, { recursive: true, force: true });
 });
 
 describe("core panels and semantic catalog", () => {
@@ -383,6 +397,8 @@ describe("webServer bridge", () => {
       `${API_PREFIX}/bind`,
       `${API_PREFIX}/tool`,
       `${API_PREFIX}/cursor`,
+      `${API_PREFIX}/client-bundle.js`,
+      `${API_PREFIX}/reload`,
     ]);
     expect(host.registered.every((route) => route.kind === "exact")).toBe(true);
     expect(host.taps).toHaveLength(1);
@@ -622,6 +638,151 @@ describe("webServer bridge", () => {
     expect(whSrc).not.toContain('"external:antigravity"');
 
     abort.abort();
+    bridge.dispose();
+  });
+});
+
+describe("two-tier hot swap bridge (T-0011)", () => {
+  const BUNDLE = 'var CLIENT_BUNDLE_HASH = "abcdef123456";\nwindow.__x = 1;\n';
+
+  it("serves GET /client-bundle.js as no-store JS and reports the same disk hash on /state", async () => {
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      clientBundle: () => ({ source: BUNDLE, hash: "abcdef123456" }),
+      getClientBundleHash: () => "abcdef123456",
+    });
+
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/client-bundle.js`)!(
+      request("GET", `${API_PREFIX}/client-bundle.js`),
+      res.res,
+    );
+    expect(res.res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/javascript; charset=utf-8");
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.headers["x-workbench-client-hash"]).toBe("abcdef123456");
+    expect(res.body()).toContain('var CLIENT_BUNDLE_HASH = "abcdef123456";');
+    expect(res.ended()).toBe(true);
+
+    // /state carries the same disk truth so a stale page can notice on its own.
+    const state = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), state.res);
+    expect(JSON.parse(state.body())).toMatchObject({ clientBundleHash: "abcdef123456" });
+
+    const wrongMethod = makeResponse();
+    await host.routes.get(`${API_PREFIX}/client-bundle.js`)!(
+      request("POST", `${API_PREFIX}/client-bundle.js`),
+      wrongMethod.res,
+    );
+    expect(wrongMethod.res.statusCode).toBe(405);
+    expect(wrongMethod.headers["allow"]).toBe("GET");
+    bridge.dispose();
+  });
+
+  it("answers an unbuilt bundle with an honest 404 instead of an empty 200", async () => {
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, makeDeps(new AbortController().signal).deps);
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/client-bundle.js`)!(
+      request("GET", `${API_PREFIX}/client-bundle.js`),
+      res.res,
+    );
+    expect(res.res.statusCode).toBe(404);
+    expect(JSON.parse(res.body()).error).toMatch(/not built/);
+
+    // Without a hash provider /state simply omits the field — never invents one.
+    const state = makeResponse();
+    await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), state.res);
+    expect(JSON.parse(state.body()).clientBundleHash).toBeUndefined();
+    bridge.dispose();
+  });
+
+  it("routes POST /reload to the host entry and streams both reload events", async () => {    const host = makeRouteHost();
+    const seen: Array<Record<string, unknown>> = [];
+    const names: string[] = [];
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      onEvent: (name: string, fn: (payload: unknown) => void) => {
+        names.push(name);
+        listeners.set(name, fn);
+        return () => listeners.delete(name);
+      },
+      reloadHost: (body) => {
+        seen.push(body);
+        return { ok: true, mode: body.mode };
+      },
+    });
+
+    const events = makeResponse();
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events`), events.res);
+    expect(names).toEqual(expect.arrayContaining(["client.reload", "reload.status"]));
+
+    const res = makeResponse();
+    await host.routes.get(`${API_PREFIX}/reload`)!(
+      request("POST", `${API_PREFIX}/reload`, { mode: "hot" }),
+      res.res,
+    );
+    expect(JSON.parse(res.body())).toEqual({ ok: true, mode: "hot" });
+    expect(seen).toEqual([{ mode: "hot" }]);
+
+    listeners.get("client.reload")!({ event: "client.reload", clientBundleHash: "abcdef123456", at: "t0" });
+    listeners.get("reload.status")!({ event: "reload.status", shellDirty: false });
+    expect(events.body()).toContain("event: client.reload");
+    expect(events.body()).toContain('"clientBundleHash":"abcdef123456"');
+    expect(events.body()).toContain("event: reload.status");
+    bridge.dispose();
+  });
+
+  it("re-reads client/index.js from disk on every request, so a hand edit changes /state and the served hash", async () => {
+    const pkgRoot = makeDiskTemp();
+    mkdirSync(join(pkgRoot, "client"), { recursive: true });
+    const file = join(pkgRoot, "client", "index.js");
+    // A built-looking artifact: the constant is already here, but it is NOT what we report.
+    writeFileSync(file, 'var CLIENT_BUNDLE_HASH = "aaaaaaaaaaaa";\nwindow.__wbProbe = 1;\n', "utf8");
+
+    const host = makeRouteHost();
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      clientBundle: () => readClientBundle(pkgRoot),
+      getClientBundleHash: () => readClientBundleHash(pkgRoot),
+    });
+
+    const snapshot = async () => {
+      const state = makeResponse();
+      await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state`), state.res);
+      const bundle = makeResponse();
+      await host.routes.get(`${API_PREFIX}/client-bundle.js`)!(
+        request("GET", `${API_PREFIX}/client-bundle.js`),
+        bundle.res,
+      );
+      return {
+        stateHash: JSON.parse(state.body()).clientBundleHash as string,
+        header: bundle.headers["x-workbench-client-hash"],
+        body: bundle.body(),
+      };
+    };
+
+    const first = await snapshot();
+    // The hash is the content digest, not the stale constant baked into the file.
+    expect(first.stateHash).toMatch(/^[0-9a-f]{12}$/);
+    expect(first.stateHash).not.toBe("aaaaaaaaaaaa");
+    expect(first.header).toBe(first.stateHash);
+    expect(first.body).toContain("__wbProbe");
+
+    // Hand edit the artifact on disk (no rebuild): every endpoint must agree on the new content.
+    writeFileSync(file, `${first.body}\n// hand edit without rebuilding\n`, "utf8");
+    const second = await snapshot();
+    expect(second.stateHash).not.toBe(first.stateHash);
+    expect(second.header).toBe(second.stateHash);
+    expect(second.body).toContain("hand edit without rebuilding");
+
+    // Line-ending churn must not look like a content change.
+    writeFileSync(file, second.body.replace(/\n/g, "\r\n"), "utf8");
+    const third = await snapshot();
+    expect(third.stateHash).toBe(second.stateHash);
+    expect(third.header).toBe(second.stateHash);
     bridge.dispose();
   });
 });

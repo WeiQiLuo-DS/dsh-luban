@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import { Script, runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import type { PanelProvider, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
-import { bundleClientSource } from "./client/bundle.mjs";
+import { computeClientBundleHash } from "../../core/client-bundle.ts";
+import { bundleClientSource, clientBundleArtifact, readBundleHash } from "./client/bundle.mjs";
 import {
   CURSOR_TTL_MS,
   CursorTracker,
@@ -279,6 +280,15 @@ type Internals = {
   submitCursorPop: (cursor: Record<string, unknown>) => void;
   cursorPoint: (payload: Record<string, unknown>) => Promise<unknown>;
   disconnectEvents: () => void;
+  CLIENT_BUNDLE_HASH: string;
+  disposeRuntime: () => boolean;
+  hydrateFromHotSwap: (snapshot: Record<string, unknown> | null, prevHostCtx?: unknown) => boolean;
+  needsHotSwap: (hash: string) => boolean;
+  requestHotSwap: (hash: string) => Promise<boolean>;
+  readUserActivityAt: () => number;
+  loadedHashNow: () => string;
+  setLoadedHash: (hash: string) => string;
+  hotSwapState: { busy: boolean; attempted: Record<string, boolean>; lastError: string; lastSwappedAt: number; loadedHash: string };
   toggleInlinePreview: (secKey: string) => void;
   setHostContext: (ctx: Record<string, unknown>) => void;
   toggleAutoJumpCoordinator: (force?: boolean) => boolean;
@@ -839,6 +849,254 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(stageBText).toContain("▶ 全部开闸 (1)");
     expect(stageBText).toContain("⏳ 等 T-0001");
     expect(stageBText).toContain("Cookie or JWT?");
+  });
+});
+
+describe("in-place 0.1s bundle hot swap (T-0011)", () => {
+  const swapHarness = () => {
+    const artifact = clientBundleArtifact();
+    const nextHash = "ffffffffffff";
+    const nextSource = artifact.source.replace(
+      /var CLIENT_BUNDLE_HASH = "[0-9a-f]{12}";/,
+      `var CLIENT_BUNDLE_HASH = "${nextHash}";`,
+    );
+    expect(nextSource).not.toBe(artifact.source);
+    const staleStyle = { id: "dsh-workbench-v2-style", textContent: "" };
+    const loaded = mountOverlay({
+      existingStyle: staleStyle,
+      fetchImpl: ((url: string) => {
+        if (url.includes("/client-bundle.js")) {
+          return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(nextSource) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ workspaceDir: "/ws-hot" }), text: () => Promise.resolve("") });
+      }) as never,
+    });
+    return { loaded, artifact, nextHash, staleStyle };
+  };
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("carries a hash that matches its own source and exposes the hot-swap controls", () => {
+    const artifact = clientBundleArtifact();
+    expect(artifact.hash).toMatch(/^[0-9a-f]{12}$/);
+    expect(readBundleHash(artifact.source)).toBe(artifact.hash);
+    expect(artifact.source).toContain(`var CLIENT_BUNDLE_HASH = "${artifact.hash}";`);
+    // Build and backend must agree byte-for-byte: same normalization, same digest.
+    expect(computeClientBundleHash(artifact.source)).toBe(artifact.hash);
+    const lfSource = artifact.source.replace(/\r\n/g, "\n");
+    expect(computeClientBundleHash(lfSource.replace(/\n/g, "\r\n"))).toBe(artifact.hash);
+    expect(computeClientBundleHash(`${artifact.source}\n// hand edit`)).not.toBe(artifact.hash);
+
+    const { loaded } = swapHarness();
+    const internals = loaded.internals;
+    expect(internals.CLIENT_BUNDLE_HASH).toBe(artifact.hash);
+    expect(typeof internals.disposeRuntime).toBe("function");
+    expect(typeof internals.hydrateFromHotSwap).toBe("function");
+    // the running bundle never swaps to itself
+    expect(internals.needsHotSwap(artifact.hash)).toBe(false);
+    expect(internals.needsHotSwap("")).toBe(false);
+    expect(internals.loadedHashNow()).toBe(artifact.hash);
+  });
+
+  it("adopts the server hash on swap, so a stale embedded constant cannot loop", async () => {
+    const artifact = clientBundleArtifact();
+    const serverHash = "beefcafebabe";
+    expect(serverHash).not.toBe(artifact.hash);
+    const fetchCalls: string[] = [];
+    // The served file still declares the OLD constant, exactly like a hand-edited (unrebuilt) artifact.
+    const loaded = mountOverlay({
+      fetchImpl: ((url: string) => {
+        fetchCalls.push(url);
+        if (url.includes("/client-bundle.js")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: (name: string) => (name.toLowerCase() === "x-workbench-client-hash" ? serverHash : null) },
+            text: () => Promise.resolve(artifact.source),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ workspaceDir: "/ws-stale", clientBundleHash: serverHash }),
+          text: () => Promise.resolve(""),
+        });
+      }) as never,
+    });
+    const internals = loaded.internals;
+
+    // /state says the page is stale -> it fetches and swaps itself.
+    internals.loadState();
+    await flush();
+    await flush();
+
+    const live = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(live.hash).toBe(artifact.hash); // the served file's own constant is stale…
+    expect(internals.loadedHashNow()).toBe(serverHash); // …but the server hash is what we run
+    expect(loaded.windowObj.__DSH_WB_LOADED_HASH__).toBe(serverHash);
+    expect(internals.needsHotSwap(serverHash)).toBe(false);
+    const bundleFetches = () => fetchCalls.filter((url) => url.includes("/client-bundle.js")).length;
+    expect(bundleFetches()).toBe(1);
+
+    // A further /state refresh with the same hash must not fetch or swap again.
+    internals.loadState();
+    await flush();
+    await flush();
+    expect(bundleFetches()).toBe(1);
+    expect((loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__).toBe(live);
+  });
+
+  it("swaps on a real SSE client.reload: old dispose runs, panels survive, style refreshes, SSE reconnects", async () => {
+    const { loaded, nextHash, staleStyle } = swapHarness();
+    const internals = loaded.internals;
+    internals.openPanel("blueprint", { pinned: true });
+    const rect = internals.store.get().panels.blueprint.rect;
+    internals.store.set({ drawerOpen: true, selectedPreviewId: "v1" });
+
+    const live = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(live.hash).toBe(internals.CLIENT_BUNDLE_HASH);
+    // Wrap the real teardown instead of replacing it: the swap must both call it and let it work.
+    const realDispose = live.disposeRuntime;
+    const disposeSpy = vi.fn(() => realDispose());
+    live.disposeRuntime = disposeSpy;
+    const oldEvents = loaded.FakeEventSource.last!;
+    const urlsBefore = loaded.urls.length;
+
+    // Simulate a rebuild landing on disk: the backend broadcasts, the page self-heals.
+    staleStyle.textContent = "/* stale css */";
+    loaded.FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ event: "client.reload", clientBundleHash: nextHash, at: new Date().toISOString() }),
+    });
+    await flush();
+    await flush();
+
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    const next = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(next).not.toBe(live);
+    expect(next.hash).toBe(nextHash);
+    // open windows, draft state and preview selection are inherited instead of closed or lost
+    expect(next.store.get().panels.blueprint.rect).toEqual(rect);
+    expect(next.store.get().panels.blueprint.pinned).toBe(true);
+    expect(next.store.get().drawerOpen).toBe(true);
+    expect(next.store.get().selectedPreviewId).toBe("v1");
+    // stylesheet refreshed in place, old stream closed, new stream opened
+    expect(staleStyle.textContent).toContain(".dsh-wb-root{");
+    expect(oldEvents.close).toHaveBeenCalled();
+    expect(loaded.urls.length).toBeGreaterThan(urlsBefore);
+    expect(loaded.fetchCalls.some((call) => call.url.includes("/client-bundle.js?v="))).toBe(true);
+
+    // the stable slot component now renders the new generation through the same tree
+    const tree = loaded.tree();
+    expect(find(tree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeDefined();
+    expect(internals.hotSwapState.lastSwappedAt).toBeGreaterThan(0);
+
+    // one hash is swapped at most once: a repeated broadcast cannot loop
+    expect(internals.needsHotSwap(nextHash)).toBe(false);
+    expect((loaded.windowObj as Record<string, any>).__DSH_WB_PENDING_RUNTIME__).toBeNull();
+  });
+
+  it("falls back to /state staleness and keeps the old UI when the fetch fails honestly", async () => {
+    const artifact = clientBundleArtifact();
+    const stateHash = "deadbeefcafe";
+    const loaded = mountOverlay({
+      fetchImpl: ((url: string) => {
+        if (url.includes("/client-bundle.js")) {
+          return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve("") });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ workspaceDir: "/ws", clientBundleHash: stateHash }),
+          text: () => Promise.resolve(""),
+        });
+      }) as never,
+    });
+    const before = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+
+    loaded.internals.loadState();
+    await flush();
+    await flush();
+
+    const after = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(after).toBe(before);
+    expect(after.hash).toBe(artifact.hash);
+    expect(loaded.fetchCalls.some((call) => call.url.includes("/client-bundle.js?v=" + stateHash))).toBe(true);
+    expect(String(loaded.internals.store.get().notice || "")).toContain("热更新失败");
+    // a transient failure is retried once, then the same hash is given up on instead of spinning
+    expect(loaded.internals.needsHotSwap(stateHash)).toBe(true);
+    loaded.internals.loadState();
+    await flush();
+    await flush();
+    expect(loaded.internals.needsHotSwap(stateHash)).toBe(false);
+    expect(
+      loaded.fetchCalls.filter((call) => call.url.includes("/client-bundle.js?v=" + stateHash)),
+    ).toHaveLength(2);
+  });
+
+  it("keeps an open blueprint note draft across the swap and the following loadState repaint", async () => {
+    const { loaded, nextHash } = swapHarness();
+    const internals = loaded.internals;
+    internals.store.set({
+      blueprint: {
+        version: 2,
+        updatedAt: "",
+        title: "返工回归",
+        overview: "",
+        principles: [],
+        previewVersionId: "",
+        nodes: [{ id: "node-1", title: "热换芯节点", summary: "批注输入框归属本节" }],
+        scratchpad: [],
+      },
+      openNoteSectionId: "node-1",
+      noteDrafts: { "node-1": "HOTSWAP_DRAFT" },
+      collapsedSections: { "node-2": true },
+      openDraftPopoverId: "node-1",
+      boardGroupBy: "node",
+    });
+    internals.openPanel("blueprint", { pinned: true });
+
+    const inputOf = () => find(loaded.tree(), (node) => node.props?.["data-bp-note-input"] === "node-1");
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    loaded.FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ event: "client.reload", clientBundleHash: nextHash }),
+    });
+    await flush();
+    await flush();
+
+    const live = (loaded.windowObj as Record<string, any>).__DSH_WB_LIVE_RUNTIME__;
+    expect(live.hash).toBe(nextHash);
+    // Every user-visible input/expansion key must survive the swap itself…
+    expect(live.store.get().openNoteSectionId).toBe("node-1");
+    expect(live.store.get().noteDrafts).toEqual({ "node-1": "HOTSWAP_DRAFT" });
+    expect(live.store.get().collapsedSections).toEqual({ "node-2": true });
+    expect(live.store.get().openDraftPopoverId).toBe("node-1");
+    expect(live.store.get().boardGroupBy).toBe("node");
+    // …and a stale transient lock must NOT be carried into the new instance.
+    expect(live.store.get().busyId).toBeNull();
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    // The next poll used to repaint from an empty store and unmount the input: it must not.
+    live.loadState();
+    await flush();
+    await flush();
+    expect(inputOf()?.props?.value).toBe("HOTSWAP_DRAFT");
+
+    live.loadState();
+    await flush();
+    await flush();
+    const input = inputOf();
+    expect(input).toBeDefined();
+    expect(input?.props?.value).toBe("HOTSWAP_DRAFT");
+    expect(live.store.get().openNoteSectionId).toBe("node-1");
+  });
+
+  it("records a throttled passive user-activity clock for the double-idle restart gate", () => {
+    const { loaded } = swapHarness();
+    const internals = loaded.internals;
+    expect(internals.readUserActivityAt()).toBeGreaterThan(0);
+    const first = internals.readUserActivityAt();
+    loaded.listeners.keydown.forEach((fn) => fn({ key: "a" }));
+    expect(internals.readUserActivityAt()).toBeGreaterThanOrEqual(first);
+    expect(typeof (loaded.windowObj as Record<string, any>).__DSH_WB_LAST_USER_ACTIVITY_AT__).toBe("number");
   });
 });
 

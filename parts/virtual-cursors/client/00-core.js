@@ -15,6 +15,8 @@ var URLS = {
   jumpCoordinator: API + "/jump-coordinator",
   manual: API + "/manual",
   cursor: API + "/cursor",
+  clientBundle: API + "/client-bundle.js",
+  reload: API + "/reload",
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
