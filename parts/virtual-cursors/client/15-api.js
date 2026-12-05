@@ -11,7 +11,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated",
+  "bridge.updated", "client.reload", "reload.status",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -173,6 +173,8 @@ function loadState() {
     }
     store.set(patch);
     if (b.surface && typeof b.surface === "object") applySurface(b.surface);
+    /* Disk truth beats an optimistic local bundle: if the running page is stale, swap it in place. */
+    if (typeof b.clientBundleHash === "string" && b.clientBundleHash) maybeHotSwapFromState(b.clientBundleHash);
   }).catch(function () { store.set({ catalogLoaded: true }); });
 }
 function loadParts() {
@@ -286,6 +288,7 @@ function connectEvents() {
         if (eventName && parsed && typeof parsed === "object" && !parsed.event) parsed = Object.assign({ event: eventName }, parsed);
         store.ingest(parsed);
         var evType = eventName || (parsed && parsed.event) || "";
+        if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };

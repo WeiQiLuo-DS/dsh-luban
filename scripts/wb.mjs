@@ -26,11 +26,11 @@ function resolveEndpointFile() {
   return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
 }
 
-function readEndpoint(apiOverride) {
+function readEndpoint(apiOverride, endpointFile) {
   if (apiOverride) return { apiBase: apiOverride.replace(/\/+$/, ""), pid: undefined };
   const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
   if (fromEnv) return { apiBase: fromEnv.replace(/\/+$/, ""), pid: undefined };
-  const file = resolveEndpointFile();
+  const file = typeof endpointFile === "string" && endpointFile.trim() ? resolve(endpointFile.trim()) : resolveEndpointFile();
   if (existsSync(file)) {
     try {
       const data = JSON.parse(readFileSync(file, "utf8"));
@@ -142,6 +142,18 @@ function focusDshWindow(pid) {
   });
 }
 
+function formatReload(out) {
+  const lines = [`reload mode: ${out?.mode ?? "auto"}`];
+  if (out?.clientBundleHash) lines.push(`clientBundleHash: ${out.clientBundleHash}`);
+  if (out?.shellHash || out?.diskShellHash) {
+    lines.push(`shell: boot=${out.shellHash || "(未构建)"} disk=${out.diskShellHash || "(缺失)"}`);
+  }
+  lines.push(`shellDirty: ${out?.shellDirty === true ? "true（静态外壳已变，需重启进程）" : "false"}`);
+  if (out?.broadcast) lines.push(`已广播 client.reload 到 ${out.reached ?? 0} 个工作区`);
+  if (out?.error) lines.push(`说明: ${out.error}`);
+  return lines.join("\n");
+}
+
 function formatStatus(s) {
   const cols = s?.tickets?.columns ?? {};
   const listCol = (arr) => (Array.isArray(arr) ? arr.map((c) => {
@@ -246,6 +258,22 @@ async function fetchLatestTail(apiBase, ws) {
 
 async function watchEvents(apiBase, ws, opts, actor) {
   const tail = await fetchLatestTail(apiBase, ws);
+  const explicitApi = typeof opts.api === "string" && opts.api.trim() ? opts.api.trim() : "";
+  const endpointFile = typeof opts.endpoint === "string" && opts.endpoint.trim() ? opts.endpoint.trim() : "";
+  let activeBase = apiBase;
+  /**
+   * Re-read runtime-endpoint.json before every reconnect. After DSH restarts on a new port the
+   * old base is dead, so watching it forever would look like "nothing is happening".
+   */
+  const currentBase = () => {
+    if (explicitApi) return activeBase;
+    try {
+      const next = readEndpoint(undefined, endpointFile).apiBase;
+      return next || activeBase;
+    } catch {
+      return activeBase;
+    }
+  };
   const headSeq = maxTimelineSeq(tail);
   const saved = readCursor(ws);
   let sinceSeq = null;
@@ -271,8 +299,7 @@ async function watchEvents(apiBase, ws, opts, actor) {
   return new Promise((resolveWatch) => {
     let woke = false;
     const eventsPath = "/events?role=coordinator";
-    const url = new URL(withWs(apiBase, eventsPath, ws));
-    const transport = url.protocol === "https:" ? https : http;
+    const transport = url => (url.protocol === "https:" ? https : http);
     const timeoutSec = opts.timeout ? Number(opts.timeout) : 0;
     let timer;
     let reconnectTimer;
@@ -291,14 +318,14 @@ async function watchEvents(apiBase, ws, opts, actor) {
       delayMs = Math.min(5000, delayMs * 2);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
-        if (!woke) connect();
+        if (!woke) connect().catch(() => scheduleReconnect());
       }, wait);
     };
 
     const finishWake = async (effectiveName, data) => {
       woke = true;
       cleanup();
-      const latestTail = await fetchLatestTail(apiBase, ws);
+      const latestTail = await fetchLatestTail(activeBase, ws);
       const nextSeq = Math.max(sinceSeq, typeof data?.seq === "number" ? data.seq : 0, maxTimelineSeq(latestTail));
       writeCursor(ws, {
         lastSeq: nextSeq,
@@ -309,9 +336,23 @@ async function watchEvents(apiBase, ws, opts, actor) {
       process.exit(0);
     };
 
-    const connect = () => {
+    const connect = async () => {
       if (woke) return;
-      const req = transport.get(url, { headers: { Accept: "text/event-stream" } }, (res) => {
+      const base = currentBase();
+      if (base !== activeBase) {
+        /* Port moved (DSH restarted): jump to the new endpoint and backfill anything missed. */
+        activeBase = base;
+        delayMs = 250;
+        const moved = await fetchLatestTail(activeBase, ws);
+        const missed = moved.filter((ev) => typeof ev?.seq === "number" && ev.seq > sinceSeq && isWakeTimelineEvent(ev, actor));
+        if (missed.length > 0 && !woke) {
+          void finishWake("catchup", { seq: maxTimelineSeq(moved), portChanged: true, events: missed });
+          return;
+        }
+      }
+      if (woke) return;
+      const url = new URL(withWs(activeBase, eventsPath, ws));
+      const req = transport(url).get(url, { headers: { Accept: "text/event-stream" } }, (res) => {
         if ((res.statusCode ?? 500) >= 400) {
           res.resume();
           scheduleReconnect();
@@ -360,7 +401,7 @@ async function watchEvents(apiBase, ws, opts, actor) {
         process.exit(0);
       }, timeoutSec * 1000);
     }
-    connect();
+    connect().catch(() => scheduleReconnect());
   });
 }
 
@@ -368,12 +409,17 @@ async function main() {
   const { positional, flags } = parseCli(process.argv.slice(2));
   const cmd = positional[0] || "help";
   if (cmd === "help" || cmd === "--help") {
-    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|doctor> [args] [--workspace dir] [--json]");
+    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|reload|doctor> [args] [--workspace dir] [--json]");
     console.log("");
     console.log("  doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]");
     console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、14 零件清单、");
     console.log("      本地 loader/client/dist 产物。逐条标 [PASS]/[WARN]/[FAIL] 并指向 docs/HOST-SEAMS.md；");
     console.log("      --json 输出 { ok, checks: [{ id, seam, status, detail }] }，有 FAIL 时退出码 1。");
+    console.log("  reload [--mode auto|hot|restart|status|cancel] [--json]");
+    console.log("      查看/触发前后端双层热更新：status 报告 shellDirty 与 clientBundleHash；");
+    console.log("      hot 广播 client.reload 让已打开页面原地换芯；restart 只做诚实报告（由 host-reloader 执行）。");
+    console.log("  watch [--timeout <s>] [--all] [--endpoint <file>]");
+    console.log("      每次重连前重读 runtime-endpoint.json：DSH 换端口后 1~2 秒内自动切向新端口并补齐未读时间轴。");
     return;
   }
   const ws = flags.workspace ? resolve(String(flags.workspace)) : process.cwd();
@@ -391,7 +437,10 @@ async function main() {
     return;
   }
 
-  const { apiBase, pid } = readEndpoint(typeof flags.api === "string" ? flags.api : undefined);
+  const { apiBase, pid } = readEndpoint(
+    typeof flags.api === "string" ? flags.api : undefined,
+    typeof flags.endpoint === "string" ? flags.endpoint : undefined,
+  );
 
   if (cmd === "bind") {
     const out = await reqJson(apiBase, "/bind", ws, "POST", { external: true, sessionId: actor, workspaceDir: ws });
@@ -402,6 +451,15 @@ async function main() {
   if (cmd === "status") {
     const s = await reqJson(apiBase, "/state", ws, "GET");
     console.log(flags.json ? JSON.stringify(s, null, 2) : formatStatus(s));
+    return;
+  }
+  if (cmd === "reload") {
+    const raw = typeof flags.mode === "string" && flags.mode.trim() ? flags.mode.trim().toLowerCase() : "auto";
+    const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
+    const out = await reqJson(apiBase, "/reload", ws, "POST", { mode });
+    console.log(flags.json ? JSON.stringify(out, null, 2) : formatReload(out));
+    // status is informational; every other mode that could not act reports an honest failure.
+    if (mode !== "status" && out?.ok === false) process.exitCode = 1;
     return;
   }
   if (cmd === "ticket") {

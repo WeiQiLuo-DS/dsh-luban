@@ -27,6 +27,12 @@ export type BridgeDeps = {
   invokeTool?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   /** Emit one workbench event on the chassis serving the request (used by POST /cursor). */
   emitEvent?: (event: string, payload: unknown, url?: URL) => unknown;
+  /** Disk truth for the browser bundle; served verbatim at GET /client-bundle.js. */
+  clientBundle?: () => { source: string; hash?: string } | string | null;
+  /** Disk hash of the shipped bundle, attached to /state so a stale page can self-heal. */
+  getClientBundleHash?: () => string;
+  /** Human-triggered reload entry (POST /reload): status / hot / restart / cancel. */
+  reloadHost?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   /** Dynamic part-contributed routes mounted under API_PREFIX + suffix (e.g. /preview). */
   extraRoutes?: () => RegisteredRoute[];
 };
@@ -75,6 +81,8 @@ const ALL_SSE_EVENTS = [
   "session.spawned",
   "session.failed",
   "role.updated",
+  "client.reload",
+  "reload.status",
 ];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -260,6 +268,9 @@ export function mountWebServerBridge(
       const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
       const raw = await deps.getState(req, url);
       const body = isRecord(raw) ? { ...raw, ...computeOnline(raw, wsKey) } : raw;
+      // Disk truth: a page whose CLIENT_BUNDLE_HASH differs from this swaps itself in place.
+      const clientHash = typeof deps.getClientBundleHash === "function" ? deps.getClientBundleHash() : "";
+      if (isRecord(body) && clientHash) body.clientBundleHash = clientHash;
       sendJson(res, 200, body);
     }, "exact"],
     ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }, "exact"],
@@ -276,6 +287,19 @@ export function mountWebServerBridge(
       deps.emitEvent("agent.cursor", payload, url);
       return { ok: true };
     }), "exact"],
+    ["/client-bundle.js", (req: Req, res: Res) => {
+      if (!allow(req, res, "GET")) return;
+      const bundle = typeof deps.clientBundle === "function" ? deps.clientBundle() : null;
+      const source = typeof bundle === "string" ? bundle : bundle && typeof bundle.source === "string" ? bundle.source : "";
+      const hash = bundle && typeof bundle === "object" && typeof bundle.hash === "string" ? bundle.hash : "";
+      if (!source) { sendError(res, 404, "client bundle not built"); return; }
+      res.statusCode = 200;
+      res.setHeader?.("content-type", "application/javascript; charset=utf-8");
+      res.setHeader?.("cache-control", "no-store");
+      if (hash) res.setHeader?.("x-workbench-client-hash", hash);
+      res.end?.(source);
+    }, "exact"],
+    ["/reload", postRoute(deps.reloadHost), "exact"],
   ];
 
   const reserved = new Set(entries.map(([s]) => s));

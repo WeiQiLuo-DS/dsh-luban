@@ -2,6 +2,7 @@
 function apply(ctx) {
   ensureStyle();
   setHostContext(ctx);
+  attachRuntimeListeners();
   var slots = ctx && ctx.slots;
   if (!slots && ctx && typeof ctx.get === "function") {
     try { slots = ctx.get("slots"); } catch (e) { slots = null; }
@@ -11,14 +12,16 @@ function apply(ctx) {
   if (!slots || typeof slots.inject !== "function") return;
   var hasReg = typeof slots.register === "function";
   try {
+    /* Stable hosts: they never unmount and always delegate to window.__DSH_WB_LIVE_RUNTIME__,
+       so a rebuilt bundle can replace the whole UI without re-registering into the host slot. */
     var overlay = hasReg
       ? slots.inject("shell.overlay", function () {
-        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 工作台"; } }, Overlay);
+        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 工作台"; } }, OverlayHost);
       })
-      : slots.inject("shell.overlay", Overlay);
+      : slots.inject("shell.overlay", OverlayHost);
     if (hasReg) {
       slots.inject("settings.section", function () {
-        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "工作台"; } }, SettingsSection);
+        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "工作台"; } }, SettingsHost);
       });
     }
     return overlay;
@@ -28,12 +31,23 @@ function apply(ctx) {
 }
 
 var module = { exports: {} };
+var installedRuntime = installRuntimeRecord();
 module.exports = {
   name: "dsh-workbench-v2",
   inject: ["slots"],
   apply: apply,
   __internals: {
+    CLIENT_BUNDLE_HASH: CLIENT_BUNDLE_HASH,
     Overlay: Overlay, SettingsSection: SettingsSection,
+    OverlayHost: OverlayHost, SettingsHost: SettingsHost,
+    disposeRuntime: disposeRuntime, hydrateFromHotSwap: hydrateFromHotSwap,
+    installRuntimeRecord: installRuntimeRecord, runtimeRecord: runtimeRecord,
+    requestHotSwap: requestHotSwap, needsHotSwap: needsHotSwap, maybeHotSwapFromPayload: maybeHotSwapFromPayload,
+    maybeHotSwapFromState: maybeHotSwapFromState, swapBundle: swapBundle,
+    currentRuntime: currentRuntime, currentStore: currentStore, notifyLive: notifyLive,
+    attachLiveSub: attachLiveSub, readUserActivityAt: readUserActivityAt, markUserActivity: markUserActivity,
+    attachRuntimeListeners: attachRuntimeListeners, detachRuntimeListeners: detachRuntimeListeners,
+    runtime: installedRuntime, hotSwapState: hotSwapState,
     Capsule: capsule, capsule: capsule, Drawer: drawer, drawer: drawer,
     Panel: panelFrame, panel: panelFrame, cursorLayer: cursorLayer,
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,

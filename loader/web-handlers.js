@@ -4,7 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readUserConfig, writeUserConfig } from "./host-config.js";
+import { computeShellHash, readUserConfig, writeUserConfig } from "./host-config.js";
 import { normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
 
 function parseMaxWorkers(value) {
@@ -31,6 +31,9 @@ export function createWebServerHandlers({
   pool,
   config,
   configPath,
+  pkgRoot = "",
+  loaderDir = "",
+  bootShellHash = "",
   buildBootOpts,
   resolveApiBase,
   resolveSessionRuntime,
@@ -46,6 +49,38 @@ export function createWebServerHandlers({
     }
     return entry;
   };
+
+  /** Disk hash of the built browser bundle; the kernel owns the implementation when reachable. */
+  const clientBundleHash = () => {
+    try {
+      const fromKernel = pool.primary?.loader?.getKernel?.()?.getClientBundleHash?.();
+      if (typeof fromKernel === "string") return fromKernel;
+    } catch { /* fall through */ }
+    return "";
+  };
+
+  /** shellDirty is only true when both fingerprints are real and actually differ. */
+  const shellFingerprint = () => {
+    const disk = computeShellHash(loaderDir);
+    return {
+      shellHash: bootShellHash,
+      diskShellHash: disk,
+      shellDirty: Boolean(bootShellHash) && Boolean(disk) && bootShellHash !== disk,
+    };
+  };
+
+  /** Tell every open page that newer UI code is on disk; the client swaps it in place. */
+  const broadcastClientReload = (reason) => {
+    const payload = {
+      event: "client.reload",
+      clientBundleHash: clientBundleHash(),
+      reason: String(reason || "manual"),
+      at: new Date().toISOString(),
+    };
+    const reached = typeof pool.emitAll === "function" ? pool.emitAll("client.reload", payload) : 0;
+    return { ...payload, reached };
+  };
+
   return {
     getState: async (_req, url) => {
       const entry = pool.resolveEntryForUrl(url);
@@ -112,6 +147,7 @@ export function createWebServerHandlers({
         }
       } catch { /* ignore */ }
       const userCfg = readUserConfig(configPath);
+      const shell = shellFingerprint();
       return {
         ...userCfg,
         maxConcurrentWorkers: userCfg.maxConcurrentWorkers ?? config.maxConcurrentWorkers ?? 2,
@@ -126,6 +162,9 @@ export function createWebServerHandlers({
         llmSyncErrors: hostBridge.getLastLlmSyncErrors(),
         apiBase: resolveApiBase(),
         configPath,
+        /* Two-tier hot swap: the bundle can always be replaced in place; the shell cannot. */
+        ...shell,
+        clientBundleHash: clientBundleHash(),
       };
     },
     async togglePart(body) {
@@ -139,6 +178,7 @@ export function createWebServerHandlers({
       writeUserConfig(configPath, next);
       await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir));
       const k = pool.resolveEntry().loader.getKernel();
+      broadcastClientReload(`part-toggle:${partId}`);
       return { ok: true, partId, enabled, parts: k ? k.listParts() : [] };
     },
     async updateConfig(body) {
@@ -154,7 +194,42 @@ export function createWebServerHandlers({
       writeUserConfig(configPath, next);
       await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir));
       if (body.seedDropin === true) pool.resolveEntry().loader.getKernel()?.seedDropinExamples?.();
+      broadcastClientReload("config-updated");
       return { ok: true, config: next, workspaceDir: pool.getActiveWorkspaceDir() };
+    },
+    /**
+     * Human/CLI reload entry: report staleness, hot-swap the browser bundle, or refuse honestly.
+     * A process restart is deliberately NOT performed here — that belongs to host-reloader.
+     */
+    async reloadHost(body) {
+      const raw = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "auto";
+      const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
+      const shell = shellFingerprint();
+      const hash = clientBundleHash();
+      if (mode === "status") {
+        const status = { ok: true, mode, clientBundleHash: hash, ...shell, hotReady: Boolean(hash) };
+        try { pool.emitAll?.("reload.status", { event: "reload.status", ...status, at: new Date().toISOString() }); } catch { /* best effort */ }
+        return status;
+      }
+      if (mode === "hot" || (mode === "auto" && !shell.shellDirty)) {
+        if (!hash) return { ok: false, mode, ...shell, error: "磁盘上还没有构建产物：请先跑 npm run build" };
+        const sent = broadcastClientReload(mode === "hot" ? "manual-hot" : "auto-hot");
+        return { ok: true, mode, ...shell, clientBundleHash: hash, broadcast: true, reached: sent.reached, at: sent.at };
+      }
+      if (mode === "restart") {
+        return {
+          ok: false, mode, ...shell, clientBundleHash: hash, needsHostReloader: true,
+          error: "进程重启由 host-reloader（双空闲静默自启）提供，本入口只报告状态、不抢焦点也不强杀宿主",
+        };
+      }
+      if (mode === "cancel") {
+        return { ok: false, mode, ...shell, error: "当前没有待执行的静默重启" };
+      }
+      // auto + shellDirty: the only honest answer is "a restart is needed, and it is not ours to do".
+      return {
+        ok: false, mode, ...shell, clientBundleHash: hash, needsHostReloader: true,
+        error: "静态外壳已变更（shellDirty），仅热更浏览器包不足以生效；请等 host-reloader 在双空闲后静默自启",
+      };
     },
     async refreshModels(body, _req, url) {
       const target = pool.resolveEntry({

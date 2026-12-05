@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createBootloader } from "./bootloader.js";
 import { createHostBridge, cursorEventFor } from "./host-bridge.js";
 import {
+  computeShellHash,
   createDshSessionRuntime,
   loadDefineTool,
   persistRuntimeEndpoint,
@@ -24,6 +25,9 @@ export const name = "dsh-workbench-v2";
 export const inject = ["tools"];
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const LOADER_DIR = dirname(fileURLToPath(import.meta.url));
+/* Fingerprint of the shell we are actually running: `/config` compares it to disk. */
+const BOOT_SHELL_HASH = computeShellHash(LOADER_DIR);
 const STABLE_TOOLS_KEY = Symbol.for("dsh-workbench-v2.dynamic-tools");
 const STABLE_LLM_KEY = Symbol.for("dsh-workbench-v2.dynamic-llm");
 const HOST_DEFINE_TOOL = await loadDefineTool();
@@ -160,9 +164,13 @@ export function apply(ctx, config = {}) {
       reloadAll: (fn) => pool.reloadAll(fn),
       setActiveClients: (c) => pool.setActiveClients(c),
       subscribeAllEvents: (l) => pool.subscribeAllEvents(l),
+      emitAll: (event, payload) => pool.emitAll(event, payload),
     },
     config,
     configPath,
+    pkgRoot: PKG_ROOT,
+    loaderDir: LOADER_DIR,
+    bootShellHash: BOOT_SHELL_HASH,
     buildBootOpts,
     resolveApiBase,
     resolveSessionRuntime,
@@ -262,19 +270,42 @@ export function apply(ctx, config = {}) {
           ? args.ticketId.trim()
           : orchSnap?.activeTicketId;
         const at = new Date().toISOString();
-        const detail = typeof args?.filePath === "string" ? args.filePath : typeof args?.path === "string" ? args.path : typeof args?.action === "string" ? args.action : "";
-        recordLiveActivity(String(sid), {
-          at,
-          tool: toolName,
-          phase: "start",
-          summary: `${role.name} 正在执行 ${toolName}${detail ? ` (${detail})` : ""}`,
-          ...(ticketId ? { ticketId } : {}),
-        });
-        const nowMs = Date.now();
-        const cursorEvent = cursorEventFor(toolName, args, role, ticketId);
-        if (cursorEvent && nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
-          lastCursorEmit.set(String(sid), nowMs);
-          k.getChassis?.()?.emit?.("agent.cursor", { ...cursorEvent, agent: String(sid), at });
+        // Kernel first: the cursor/activity tables live in the hot-reloadable kernel bundle, so
+        // changing a hook shape costs a rebuild + pool.reloadAll instead of a whole-process restart.
+        const kernelDecision = typeof k.buildPreExecuteCursor === "function"
+          ? k.buildPreExecuteCursor({
+              toolName,
+              args,
+              role: { id: role.id, name: role.name, category: role.category },
+              at,
+              ...(ticketId ? { ticketId } : {}),
+            })
+          : null;
+        if (kernelDecision) {
+          if (kernelDecision.activity) recordLiveActivity(String(sid), kernelDecision.activity);
+          if (kernelDecision.cursor) {
+            const nowMs = Date.now();
+            if (nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
+              lastCursorEmit.set(String(sid), nowMs);
+              k.getChassis?.()?.emit?.("agent.cursor", { ...kernelDecision.cursor, agent: String(sid), at });
+            }
+          }
+        } else {
+          // Fallback for a kernel that predates the hook downshift.
+          const detail = typeof args?.filePath === "string" ? args.filePath : typeof args?.path === "string" ? args.path : typeof args?.action === "string" ? args.action : "";
+          recordLiveActivity(String(sid), {
+            at,
+            tool: toolName,
+            phase: "start",
+            summary: `${role.name} 正在执行 ${toolName}${detail ? ` (${detail})` : ""}`,
+            ...(ticketId ? { ticketId } : {}),
+          });
+          const nowMs = Date.now();
+          const cursorEvent = cursorEventFor(toolName, args, role, ticketId);
+          if (cursorEvent && nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
+            lastCursorEmit.set(String(sid), nowMs);
+            k.getChassis?.()?.emit?.("agent.cursor", { ...cursorEvent, agent: String(sid), at });
+          }
         }
       }
       return typeof next === "function" ? next() : undefined;
@@ -310,11 +341,14 @@ export function apply(ctx, config = {}) {
       const existing = Array.isArray(downstream?.additionalContexts) ? downstream.additionalContexts : [];
       // DSH Session Format v4 requires every persisted message to carry a producer-owned
       // source.kind (non-empty, never "plugin"); post-execute injection is synthetic, not human.
-      const injected = extras.map((text) => ({
-        role: "user",
-        source: { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" },
-        content: [{ type: "text", text }],
-      }));
+      const wrapped = typeof k.wrapToolResultContexts === "function" ? k.wrapToolResultContexts(extras) : null;
+      const injected = Array.isArray(wrapped?.additionalContexts) && wrapped.additionalContexts.length
+        ? wrapped.additionalContexts
+        : extras.map((text) => ({
+            role: "user",
+            source: { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" },
+            content: [{ type: "text", text }],
+          }));
       return { ...(downstream && typeof downstream === "object" ? downstream : {}), additionalContexts: [...existing, ...injected] };
     });
 
