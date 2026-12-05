@@ -72,6 +72,22 @@ function Get-ProcInfo([int]$ProcessId) {
   try { return Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop } catch { return $null }
 }
 
+function Stop-PidBestEffort([int]$TargetPid, [switch]$Tree) {
+  if ($TargetPid -le 0 -or $TargetPid -eq $PID) { return }
+  $prevEap = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = "Continue"
+    if ($Tree) {
+      $null = & taskkill.exe /PID $TargetPid /T /F 2>&1
+    } else {
+      $null = & taskkill.exe /PID $TargetPid /F 2>&1
+    }
+  } catch {
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
 # All live descendants of a pid, breadth-first. This script is one of them: never kill $PID.
 function Get-DescendantPids([int]$RootPid) {
   $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
@@ -263,7 +279,7 @@ if ($targetKillPid -gt 0) {
   # This script is itself a descendant of the old host. End its own parent first *without* /T so
   # the later tree kill cannot reach back and terminate the script mid-restart.
   if ($OwnerPid -gt 0 -and $OwnerPid -ne $PID) {
-    & taskkill.exe /PID $OwnerPid /F *> $null
+    Stop-PidBestEffort -TargetPid $OwnerPid
     for ($i = 0; $i -lt 50; $i++) {
       if ($null -eq (Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue)) { break }
       Start-Sleep -Milliseconds 100
@@ -272,14 +288,14 @@ if ($targetKillPid -gt 0) {
 
   # Now the root tree contains no live path back to this script: /T is safe and cleans everything.
   if ($targetKillPid -ne $OwnerPid) {
-    & taskkill.exe /PID $targetKillPid /T /F *> $null
+    Stop-PidBestEffort -TargetPid $targetKillPid -Tree
   }
 
   # Sweep any snapshot members that survived (e.g. children re-parented after the root died).
   foreach ($treePid in $treePids) {
     if ($treePid -eq $PID -or $treePid -eq $targetKillPid) { continue }
     if ($null -ne (Get-Process -Id $treePid -ErrorAction SilentlyContinue)) {
-      & taskkill.exe /PID $treePid /F *> $null
+      Stop-PidBestEffort -TargetPid $treePid
     }
   }
 
@@ -307,6 +323,17 @@ try {
     $baselineUpdatedAt = [string]$baselineEndpoint.updatedAt
   }
 } catch { }
+
+if ($null -ne $plan.env) {
+  foreach ($prop in $plan.env.PSObject.Properties) {
+    if ($prop.Name -eq "ELECTRON_RUN_AS_NODE") { continue }
+    if ($null -eq $prop.Value) {
+      Remove-Item -LiteralPath "Env:\$($prop.Name)" -ErrorAction SilentlyContinue
+    } else {
+      Set-Item -LiteralPath "Env:\$($prop.Name)" -Value ([string]$prop.Value)
+    }
+  }
+}
 
 $isCliInsideElectron = ($plan.kind -eq "web") -and (($plan.cliInsideElectron -eq $true) -or ([string]$plan.env.ELECTRON_RUN_AS_NODE -eq "1"))
 $env:ELECTRON_NO_ATTACH_CONSOLE = $null

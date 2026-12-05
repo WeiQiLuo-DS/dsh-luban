@@ -1785,22 +1785,22 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
   const bridgeTargets: BridgeTargetFixture[] = [
     {
       id: "antigravity", name: "Antigravity", actor: "external:antigravity", detected: true,
-      skillDir: "C:/Users/hp/.gemini/config/skills/dsh-workbench", status: "linked", managed: true, version: 1,
+      skillDir: "C:/Users/demo/.gemini/config/skills/dsh-workbench", status: "linked", managed: true, version: 1,
       files: { skill: true, script: true }, extras: [], reason: "受管门铃完整",
     },
     {
       id: "claude-code", name: "Claude Code", actor: "external:claude-code", detected: true,
-      skillDir: "C:/Users/hp/.claude/skills/dsh-workbench", status: "unlinked", managed: false,
+      skillDir: "C:/Users/demo/.claude/skills/dsh-workbench", status: "unlinked", managed: false,
       files: { skill: false, script: false }, extras: [], reason: "尚未接入",
     },
     {
       id: "codex-cli", name: "Codex CLI", actor: "external:codex", detected: false,
-      skillDir: "C:/Users/hp/.codex/skills/dsh-workbench", status: "unlinked", managed: false,
+      skillDir: "C:/Users/demo/.codex/skills/dsh-workbench", status: "unlinked", managed: false,
       files: { skill: false, script: false }, extras: [], reason: "未检测到本机目录",
     },
     {
       id: "opencode", name: "OpenCode", actor: "external:opencode", detected: false,
-      skillDir: "C:/Users/hp/.config/opencode/skills/dsh-workbench", status: "unlinked", managed: false,
+      skillDir: "C:/Users/demo/.config/opencode/skills/dsh-workbench", status: "unlinked", managed: false,
       files: { skill: false, script: false }, extras: [], reason: "未检测到本机目录",
     },
     {
@@ -1901,7 +1901,7 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     expect(text).toContain("本机已检出");
     expect(text).toContain("未安装");
     expect(text).toContain("⚠ 含手动修改");
-    expect(text).toContain("C:/Users/hp/.claude/skills/dsh-workbench");
+    expect(text).toContain("C:/Users/demo/.claude/skills/dsh-workbench");
     expect(text).toContain("用 dsh-workbench 接管当前项目并开启后台监听");
     expect(text).toContain("✓ 绝不静默偷写");
     expect(text).toContain("✓ 绝不修改私有配置/二进制");

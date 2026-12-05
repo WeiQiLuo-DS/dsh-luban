@@ -21,11 +21,20 @@ const dir = mkdtempSync(join(tmpdir(), "wb-restart-selftest-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const fakeHost = join(dir, "fake-host.mjs");
-writeFileSync(fakeHost, `import { createServer } from "node:http";
+writeFileSync(fakeHost, `import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 const dir = process.argv[2];
 const port = Number(process.argv[3]);
+const keeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+const flicker = setInterval(() => {
+  try {
+    const tmp = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60)"], { stdio: "ignore" });
+    tmp.unref();
+  } catch { /* ignore */ }
+}, 80);
+flicker.unref();
 const server = createServer((req, res) => {
   if (req.url === "/api/workbench-v2/config") {
     res.statusCode = 200;
@@ -37,7 +46,7 @@ const server = createServer((req, res) => {
   res.end();
 });
 server.listen(port, "127.0.0.1", () => {
-  writeFileSync(join(dir, "fake-host.json"), JSON.stringify({ pid: process.pid, port, updatedAt: new Date().toISOString() }));
+  writeFileSync(join(dir, "fake-host.json"), JSON.stringify({ pid: process.pid, childPid: keeper.pid ?? null, port, updatedAt: new Date().toISOString() }));
 });
 setInterval(() => {}, 1000);
 `, "utf8");
