@@ -5,7 +5,7 @@ import { createGitWorktreeDriver, samePath, tryAttachBranch } from "./git-driver
 import { safeMergeWorktree } from "./safe-merge.ts";
 import { createNoneDriver, createShadowDirDriver } from "./shadow-driver.ts";
 
-export { createGitWorktreeDriver } from "./git-driver.ts";
+export { createGitWorktreeDriver, isWorktreeSlotPath, wipeSlotDir } from "./git-driver.ts";
 export { safeMergeWorktree } from "./safe-merge.ts";
 export type { SafeMergeOutcome } from "./safe-merge.ts";
 export { createNoneDriver, createShadowDirDriver } from "./shadow-driver.ts";

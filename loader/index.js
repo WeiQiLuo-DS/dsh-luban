@@ -317,7 +317,13 @@ export function apply(ctx, config = {}) {
       });
       if (!extras.length) return downstream;
       const existing = Array.isArray(downstream?.additionalContexts) ? downstream.additionalContexts : [];
-      const injected = extras.map((text) => ({ role: "user", content: [{ type: "text", text }] }));
+      // DSH Session Format v4 requires every persisted message to carry a producer-owned
+      // source.kind (non-empty, never "plugin"); post-execute injection is synthetic, not human.
+      const injected = extras.map((text) => ({
+        role: "user",
+        source: { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" },
+        content: [{ type: "text", text }],
+      }));
       return { ...(downstream && typeof downstream === "object" ? downstream : {}), additionalContexts: [...existing, ...injected] };
     });
 

@@ -107,6 +107,7 @@ export interface SpawnOverrides {
   extraSummary?: string;
   slotFields?: Partial<Omit<SessionBinding, "roleId" | "model" | "boundAt">>;
   notifyKind?: "qa" | "worker";
+  notifyMode?: "queue" | "steer";
   notifyMessage?: string;
   skipNotify?: boolean;
 }
@@ -202,7 +203,7 @@ export async function spawnRoleSession(
       sessionId,
       tickets,
       ctx.timeoutMs,
-      "steer",
+      overrides.notifyMode ?? "steer",
       overrides.notifyKind ?? "qa",
       overrides.notifyMessage,
     );

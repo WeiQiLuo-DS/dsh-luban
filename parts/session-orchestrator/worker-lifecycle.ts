@@ -157,7 +157,9 @@ export async function syncQaReviewTickets(
   qaState: QaSyncState,
   result: SyncResult,
 ): Promise<void> {
-  const tickets = scanReviewTickets(ctx.ticketsRoot, ctx.workspaceDir);
+  // A ticket whose review.md is at least as new as usage-guide.md already carries the latest
+  // verdict; re-notifying it after a restart would only interrupt QA's current review.
+  const tickets = scanReviewTickets(ctx.ticketsRoot, ctx.workspaceDir).filter((t) => t.reviewFresh !== true);
   if (tickets.length === 0) return;
 
   const active = ctx.store.findForRole(qaState.qaRoleId);
@@ -166,6 +168,7 @@ export async function syncQaReviewTickets(
     const dreamContext = await assembleDreamContext(tickets, ctx);
     const outcome = await spawnRoleSession(qaState.qaRoleId, tickets, ctx.spawnContext(), {
       extraSummary: recovery,
+      notifyMode: "queue",
       notifyMessage: ticketMessage(tickets, dreamContext),
     });
     if (outcome.record) {
@@ -209,7 +212,7 @@ export async function syncQaReviewTickets(
     active.sessionId,
     pending,
     ctx.spawnTimeoutMs,
-    "steer",
+    "queue",
     "qa",
     ticketMessage(pending, dreamContext),
   );

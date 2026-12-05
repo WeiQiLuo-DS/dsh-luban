@@ -5,6 +5,7 @@ import type { AgentRuntimeDriver, RoleProvider } from "../../core/contracts.ts";
 import { resolveDriverTarget } from "./spawn.ts";
 import type { SessionStateStore } from "./state.ts";
 import { readTicketMetaRecord } from "./tickets.ts";
+import type { SessionFailure } from "./types.ts";
 
 const SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -198,4 +199,39 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
     rawSummary: summary,
     summary: msg,
   }, "queue");
+}
+
+/**
+ * A worker/QA session failure must never stay silent: emit an attention-level wake so the
+ * coordinator panels and `wb.mjs watch` see it immediately (the session.failed timeline
+ * entry already carries the same detail).
+ */
+export function wakeCoordinatorOnSessionFailure(failure: SessionFailure, ctx: WakeContext): boolean {
+  const sessionId = ctx.store.getHostSessionId();
+  if (!sessionId) return false;
+  const ticketId = typeof failure.ticketId === "string" ? failure.ticketId.trim() : "";
+  const summary = clip(
+    `[DSH 工作台 · 会话失败] ${failure.roleId} 在 ${failure.phase} 阶段失败${ticketId ? `（工单 ${ticketId}）` : ""}：${failure.message}`,
+    900,
+  );
+  const key = `session.failed:${failure.roleId}:${failure.phase}:${ticketId}:${clip(failure.message, 80)}`;
+  if (ctx.wokenKeys.has(key)) return false;
+  ctx.wokenKeys.add(key);
+  try {
+    ctx.emit?.("coordinator.wake", {
+      event: "coordinator.wake",
+      kind: "session.failed",
+      urgency: "attention",
+      sessionId,
+      ...(ticketId ? { ticketId } : {}),
+      roleId: failure.roleId,
+      phase: failure.phase,
+      ...(failure.driverId ? { driverId: failure.driverId } : {}),
+      summary,
+      at: new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

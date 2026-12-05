@@ -82,6 +82,11 @@ export interface ReviewTicket {
   isolationDriver?: string;
   /** Optional isolated worktree directory where worker builds and QA verifies before merge. */
   workDir?: string;
+  /**
+   * True when review.md already exists and is at least as new as usage-guide.md: the ticket
+   * already carries the latest verdict, so a restart/sync must not re-dispatch it to QA.
+   */
+  reviewFresh?: boolean;
   /** File mtimes: a reworked or re-submitted ticket looks new again. */
   stamp: string;
 }

@@ -8,6 +8,7 @@ import {
   wakeCoordinatorOnHumanSync,
   wakeCoordinatorOnQuestionResolved,
   wakeCoordinatorOnReview,
+  wakeCoordinatorOnSessionFailure,
   type WakeContext,
 } from "./coordinator-wake.ts";
 import {
@@ -338,8 +339,8 @@ export class SessionOrchestrator {
 
   private recordFailure(failure: SessionFailure): void {
     this.record("session.failed", { ...failure }, `角色 ${failure.roleId} 会话失败（${failure.phase}）：${failure.message}`);
+    void wakeCoordinatorOnSessionFailure(failure, this.wakeContext());
   }
-
   private record(event: "session.bound" | "session.spawned" | "session.failed", data: Record<string, unknown>, summary: string): void {
     const payload = { event, at: new Date().toISOString(), ...data };
     try { this.options.timeline.append({ kind: "system", topic: event, actor: "session-orchestrator", summary, data: payload }); } catch { /* isolated */ }
