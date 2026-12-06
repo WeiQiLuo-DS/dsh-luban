@@ -31,8 +31,9 @@ function openPanel(id, opts) {
   var cur = store.get();
   var existing = cur.panels[id];
   var rect = opts.rect ? clampRect(opts.rect) : existing ? existing.rect : allocateRect(id);
-  var z = cur.zTop + 1;
-  var panels = Object.assign({}, cur.panels);
+  var zAlloc = nextPanelZ(cur.panels, cur.zTop);
+  var z = zAlloc.z;
+  var panels = zAlloc.panels;
   var keepMax = !!(existing && existing.maximized && !opts.rect);
   panels[id] = {
     rect: keepMax ? maximizedRect() : rect,
@@ -75,11 +76,13 @@ function pinPanel(id) {
 }
 
 function focusPanel(id) {
-  var panel = store.get().panels[id];
+  var cur = store.get();
+  var panel = cur.panels[id];
   if (!panel) return;
-  var z = store.get().zTop + 1;
-  var next = Object.assign({}, store.get().panels);
-  next[id] = Object.assign({}, panel, { z: z });
+  var zAlloc = nextPanelZ(cur.panels, cur.zTop);
+  var z = zAlloc.z;
+  var next = zAlloc.panels;
+  next[id] = Object.assign({}, next[id] || panel, { z: z });
   store.set({ panels: next, zTop: z });
 }
 
@@ -115,7 +118,9 @@ function applySurface(payload) {
     if (prev) {
       panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
     } else if (panelSpec(raw.panelId)) {
-      zTop = Math.max(zTop, raw.zIndex || 0) + 1;
+      var zAlloc = nextPanelZ(panels, zTop);
+      panels = zAlloc.panels;
+      zTop = zAlloc.z;
       panels[raw.panelId] = {
         rect: freeRectFor(raw.panelId, raw.rect),
         pinned: raw.pinned === true,
@@ -197,7 +202,7 @@ function syncViewport() {
     var nw = mSize ? Math.max(360, Math.min(vp.w - 16, mSize.w)) : null;
     var nh = mSize ? Math.max(260, Math.min(vp.h - 68, mSize.h)) : null;
     var nx = Math.max(8, Math.min(vp.w - (nw || 360) - 8, mPos.x));
-    var ny = Math.max(8, Math.min(vp.h - (nh || 260) - 8, mPos.y));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - (nh || 260) - 8, mPos.y));
     patch.miniTicket = Object.assign({}, cur.miniTicket, {
       pos: { x: nx, y: ny },
     }, mSize ? { size: { w: nw, h: nh } } : null);
@@ -318,11 +323,13 @@ function restoreLayout() {
   try { saved = JSON.parse(raw); } catch (e) { saved = null; }
   if (!saved || typeof saved !== "object") { flash("已存布局已损坏"); return; }
   var panels = {};
-  var z = store.get().zTop;
+  var z = Z_BASE;
   Object.keys(saved).forEach(function (id) {
     if (!panelSpec(id)) return;
     var v = saved[id] || {};
-    z += 1;
+    var zAlloc = nextPanelZ(panels, z);
+    panels = zAlloc.panels;
+    z = zAlloc.z;
     panels[id] = { rect: clampRect({ x: v.x, y: v.y, w: v.w, h: v.h }), pinned: v.pinned !== false, z: z, auto: false, origin: "user" };
   });
   store.set({ panels: panels, zTop: z });

@@ -46,6 +46,11 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
       patch[key] = snap[key];
     }
   }
+  if (typeof patch.zTop === "number" && (patch.zTop > Z_PANEL_MAX || patch.zTop < Z_BASE)) {
+    var rebased = compressPanelZ(patch.panels || {});
+    patch.panels = rebased.panels;
+    patch.zTop = rebased.zTop;
+  }
   patch.catalogLoaded = true;
   store.set(patch);
   /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
@@ -84,7 +89,7 @@ function Overlay() {
     : undefined;
   return h("div", {
     className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
-    style: { position: "fixed", inset: 0, pointerEvents: "none", background: "transparent", overflow: "hidden", zIndex: 2147483000 },
+    style: { position: "fixed", top: 0, left: 0, width: 0, height: 0, pointerEvents: "none", background: "transparent", overflow: "visible", zIndex: Z_ROOT },
   },
   cursorLayer(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),

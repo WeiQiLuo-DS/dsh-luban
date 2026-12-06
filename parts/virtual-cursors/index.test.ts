@@ -211,7 +211,8 @@ type Internals = {
   store: {
     get: () => {
       pressure: number;
-      panels: Record<string, { pinned: boolean; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
+      zTop?: number;
+      panels: Record<string, { pinned: boolean; z?: number; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
       cursors: Record<string, {
         roleName: string; color: string; anchorId?: string; badgeNo?: string; roleId?: string;
         action?: string; phase?: string; intent?: string; click?: boolean; seenAt?: number;
@@ -262,6 +263,8 @@ type Internals = {
   syncViewport: () => void;
   maximizedRect: () => { x: number; y: number; w: number; h: number };
   resolveCapsulePos: (pos: Record<string, unknown> | null) => { x: number; y: number } | null;
+  clampCapsulePos: (pos: { x: number; y: number }) => { x: number; y: number };
+  attachRuntimeListeners: () => void;
   anchorCapsulePos: (pos: { x: number; y: number }) => Record<string, number | string>;
   saveCapsulePos: (pos: { x: number; y: number } | null) => Record<string, number | string> | null;
   ensureStyle: () => void;
@@ -599,7 +602,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(setIntervalCalls).toEqual([]);
 
     const tree = injected[0].component();
-    expect(tree.props?.style).toMatchObject({ position: "fixed", inset: 0, pointerEvents: "none" });
+    expect(tree.props?.style).toMatchObject({ position: "fixed", top: 0, left: 0, width: 0, height: 0, overflow: "visible", pointerEvents: "none", zIndex: 850 });
     const capsule = find(tree, (node) => node.props?.["data-dsh-workbench-capsule"] === "true");
     expect(capsule).toBeDefined();
     expect(capsule?.props?.style).toMatchObject({ pointerEvents: "auto", opacity: 0.82 });
@@ -2064,7 +2067,7 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     expect(source).toContain(".wb-bridge-grid{");
     expect(source).toContain(".wb-bridge-target[data-linked=true]");
     expect(source).toContain(".wb-manual-drawer{");
-    expect(source).toContain("html[data-theme=dark] .wb-manual-drawer");
+    expect(String(mountOverlay().appendedStyles[0]?.textContent ?? "")).toContain("html[data-theme=dark] .wb-manual-drawer");
     expect((source.match(/"bridge\.updated"/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(source).toContain('callTool("wb_bridge"');
     expect(source).toContain('if (id === "client-bridge") return clientBridgeBody(state, false)');
@@ -2415,5 +2418,85 @@ describe("host-reloader capsule side-strip (T-0012)", () => {
     const call = calls.find((entry) => entry.url.includes("/reload/activity"));
     expect(call).toBeTruthy();
     expect(call!.init?.headers?.["x-workbench-reload"]).toBe("1");
+  });
+});
+
+describe("multi-plugin ecosystem & desktop host compatibility", () => {
+  it("uses zero-footprint root/cursor layers and modal-safe z-index < 1000", () => {
+    const mounted = mountOverlay();
+    const sheet = String(mounted.appendedStyles[0]?.textContent ?? "");
+    expect(sheet).toMatch(/\.dsh-wb-root\{[^}]*width:0;height:0;pointer-events:none;overflow:visible;z-index:850\b/);
+    expect(sheet).toMatch(/\.wb-cursors\{[^}]*width:0;height:0;pointer-events:none;overflow:visible;z-index:942\b/);
+    expect(sheet).not.toContain("2147483000");
+
+    // Hot-swap must rebase legacy high-z open panels down below DSH's modal layer (~1000).
+    mounted.internals.hydrateFromHotSwap({
+      zTop: 2147483004,
+      panels: {
+        blueprint: { rect: { x: 20, y: 60, w: 400, h: 320 }, pinned: true, z: 2147483002, auto: false, origin: "user" },
+        "task-board": { rect: { x: 80, y: 80, w: 420, h: 340 }, pinned: true, z: 2147483004, auto: false, origin: "user" },
+      },
+    });
+    const st = mounted.internals.store.get();
+    expect(st.zTop).toBeLessThanOrEqual(920);
+    expect(st.panels.blueprint.z).toBe(861);
+    expect(st.panels["task-board"].z).toBe(862);
+  });
+
+  it("includes DSH native dark-mode selectors (data-ds-dark-theme & html.dark) in injected CSS", () => {
+    const mounted = mountOverlay();
+    const sheet = String(mounted.appendedStyles[0]?.textContent ?? "");
+    expect(sheet).toContain("body[data-ds-dark-theme] .wb-panel");
+    expect(sheet).toContain("html[data-ds-dark-theme] .wb-drawer");
+    expect(sheet).toContain("html.dark .wb-mini");
+    expect(sheet).toContain("body[data-ds-dark-theme] .wb-input");
+  });
+
+  it("clamps capsule & mini-ticket vertical position below Electron frameless titlebar (y >= 44)", () => {
+    const mounted = mountOverlay();
+    expect(mounted.internals.clampCapsulePos({ x: 300, y: 4 }).y).toBeGreaterThanOrEqual(44);
+    mounted.internals.store.set({ miniTicket: { ticketId: "T-1", pos: { x: 100, y: 6 }, tab: "feed" } });
+    mounted.internals.syncViewport();
+    expect((mounted.internals.store.get().miniTicket as { pos: { y: number } }).pos.y).toBeGreaterThanOrEqual(44);
+  });
+
+  it("respects defaultPrevented, IME composing, and open host modals on Escape, then closes workbench layers in order", () => {
+    let modalOpen = true;
+    const mounted = mountOverlay({
+      dom: { querySelector: (sel) => (modalOpen && sel.includes("dialog") ? { nodeType: 1 } : null) },
+    });
+    expect(mounted.listeners.keydown).toHaveLength(1);
+    const onKey = mounted.listeners.keydown[0] as (e: unknown) => void;
+    expect(typeof onKey).toBe("function");
+
+    mounted.internals.store.set({
+      cursorPop: { agentId: "a1", text: "" },
+      miniTicket: { ticketId: "T-1", pos: { x: 120, y: 120 }, tab: "feed" },
+      drawerOpen: true,
+    });
+
+    // Open host modal keeps workbench Escape silent.
+    onKey({ key: "Escape", preventDefault: vi.fn() });
+    expect(mounted.internals.store.get().cursorPop).not.toBeNull();
+
+    modalOpen = false;
+    // IME composing & already-handled Escape also stay silent.
+    onKey({ key: "Escape", isComposing: true, preventDefault: vi.fn() });
+    onKey({ key: "Escape", defaultPrevented: true, preventDefault: vi.fn() });
+    expect(mounted.internals.store.get().cursorPop).not.toBeNull();
+
+    // Order: cursorPop -> miniTicket -> drawerOpen.
+    const prevent = vi.fn();
+    onKey({ key: "Escape", preventDefault: prevent });
+    expect(mounted.internals.store.get().cursorPop).toBeNull();
+    expect(mounted.internals.store.get().miniTicket).not.toBeNull();
+    expect(prevent).toHaveBeenCalledTimes(1);
+
+    onKey({ key: "Escape", preventDefault: prevent });
+    expect(mounted.internals.store.get().miniTicket).toBeNull();
+    expect(mounted.internals.store.get().drawerOpen).toBe(true);
+
+    onKey({ key: "Escape", preventDefault: prevent });
+    expect(mounted.internals.store.get().drawerOpen).toBe(false);
   });
 });

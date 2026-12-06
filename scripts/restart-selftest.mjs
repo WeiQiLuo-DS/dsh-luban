@@ -27,10 +27,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 const dir = process.argv[2];
 const port = Number(process.argv[3]);
-const keeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+const childCwd = process.argv[4];
+const keeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", cwd: childCwd });
 const flicker = setInterval(() => {
   try {
-    const tmp = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60)"], { stdio: "ignore" });
+    const tmp = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60)"], { stdio: "ignore", cwd: childCwd });
     tmp.unref();
   } catch { /* ignore */ }
 }, 80);
@@ -81,7 +82,7 @@ let newPid = null;
 let child = null;
 try {
   const port = await freePort();
-  child = spawn(process.execPath, [fakeHost, dir, String(port)], { stdio: "ignore" });
+  child = spawn(process.execPath, [fakeHost, dir, String(port), root], { stdio: "ignore", cwd: root });
   for (let i = 0; i < 100; i += 1) {
     const status = readJson(join(dir, "fake-host.json"));
     if (status && status.pid === child.pid) { oldPid = status.pid; break; }
@@ -95,9 +96,9 @@ try {
     kind: "web",
     execPath: process.execPath,
     execArgv: [],
-    argv: [process.execPath, fakeHost, dir, String(port)],
-    args: [fakeHost, dir, String(port)],
-    cwd: dir,
+    argv: [process.execPath, fakeHost, dir, String(port), root],
+    args: [fakeHost, dir, String(port), root],
+    cwd: root,
     pid: oldPid,
     electron: false,
     origin: `http://127.0.0.1:${port}`,
@@ -148,11 +149,11 @@ try {
 
   console.log(JSON.stringify({ ok: true, oldPid, newPid, port, phase: handoff.phase }));
   cleanup([newPid, oldPid]);
-  rmSync(dir, { recursive: true, force: true });
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows temp cleanup best-effort */ }
   process.exit(0);
 } catch (error) {
   console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), oldPid, newPid }));
   cleanup([newPid, oldPid, child?.pid]);
-  rmSync(dir, { recursive: true, force: true });
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   process.exit(1);
 }

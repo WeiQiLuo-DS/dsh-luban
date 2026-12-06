@@ -25,7 +25,10 @@ var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
 var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
 var AUTO_JUMP_KEY = "dsh-workbench-v2.autoJump.v1";
-var Z_BASE = 2147483001;
+var Z_ROOT = 850;
+var Z_BASE = 860;
+var Z_PANEL_MAX = 920;
+var TOP_SAFE_Y = 44;
 var MIN_W = 280;
 var MIN_H = 200;
 var LEFT_X = 240;
@@ -242,7 +245,7 @@ function clampCapsulePos(pos) {
   var vp = viewport();
   return {
     x: clamp(Math.round(pos.x), 8, Math.max(8, vp.w - 108)),
-    y: clamp(Math.round(pos.y), 8, Math.max(8, vp.h - 40)),
+    y: clamp(Math.round(pos.y), TOP_SAFE_Y, Math.max(TOP_SAFE_Y, vp.h - 40)),
   };
 }
 /** Nearest-edge anchor: dx/dy are the distances kept when the viewport is resized. */

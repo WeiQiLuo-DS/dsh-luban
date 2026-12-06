@@ -37,7 +37,13 @@ function makeHostWorkspace(options: { loader?: string; dropClient?: boolean; dro
   mkdirSync(join(dir, "parts", "role-confinement"), { recursive: true });
   writeFileSync(join(dir, "loader", "index.js"), options.loader ?? GOOD_LOADER, "utf8");
   writeFileSync(join(dir, "parts", "role-confinement", "index.ts"), "export {};\n", "utf8");
-  if (!options.dropClient) writeFileSync(join(dir, "client", "index.js"), "// shell.overlay\n", "utf8");
+  if (!options.dropClient) {
+    writeFileSync(
+      join(dir, "client", "index.js"),
+      "// shell.overlay\nvar Z_BASE = 860;\n// .dsh-wb-root{position:fixed;top:0;left:0;width:0;height:0;z-index:850}\n",
+      "utf8",
+    );
+  }
   if (!options.dropKernel) writeFileSync(join(dir, "dist", "active.json"), '{"current":"releases/v1/kernel.mjs"}\n', "utf8");
   if (options.dropConfinement) rmSync(join(dir, "parts", "role-confinement"), { recursive: true, force: true });
   return dir;
@@ -209,5 +215,15 @@ describe("doctor (host seam health check)", () => {
     expect(report).toContain("[PASS]");
     expect(report).toContain("[FAIL] llm-adapter · 焊点 5");
     expect(report).toContain("docs/HOST-SEAMS.md");
+  });
+
+  it("detects legacy full-screen/high-z client bundles in client-overlay", async () => {
+    const apiBase = await startMock({ config: healthyConfig, parts: healthyParts });
+    const dir = makeHostWorkspace();
+    writeFileSync(join(dir, "client", "index.js"), ".dsh-wb-root{position:fixed;inset:0;z-index:2147483000}", "utf8");
+
+    const result = await runDoctor({ workspaceDir: dir, apiBase });
+    expect(result.ok).toBe(false);
+    expect(result.checks.find((check) => check.id === "client-overlay")?.status).toBe("FAIL");
   });
 });

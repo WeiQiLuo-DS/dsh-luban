@@ -107,6 +107,10 @@ export function createWorkspacePool({
     ensureWorkspace(wsDir);
   }
 
+  function hasSessionBinding(sessionId) {
+    return typeof sessionId === "string" && Boolean(sessionId.trim()) && sessionToWorkspace.has(sessionId.trim());
+  }
+
   function workspaceForSession(sessionId) {
     if (typeof sessionId === "string" && sessionId.trim()) {
       const mapped = sessionToWorkspace.get(sessionId.trim());
@@ -198,6 +202,7 @@ export function createWorkspacePool({
     getActiveWorkspaceDir,
     setActiveWorkspaceDir,
     bindSessionWorkspace,
+    hasSessionBinding,
     workspaceForSession,
     resolveEntry,
     resolveEntryForUrl,

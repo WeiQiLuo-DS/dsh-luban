@@ -361,6 +361,20 @@ export function apply(ctx, config = {}) {
     recoverHandoffIfAny();
   });
 
+  const hasWorkbenchDir = (dir) => {
+    if (typeof dir !== "string" || !dir.trim()) return false;
+    try { return statSync(join(dir.trim(), ".workbench")).isDirectory(); } catch { return false; }
+  };
+
+  const workspaceHasBoundCoordinator = (wsDir) => {
+    if (typeof wsDir !== "string" || !wsDir.trim()) return false;
+    try {
+      return Boolean(pool?.resolveEntry({ workspaceDir: wsDir })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.().hostSessionId);
+    } catch {
+      return false;
+    }
+  };
+
   if (typeof ctx?.on === "function") {
     ctx.on("agent/created", ({ agent } = {}) => {
       const sid = agent?.session?.id;
@@ -379,12 +393,23 @@ export function apply(ctx, config = {}) {
         return;
       }
       const mainWs = typeof rawCwd === "string" && rawCwd.trim() ? resolveMainWorkspace(rawCwd) : "";
-      if (mainWs && !config.workspaceDir) pool.setActiveWorkspaceDir(mainWs);
-      if (typeof sid === "string" && sid.trim()) {
-        lastHostSessionId = sid.trim();
-        pool.bindSessionWorkspace(sid.trim(), mainWs || pool.getActiveWorkspaceDir());
+      const currentWs = pool.getActiveWorkspaceDir();
+      const isWbDir = Boolean(mainWs) && hasWorkbenchDir(mainWs);
+      const boundCurrent = workspaceHasBoundCoordinator(currentWs);
+      const sameAsCurrent = Boolean(mainWs) && normalizeWorkspaceKey(mainWs) === normalizeWorkspaceKey(currentWs);
+      // Helper sessions spawned by sibling plugins in unrelated folders must never hijack an active workbench project.
+      if (mainWs && !config.workspaceDir && isWbDir && (!boundCurrent || sameAsCurrent)) {
+        pool.setActiveWorkspaceDir(mainWs);
       }
-      const entry = pool.resolveEntry({ sessionId: sid, workspaceDir: mainWs || undefined });
+      const tracksWorkbench = isWbDir || sameAsCurrent || (!mainWs && !boundCurrent);
+      if (typeof sid === "string" && sid.trim() && tracksWorkbench) {
+        lastHostSessionId = sid.trim();
+        pool.bindSessionWorkspace(sid.trim(), mainWs || currentWs);
+      }
+      const entry = pool.resolveEntry({
+        sessionId: tracksWorkbench ? sid : undefined,
+        workspaceDir: isWbDir || sameAsCurrent ? mainWs : currentWs,
+      });
       hostBridge.confineAgentWhenReady(entry, agent, (k) => {
         const bySid = typeof sid === "string" ? k.resolveRoleForSession?.(sid) : undefined;
         if (bySid) return bySid.id;
@@ -406,7 +431,7 @@ export function apply(ctx, config = {}) {
       const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
       const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
       const role = typeof sid === "string" ? k?.resolveRoleForSession?.(sid) : undefined;
-      if (k && typeof k.checkToolCall === "function") {
+      if (role && k && typeof k.checkToolCall === "function") {
         const decision = await k.checkToolCall(String(sid), toolName, args, {
           roleCategory: role?.category,
           workspaceDir: entry.workspaceDir,
@@ -480,7 +505,7 @@ export function apply(ctx, config = {}) {
           ...(ticketId ? { ticketId } : {}),
         });
       }
-      if (!k || typeof k.collectToolResultContexts !== "function") return downstream;
+      if (!role || !k || typeof k.collectToolResultContexts !== "function") return downstream;
       const extras = await k.collectToolResultContexts({
         sessionId: String(sid || "default"),
         actor: String(sid || role?.id || "coordinator"),

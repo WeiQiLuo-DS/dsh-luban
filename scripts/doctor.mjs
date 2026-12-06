@@ -227,12 +227,23 @@ export async function runDoctor(options = {}) {
 
   // 焊点 7 与内核指针
   const clientEntry = join(workspaceDir, "client", "index.js");
-  add(
-    "client-overlay",
-    7,
-    existsSync(clientEntry) ? STATUS_PASS : STATUS_FAIL,
-    existsSync(clientEntry) ? "client/index.js 存在" : "缺少 client/index.js：跑一次 npm run build",
-  );
+  const clientSource = readText(clientEntry);
+  if (clientSource === undefined) {
+    add("client-overlay", 7, STATUS_FAIL, "缺少 client/index.js：跑一次 npm run build");
+  } else {
+    const hasLegacyRoot = /\.dsh-wb-root\{[^}]*inset:\s*0/.test(clientSource) || /2147483000/.test(clientSource);
+    const hasIsolatedRoot = /\.dsh-wb-root\{[^}]*width:\s*0;\s*height:\s*0/.test(clientSource) && /Z_BASE\s*=\s*(?:8\d{2}|9[0-4]\d)/.test(clientSource);
+    if (hasLegacyRoot || !hasIsolatedRoot) {
+      add(
+        "client-overlay",
+        7,
+        STATUS_FAIL,
+        "client/index.js 仍使用全屏 inset:0 根层或超高层级 z-index（可能遮挡宿主弹窗并撞击其他 shell.overlay 插件）：重跑 npm run build",
+      );
+    } else {
+      add("client-overlay", 7, STATUS_PASS, "client/index.js 存在且已启用零占地根层与弹窗安全 z-index");
+    }
+  }
 
   const activePointer = join(workspaceDir, "dist", "active.json");
   add(

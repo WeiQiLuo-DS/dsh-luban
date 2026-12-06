@@ -296,7 +296,11 @@ export function createHostBridge({
         const sid = execCtx?.sessionId;
         if (typeof sid === "string" && sid.trim()) setLastHostSessionId(sid.trim());
         const cwd = execCtx?.agent?.session?.cwd ?? execCtx?.cwd;
-        const entry = getPool().resolveEntry({ sessionId: sid });
+        const pool = getPool();
+        const entry = pool.resolveEntry({
+          sessionId: sid,
+          ...(!pool.hasSessionBinding?.(sid) && typeof cwd === "string" && cwd.trim() ? { workspaceDir: cwd.trim() } : {}),
+        });
         const k = entry.loader.getKernel();
         const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid)?.category : undefined;
         const rawData = await entry.loader.callTool(tool.name, args ?? {}, {

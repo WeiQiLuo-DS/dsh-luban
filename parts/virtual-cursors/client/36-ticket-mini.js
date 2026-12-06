@@ -17,7 +17,7 @@ function startDragMini(pos, ev) {
     var vp = viewport();
     var minW = Math.min(300, (cur.size && cur.size.w) || 300);
     var nx = Math.max(8, Math.min(vp.w - minW, ox + (e.clientX - sx)));
-    var ny = Math.max(8, Math.min(vp.h - 140, oy + (e.clientY - sy)));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, oy + (e.clientY - sy)));
     store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
   };
   var up = function () {
@@ -126,10 +126,10 @@ function ticketMiniWindow(state) {
   var miniStyle = maxed
     ? {
       left: "16px", top: "52px", width: "calc(100vw - 32px)", height: "calc(100vh - 68px)",
-      maxHeight: "none", zIndex: (state.zTop || Z_BASE) + 20,
+      maxHeight: "none", zIndex: 930,
     }
     : Object.assign(
-      { left: pos.x + "px", top: pos.y + "px", zIndex: (state.zTop || Z_BASE) + 20 },
+      { left: pos.x + "px", top: pos.y + "px", zIndex: 930 },
       mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null,
     );
 

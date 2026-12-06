@@ -1,4 +1,25 @@
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
+function compressPanelZ(panels) {
+  var copy = {};
+  var keys = Object.keys(panels || {});
+  keys.sort(function (a, b) {
+    return ((panels[a] && panels[a].z) || 0) - ((panels[b] && panels[b].z) || 0);
+  });
+  var z = Z_BASE;
+  for (var i = 0; i < keys.length; i += 1) {
+    z = Math.min(Z_PANEL_MAX - 1, z + 1);
+    copy[keys[i]] = Object.assign({}, panels[keys[i]], { z: z });
+  }
+  return { panels: copy, zTop: Math.max(Z_BASE, z) };
+}
+function nextPanelZ(panels, curZTop) {
+  var next = (typeof curZTop === "number" ? curZTop : Z_BASE) + 1;
+  if (next <= Z_PANEL_MAX && next > Z_BASE) {
+    return { panels: Object.assign({}, panels || {}), z: next };
+  }
+  var compressed = compressPanelZ(panels);
+  return { panels: compressed.panels, z: Math.min(Z_PANEL_MAX, compressed.zTop + 1) };
+}
 function panelFrame(state, id, maxZ) {
   var spec = panelSpec(id);
   var panel = state.panels[id];

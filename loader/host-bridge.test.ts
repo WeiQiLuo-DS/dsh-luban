@@ -226,7 +226,7 @@ describe("loader host integration", () => {
         return {
           getChassis: () => ({ getTools: () => [], getRoles: () => [] }),
           listParts: () => [],
-          resolveRoleForSession: () => undefined,
+          resolveRoleForSession: () => ({ id: "worker.dev", name: "开发", category: "worker" }),
           collectToolResultContexts: async () => ["pulse-one", "pulse-two"],
           attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, { ...handlers }),
           async dispose() {},
@@ -273,6 +273,93 @@ describe("loader host integration", () => {
       expect(content[0].type).toBe("text");
       expect(content[0].text).toMatch(/^pulse-/);
     }
+    await loader.stop();
+  });
+
+  it("ignores unbound non-workbench sessions in pre/post hooks and refuses helper-plugin workspace hijacks", async () => {
+    const distDir = makeTemp();
+    const homeDir = makeTemp();
+    const wsDir = makeTemp();
+    const unrelatedDir = makeTemp();
+    mkdirSync(join(wsDir, ".workbench"), { recursive: true });
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+
+    let checkCount = 0;
+    let pulseCount = 0;
+    (globalThis as Record<string, unknown>).__wbTestMountBridge = mountWebServerBridge;
+    (globalThis as Record<string, unknown>).__wbTestBumpCheck = () => { checkCount += 1; };
+    (globalThis as Record<string, unknown>).__wbTestBumpPulse = () => { pulseCount += 1; };
+    writeFileSync(
+      join(distDir, "releases", "iso.mjs"),
+      `export async function bootKernel(opts) {
+        let hostSid = null;
+        const orch = {
+          snapshot: () => ({ hostSessionId: hostSid, hostAttached: Boolean(hostSid), sessions: {} }),
+          ensure: async ({ sessionId }) => { hostSid = sessionId; return { ok: true, sessionId }; },
+        };
+        return {
+          getChassis: () => ({ getTools: () => [], getRoles: () => [], emit: () => {} }),
+          listParts: () => [],
+          getOrchestrator: () => orch,
+          resolveRoleForSession: () => undefined,
+          async checkToolCall() { globalThis.__wbTestBumpCheck(); return { allow: true }; },
+          async collectToolResultContexts() { globalThis.__wbTestBumpPulse(); return ["should-not-inject"]; },
+          attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, { ...handlers }),
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/iso.mjs", prev: null }));
+
+    const hooks = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void>>();
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { hooks.set(ev, fn); },
+        inject: (deps: string[], fn: (scoped: Record<string, unknown>) => void) => {
+          if (deps.includes("webServer")) {
+            fn({ webServer: { register: ({ path, handler }: { path: string; handler: (req: unknown, res: unknown) => Promise<void> }) => { routes.set(path, handler); } } });
+          }
+          if (deps.includes("sessionController")) {
+            fn({ sessionController: { create: async () => ({ sessionId: "s" }), prompt: async () => {} } });
+          }
+        },
+        root: { get: (name: string) => (name === "tools" ? { register: () => {} } : null) },
+      },
+      {
+        distDir,
+        homeDir,
+        workspaceDir: wsDir,
+        configPath: join(homeDir, "config.json"),
+        defineTool: (d: unknown) => d,
+      },
+    );
+    await loader.start();
+
+    // 1. Bind the real workbench workspace to coordinator "coord-1".
+    const bindRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { bindRes.body = s; } };
+    await routes.get("/api/workbench-v2/bind")!({ method: "POST", url: "/api/workbench-v2/bind", body: { sessionId: "coord-1", workspaceDir: wsDir } }, bindRes);
+    expect(JSON.parse(bindRes.body).ok).toBe(true);
+
+    // 2. Sibling plugin spawns a helper session in an unrelated non-.workbench folder.
+    await hooks.get("agent/created")!({ agent: { session: { id: "side-ask-helper", cwd: unrelatedDir } } });
+    const cfgRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { cfgRes.body = s; } };
+    await routes.get("/api/workbench-v2/config")!({ method: "GET", url: "/api/workbench-v2/config" }, cfgRes);
+    const cfg = JSON.parse(cfgRes.body);
+    expect(cfg.workspaceDir).toBe(wsDir);
+    expect(cfg.lastSessionId).toBe("coord-1");
+
+    // 3. Ordinary unbound chat calls bash/write -> 0 checkToolCall and 0 sync-pulse injections.
+    const downstream = { content: [{ type: "text", text: "ok" }] };
+    await hooks.get("tools/pre-execute")!({ agent: { session: { id: "plain-chat-1" } }, tool: { name: "bash" }, args: {} }, () => "ok");
+    const postOut = await hooks.get("tools/post-execute")!(
+      { agent: { session: { id: "plain-chat-1" } }, tool: { name: "bash" }, args: {} },
+      {},
+      async () => downstream,
+    );
+    expect(checkCount).toBe(0);
+    expect(pulseCount).toBe(0);
+    expect(postOut).toEqual(downstream);
     await loader.stop();
   });
 });

@@ -27,7 +27,16 @@ function onRuntimeVisibility() {
 }
 function onRuntimeKeyDown(e) {
   markUserActivity();
-  if (e && e.key === "Escape" && store.get().miniTicket) closeMiniTicket();
+  if (!e || e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+  if (typeof document !== "undefined" && document && typeof document.querySelector === "function") {
+    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+  }
+  var cur = store.get();
+  var closed = false;
+  if (cur.cursorPop) { closeCursorPop(); closed = true; }
+  else if (cur.miniTicket) { closeMiniTicket(); closed = true; }
+  else if (cur.drawerOpen) { store.set({ drawerOpen: false }); closed = true; }
+  if (closed && typeof e.preventDefault === "function") e.preventDefault();
 }
 function onRuntimeResize() {
   syncViewport();
@@ -40,10 +49,9 @@ function attachRuntimeListeners() {
     try { target.addEventListener(name, fn, opts); runtimeListeners.push([target, name, fn, opts]); } catch (e) {}
   };
   add(typeof document !== "undefined" ? document : null, "visibilitychange", onRuntimeVisibility);
-  add(typeof document !== "undefined" ? document : null, "keydown", onRuntimeKeyDown);
   add(typeof document !== "undefined" ? document : null, "pointerdown", markUserActivity, { passive: true });
   add(typeof window !== "undefined" ? window : null, "resize", onRuntimeResize);
-  add(typeof window !== "undefined" ? window : null, "keydown", markUserActivity, { passive: true });
+  add(typeof window !== "undefined" ? window : null, "keydown", onRuntimeKeyDown);
   add(typeof window !== "undefined" ? window : null, "wheel", markUserActivity, { passive: true });
 }
 function detachRuntimeListeners() {
