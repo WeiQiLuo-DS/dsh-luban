@@ -134,6 +134,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
       "小活一步 quick，大活先按分节整理蓝图再并行 dispatch；后续关联续跑传 reuseFrom。",
       "黑盒 QA 验收通过前不宣称完工，需要人类拍板的歧义调 wb_ticket(defer)。",
       "先查本地能力目录与知识库，如实同步用户补充约束。",
+      "拆单前先读 wb_plan(overview) 对照总纲红线做减法自检：能复用现有底座绝不另造新零件，绝不硬编码易过时的外部名单。",
     ],
     qaHint: "仅做规划与派单，不直接改源码。",
   },

@@ -160,7 +160,17 @@ export async function evaluateAcpPermission(
       isDangerous: false,
       signal,
     }).catch(() => "unavailable" as const);
-    allow = decision === "approved" || decision === "unavailable" || decision === "policy-never";
+    if (opts?.role === "coordinator") {
+      allow = decision === "approved";
+      if (!allow) {
+        blockedReason = "主控（Coordinator）禁止未经人类批准直接执行本机命令，请改用 wb_ticket 派发给 Worker 执行";
+      }
+    } else {
+      allow = decision === "approved" || decision === "unavailable" || decision === "policy-never";
+    }
+  } else if (opts?.role === "coordinator") {
+    allow = false;
+    blockedReason = "主控（Coordinator）禁止未经人类批准直接执行本机命令，请改用 wb_ticket 派发给 Worker 执行";
   } else {
     allow = true;
   }

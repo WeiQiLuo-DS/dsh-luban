@@ -174,7 +174,12 @@ export function formatAcpToolUpdate(upd: Record<string, unknown>): string {
   return "";
 }
 
-export function buildFirstTurnPrompt(workspaceDir: string, messages: DshMessageLike[], latestUser: string): string {
+export function buildFirstTurnPrompt(
+  workspaceDir: string,
+  messages: DshMessageLike[],
+  latestUser: string,
+  bridgeContext = "",
+): string {
   const dialogue = messages.filter((m) => {
     if (!m) return false;
     if (m.role === "assistant") return Boolean(contentToText(m.content));
@@ -193,9 +198,10 @@ export function buildFirstTurnPrompt(workspaceDir: string, messages: DshMessageL
     `当前 DSH 项目目录: ${workspaceDir}`,
     "你正作为主控路由器在 DeepSeek Harness (DSH) 桌面端内与人类直接对话。",
     "已通过 MCP 挂载 `dsh-workbench-v2` 工作台工具（wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault 等）：",
-    "- 需派发开发任务给 DSH 原生 Worker 时，请调用 `wb_ticket` 建单并启动，或用 `wb_surface` 推送浮动面板；",
+    "- 涉及需求设计与拆单时，先读 wb_plan(overview) 对照总纲红线做减法自检；需派发开发任务时，调 `wb_ticket` 建单启动，或用 `wb_surface` 推送面板；",
     "- 绝对红线：禁止私自结束/杀死任何非 DSH 的用户软件进程，遇到需要关闭任何软件必须先上报人类确认。",
   ].join("\n");
+  const contextBlock = bridgeContext.trim() ? `\n\n${bridgeContext.trim()}` : "";
   const priorBlock = historyLines.length > 0 ? `\n\n[切入此路由前的最近对话摘录]\n${historyLines.join("\n")}` : "";
-  return `${header}${priorBlock}\n\n[用户当前消息]\n${latestUser}`;
+  return `${header}${contextBlock}${priorBlock}\n\n[用户当前消息]\n${latestUser}`;
 }

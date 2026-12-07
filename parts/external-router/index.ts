@@ -24,6 +24,7 @@ import {
 } from "./protocol.ts";
 
 export {
+  buildFirstTurnPrompt,
   extractConversationKey,
   extractLatestUserText,
   extractLatestUserTurn,
@@ -153,6 +154,7 @@ function buildDshAdapter(
   getWorkspaceDir: () => string,
   getAttachments: () => DshAttachmentReader | null,
   isCoordinatorBound: (workspaceDir: string) => boolean,
+  getCoordinatorPrompt?: (workspaceDir: string) => Promise<string> | string,
 ): DshLlmAdapter {
   const modalities = ["text", "image"];
   const resolveEntry = async (modelId: string): Promise<CliModelEntry> => {
@@ -217,9 +219,11 @@ function buildDshAdapter(
       const sessionKey = `${profile.id}:${convKey}`;
       const wsDir = getWorkspaceDir();
       const isWarm = acpPool.hasWarmSession(sessionKey);
+      const bridgeCtx =
+        !isWarm && getCoordinatorPrompt ? await Promise.resolve(getCoordinatorPrompt(wsDir)).catch(() => "") : "";
       const promptText = isWarm
         ? turn.text || "请分析这张图片。"
-        : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。");
+        : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。", bridgeCtx);
       const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
       const blocks: AcpPromptBlock[] = [{ type: "text", text: promptText }, ...imageBlocks];
       const turnRole = isCoordinatorBound(wsDir) ? "coordinator" : "chat";
@@ -296,6 +300,10 @@ export const externalRouterPart: PartDefinition = {
       typeof cfg.isCoordinatorBound === "function"
         ? (cfg.isCoordinatorBound as (wsDir: string) => boolean)
         : () => cfg.enforceCoordinatorRole === true;
+    const getCoordinatorPrompt =
+      typeof cfg.getCoordinatorPrompt === "function"
+        ? (cfg.getCoordinatorPrompt as (wsDir: string) => Promise<string> | string)
+        : undefined;
     const requestApproval = typeof cfg.requestApproval === "function" ? (cfg.requestApproval as ApprovalHandler) : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
     const bridgeScript = pkgRoot ? join(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
@@ -303,7 +311,7 @@ export const externalRouterPart: PartDefinition = {
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries: RegisteredLlmAdapterEntry[] = [];
     for (const profile of profiles) {
-      const adapter = buildDshAdapter(profile, acpPool, env.homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound);
+      const adapter = buildDshAdapter(profile, acpPool, env.homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound, getCoordinatorPrompt);
       entries.push({ provider: profile.id, name: profile.name, adapter });
       chassis.registerRuntime?.(buildRuntimeDriver(profile, acpPool));
     }

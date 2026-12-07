@@ -13,6 +13,7 @@ import {
   parseAgyModelsOutput,
 } from "./profiles.ts";
 import {
+  buildFirstTurnPrompt,
   externalRouterPart,
   extractConversationKey,
   extractLatestUserText,
@@ -427,6 +428,28 @@ setTimeout(() => {
 
     const workerRes = await evaluateAcpPermission(writeSrcParams, null, undefined, { role: "worker", workspaceDir: ws });
     expect(workerRes.allow).toBe(true);
+
+    // Non-kill shell command: bound coordinator requires explicit approval (fail-closed); chat/worker stay permissive
+    const shellParams = {
+      toolCall: { toolCallId: "cmd-1", name: "run_command", args: { command: "echo hi" } },
+      options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+    };
+    expect((await evaluateAcpPermission(shellParams, null, undefined, { role: "coordinator", workspaceDir: ws })).allow).toBe(false);
+    expect((await evaluateAcpPermission(shellParams, async () => "unavailable", undefined, { role: "coordinator", workspaceDir: ws })).allow).toBe(false);
+    expect((await evaluateAcpPermission(shellParams, async () => "policy-never", undefined, { role: "coordinator", workspaceDir: ws })).blockedReason).toContain("wb_ticket");
+    expect((await evaluateAcpPermission(shellParams, async () => "approved", undefined, { role: "coordinator", workspaceDir: ws })).allow).toBe(true);
+    expect((await evaluateAcpPermission(shellParams, async () => "unavailable", undefined, { role: "chat", workspaceDir: ws })).allow).toBe(true);
+    expect((await evaluateAcpPermission(shellParams, null, undefined, { role: "worker", workspaceDir: ws })).allow).toBe(true);
+
+    // First-turn parity injection appends bridgeContext once cleanly when provided
+    const firstTurn = buildFirstTurnPrompt(
+      ws,
+      [{ id: "u1", role: "user", source: { kind: "user" }, content: "做个方案" }],
+      "做个方案",
+      "[DSH 工作台 · 角色 主控编排 (coordinator)]\n[工作台能力路标] 减法自检",
+    );
+    expect(firstTurn).toContain("[DSH 工作台 · 角色 主控编排 (coordinator)]");
+    expect(firstTurn).toContain("减法自检");
   });
 
   it("mcp-bridge.mjs fails cleanly when DSH endpoint is absent, forwards workspaceDir, and filters wb_submit/wb_review", async () => {

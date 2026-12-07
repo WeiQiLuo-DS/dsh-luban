@@ -42,6 +42,11 @@ const CAPABILITY_SIGNPOST =
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
   "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
 
+function formatRolePromptSection(role, frozen) {
+  const suffix = frozen ? `\n\n${frozen}` : "";
+  return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${suffix}`;
+}
+
 export function apply(ctx, config = {}) {
   const workbenchHome = resolveWorkbenchHome(config.homeDir);
   const distDir = config.distDir ?? join(PKG_ROOT, "dist");
@@ -252,6 +257,30 @@ export function apply(ctx, config = {}) {
       getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
       isCoordinatorBound: (targetWs) =>
         Boolean(pool?.resolveEntry({ workspaceDir: targetWs })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.().hostAttached),
+      getCoordinatorPrompt: async (targetWs) => {
+        const entry = pool?.resolveEntry({ workspaceDir: targetWs });
+        const k = entry?.loader?.getKernel?.();
+        const bound = Boolean(k?.getOrchestrator?.()?.snapshot?.().hostAttached);
+        let isWb = false;
+        if (!bound && typeof targetWs === "string" && targetWs.trim()) {
+          try { isWb = statSync(join(targetWs.trim(), ".workbench")).isDirectory(); } catch { isWb = false; }
+        }
+        if (!bound && !isWb) return "";
+        const coordRole = k?.getChassis?.()?.getRoles?.().find((r) => r.id === "coordinator");
+        if (!coordRole) return "";
+        const key = normalizeWorkspaceKey(entry?.workspaceDir || targetWs || "");
+        let frozen = warmedBootMemory.get(key) ?? "";
+        if (!frozen && typeof k?.getBootMemory === "function") {
+          try {
+            const text = await k.getBootMemory();
+            if (typeof text === "string") {
+              frozen = text;
+              if (key) warmedBootMemory.set(key, text);
+            }
+          } catch { /* best-effort */ }
+        }
+        return formatRolePromptSection(coordRole, frozen.trim());
+      },
       getAttachments: hostBridge.resolveAttachmentsService,
       requestApproval: (req) => hostBridge.requestHostApproval(req),
     },
@@ -575,7 +604,7 @@ export function apply(ctx, config = {}) {
             sessionFrozenMemory.set(sid, (warmedBootMemory.get(wsKey) ?? "").trim());
           }
           const frozen = sessionFrozenMemory.get(sid);
-          return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${frozen ? `\n\n${frozen}` : ""}`;
+          return formatRolePromptSection(role, frozen);
         },
       });
     });

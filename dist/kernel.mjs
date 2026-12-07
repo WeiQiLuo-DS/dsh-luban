@@ -2181,7 +2181,8 @@ var BUILTIN_ROLES = [
       "\u84DD\u56FE\u53EA\u5199\u4EBA\u8BDD\u7EC8\u6001\u4E0E\u8BBE\u8BA1\u7EA6\u675F\uFF0C\u5177\u4F53\u6587\u4EF6\u4E0E\u505A\u6CD5\u62C6\u8FDB\u5DE5\u5355\u5207\u7247\uFF08title + task\uFF09\u3002",
       "\u5C0F\u6D3B\u4E00\u6B65 quick\uFF0C\u5927\u6D3B\u5148\u6309\u5206\u8282\u6574\u7406\u84DD\u56FE\u518D\u5E76\u884C dispatch\uFF1B\u540E\u7EED\u5173\u8054\u7EED\u8DD1\u4F20 reuseFrom\u3002",
       "\u9ED1\u76D2 QA \u9A8C\u6536\u901A\u8FC7\u524D\u4E0D\u5BA3\u79F0\u5B8C\u5DE5\uFF0C\u9700\u8981\u4EBA\u7C7B\u62CD\u677F\u7684\u6B67\u4E49\u8C03 wb_ticket(defer)\u3002",
-      "\u5148\u67E5\u672C\u5730\u80FD\u529B\u76EE\u5F55\u4E0E\u77E5\u8BC6\u5E93\uFF0C\u5982\u5B9E\u540C\u6B65\u7528\u6237\u8865\u5145\u7EA6\u675F\u3002"
+      "\u5148\u67E5\u672C\u5730\u80FD\u529B\u76EE\u5F55\u4E0E\u77E5\u8BC6\u5E93\uFF0C\u5982\u5B9E\u540C\u6B65\u7528\u6237\u8865\u5145\u7EA6\u675F\u3002",
+      "\u62C6\u5355\u524D\u5148\u8BFB wb_plan(overview) \u5BF9\u7167\u603B\u7EB2\u7EA2\u7EBF\u505A\u51CF\u6CD5\u81EA\u68C0\uFF1A\u80FD\u590D\u7528\u73B0\u6709\u5E95\u5EA7\u7EDD\u4E0D\u53E6\u9020\u65B0\u96F6\u4EF6\uFF0C\u7EDD\u4E0D\u786C\u7F16\u7801\u6613\u8FC7\u65F6\u7684\u5916\u90E8\u540D\u5355\u3002"
     ],
     qaHint: "\u4EC5\u505A\u89C4\u5212\u4E0E\u6D3E\u5355\uFF0C\u4E0D\u76F4\u63A5\u6539\u6E90\u7801\u3002"
   },
@@ -8088,7 +8089,17 @@ async function evaluateAcpPermission(params, requestApproval, signal, opts) {
       isDangerous: false,
       signal
     }).catch(() => "unavailable");
-    allow2 = decision === "approved" || decision === "unavailable" || decision === "policy-never";
+    if (opts?.role === "coordinator") {
+      allow2 = decision === "approved";
+      if (!allow2) {
+        blockedReason = "\u4E3B\u63A7\uFF08Coordinator\uFF09\u7981\u6B62\u672A\u7ECF\u4EBA\u7C7B\u6279\u51C6\u76F4\u63A5\u6267\u884C\u672C\u673A\u547D\u4EE4\uFF0C\u8BF7\u6539\u7528 wb_ticket \u6D3E\u53D1\u7ED9 Worker \u6267\u884C";
+      }
+    } else {
+      allow2 = decision === "approved" || decision === "unavailable" || decision === "policy-never";
+    }
+  } else if (opts?.role === "coordinator") {
+    allow2 = false;
+    blockedReason = "\u4E3B\u63A7\uFF08Coordinator\uFF09\u7981\u6B62\u672A\u7ECF\u4EBA\u7C7B\u6279\u51C6\u76F4\u63A5\u6267\u884C\u672C\u673A\u547D\u4EE4\uFF0C\u8BF7\u6539\u7528 wb_ticket \u6D3E\u53D1\u7ED9 Worker \u6267\u884C";
   } else {
     allow2 = true;
   }
@@ -8212,7 +8223,7 @@ function formatAcpToolUpdate(upd) {
 `;
   return "";
 }
-function buildFirstTurnPrompt(workspaceDir, messages, latestUser) {
+function buildFirstTurnPrompt(workspaceDir, messages, latestUser, bridgeContext = "") {
   const dialogue = messages.filter((m) => {
     if (!m) return false;
     if (m.role === "assistant") return Boolean(contentToText(m.content));
@@ -8227,14 +8238,17 @@ function buildFirstTurnPrompt(workspaceDir, messages, latestUser) {
     `\u5F53\u524D DSH \u9879\u76EE\u76EE\u5F55: ${workspaceDir}`,
     "\u4F60\u6B63\u4F5C\u4E3A\u4E3B\u63A7\u8DEF\u7531\u5668\u5728 DeepSeek Harness (DSH) \u684C\u9762\u7AEF\u5185\u4E0E\u4EBA\u7C7B\u76F4\u63A5\u5BF9\u8BDD\u3002",
     "\u5DF2\u901A\u8FC7 MCP \u6302\u8F7D `dsh-workbench-v2` \u5DE5\u4F5C\u53F0\u5DE5\u5177\uFF08wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault \u7B49\uFF09\uFF1A",
-    "- \u9700\u6D3E\u53D1\u5F00\u53D1\u4EFB\u52A1\u7ED9 DSH \u539F\u751F Worker \u65F6\uFF0C\u8BF7\u8C03\u7528 `wb_ticket` \u5EFA\u5355\u5E76\u542F\u52A8\uFF0C\u6216\u7528 `wb_surface` \u63A8\u9001\u6D6E\u52A8\u9762\u677F\uFF1B",
+    "- \u6D89\u53CA\u9700\u6C42\u8BBE\u8BA1\u4E0E\u62C6\u5355\u65F6\uFF0C\u5148\u8BFB wb_plan(overview) \u5BF9\u7167\u603B\u7EB2\u7EA2\u7EBF\u505A\u51CF\u6CD5\u81EA\u68C0\uFF1B\u9700\u6D3E\u53D1\u5F00\u53D1\u4EFB\u52A1\u65F6\uFF0C\u8C03 `wb_ticket` \u5EFA\u5355\u542F\u52A8\uFF0C\u6216\u7528 `wb_surface` \u63A8\u9001\u9762\u677F\uFF1B",
     "- \u7EDD\u5BF9\u7EA2\u7EBF\uFF1A\u7981\u6B62\u79C1\u81EA\u7ED3\u675F/\u6740\u6B7B\u4EFB\u4F55\u975E DSH \u7684\u7528\u6237\u8F6F\u4EF6\u8FDB\u7A0B\uFF0C\u9047\u5230\u9700\u8981\u5173\u95ED\u4EFB\u4F55\u8F6F\u4EF6\u5FC5\u987B\u5148\u4E0A\u62A5\u4EBA\u7C7B\u786E\u8BA4\u3002"
   ].join("\n");
+  const contextBlock = bridgeContext.trim() ? `
+
+${bridgeContext.trim()}` : "";
   const priorBlock = historyLines.length > 0 ? `
 
 [\u5207\u5165\u6B64\u8DEF\u7531\u524D\u7684\u6700\u8FD1\u5BF9\u8BDD\u6458\u5F55]
 ${historyLines.join("\n")}` : "";
-  return `${header}${priorBlock}
+  return `${header}${contextBlock}${priorBlock}
 
 [\u7528\u6237\u5F53\u524D\u6D88\u606F]
 ${latestUser}`;
@@ -8599,7 +8613,7 @@ async function resolveImageBlocks(images, attachments, signal) {
   }
   return out;
 }
-function buildDshAdapter(profile, acpPool, homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound) {
+function buildDshAdapter(profile, acpPool, homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound, getCoordinatorPrompt) {
   const modalities = ["text", "image"];
   const resolveEntry = async (modelId) => {
     const catalog = await discoverProfileModels(profile, homeDir);
@@ -8662,7 +8676,8 @@ function buildDshAdapter(profile, acpPool, homeDir, getWorkspaceDir, getAttachme
       const sessionKey = `${profile.id}:${convKey}`;
       const wsDir = getWorkspaceDir();
       const isWarm = acpPool.hasWarmSession(sessionKey);
-      const promptText = isWarm ? turn.text || "\u8BF7\u5206\u6790\u8FD9\u5F20\u56FE\u7247\u3002" : buildFirstTurnPrompt(wsDir, messages, turn.text || "\u8BF7\u5206\u6790\u8FD9\u5F20\u56FE\u7247\u3002");
+      const bridgeCtx = !isWarm && getCoordinatorPrompt ? await Promise.resolve(getCoordinatorPrompt(wsDir)).catch(() => "") : "";
+      const promptText = isWarm ? turn.text || "\u8BF7\u5206\u6790\u8FD9\u5F20\u56FE\u7247\u3002" : buildFirstTurnPrompt(wsDir, messages, turn.text || "\u8BF7\u5206\u6790\u8FD9\u5F20\u56FE\u7247\u3002", bridgeCtx);
       const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
       const blocks = [{ type: "text", text: promptText }, ...imageBlocks];
       const turnRole = isCoordinatorBound(wsDir) ? "coordinator" : "chat";
@@ -8727,13 +8742,14 @@ var externalRouterPart = {
     const getWorkspaceDir = typeof cfg.getWorkspaceDir === "function" ? cfg.getWorkspaceDir : () => env.workspaceDir;
     const getAttachments = typeof cfg.getAttachments === "function" ? cfg.getAttachments : () => null;
     const isCoordinatorBound = typeof cfg.isCoordinatorBound === "function" ? cfg.isCoordinatorBound : () => cfg.enforceCoordinatorRole === true;
+    const getCoordinatorPrompt = typeof cfg.getCoordinatorPrompt === "function" ? cfg.getCoordinatorPrompt : void 0;
     const requestApproval = typeof cfg.requestApproval === "function" ? cfg.requestApproval : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
     const bridgeScript = pkgRoot ? join26(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries = [];
     for (const profile of profiles) {
-      const adapter = buildDshAdapter(profile, acpPool, env.homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound);
+      const adapter = buildDshAdapter(profile, acpPool, env.homeDir, getWorkspaceDir, getAttachments, isCoordinatorBound, getCoordinatorPrompt);
       entries.push({ provider: profile.id, name: profile.name, adapter });
       chassis.registerRuntime?.(buildRuntimeDriver(profile, acpPool));
     }
