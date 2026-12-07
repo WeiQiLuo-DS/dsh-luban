@@ -1,10 +1,11 @@
-# dsh-workbench-v2
+# dsh-luban (Luban Workbench)
 
 <p>
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><strong>English</strong></a> ·
   <a href="parts-manifest.json">Parts Manifest (JSON)</a> ·
-  <a href="docs/blueprint.md">Architecture Summary</a>
+  <a href="docs/blueprint.md">Architecture Summary</a> ·
+  <a href="docs/HOST-SEAMS.md">Host Seams &amp; Self-Healing</a>
 </p>
 
 > **An open-source multi-agent collaboration workbench plugin for DeepSeek Harness (DSH).**
@@ -16,7 +17,7 @@
 
 A single AI chat window works great for quick questions, but falls apart on full multi-file projects: decisions get forgotten after context compaction, parallel edits collide, and the same agent that wrote the code rubber-stamps its own work.
 
-**`dsh-workbench-v2`** is a native plugin for **DeepSeek Harness (DSH)** with **zero third-party runtime dependencies** (running purely on Node 24 shipped with DSH). It presents two faces:
+**`dsh-luban`** (package / DSH plugin ID: `dsh-workbench-v2`) is a native plugin for **DeepSeek Harness (DSH)** with **zero third-party runtime dependencies** (running purely on Node 24 shipped with DSH). It presents two faces:
 
 - **For everyday tasks**: Effectively invisible — **0 buttons** added to DSH's native topbar, sidebar, or composer, leaving only a single translucent bottom-right Drawer capsule.
 - **For complex projects**: Splits the work across **three distinct agent roles** and surfaces only the relevant floating panels (Prototype Preview, Blueprint, Task Board, Activity Stream) on demand so you can monitor progress and steer at any time.
@@ -183,6 +184,8 @@ Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) dire
 
 ### Option 2: Local Build & Full Verification (Node.js >= 24)
 ```bash
+git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
+cd dsh-luban
 npm install
 npm run verify
 ```
@@ -193,7 +196,7 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
   ```yaml
   - insert:
       - id: dsh-workbench-v2
-        name: "file:///ABS/PATH/TO/dsh-workbench-v2/loader/index.js"
+        name: "file:///ABS/PATH/TO/dsh-luban/loader/index.js"
         inject: [tools]
         config:
           workspaceDir: "/ABS/PATH/TO/WORKSPACE"
@@ -206,7 +209,7 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
 ## 8. Repository Layout
 
 ```text
-dsh-workbench-v2/
+dsh-luban/                       # package / DSH plugin ID: dsh-workbench-v2
 ├── loader/index.js              # Immutable proxy shell (root tool registry + hot-swap + rollback)
 ├── core/                        # Thin chassis (5 contracts, timeline.jsonl spine, kernel assembler, E2E tests)
 ├── parts/                       # 16 zero-coupling standalone parts

@@ -1,4 +1,4 @@
-# dsh-workbench-v2
+# dsh-luban（鲁班工作台）
 
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·
@@ -19,7 +19,7 @@
 平时用 AI 聊天做简单问答很顺，但一开始做完整项目（多模块软件、一套实验数据、带界面的工具），
 单窗口很快就乱：需求聊着聊着忘了、多个改动互相覆盖、AI 改完自己说「好了」结果一跑就崩。
 
-`dsh-workbench-v2` 是装在 DSH 里的**原生插件**（零第三方运行时依赖，只用 DSH 自带的 Node 24）。
+**`dsh-luban`**（包名 / DSH 插件 ID：`dsh-workbench-v2`）是装在 DSH 里的**原生插件**（零第三方运行时依赖，只用 DSH 自带的 Node 24）。
 它把这件事拆成两副面孔：
 
 - **日常小事**：界面上几乎隐形——DSH 原生顶栏、侧栏、输入框**一个按钮都不加**，只在右下角留一枚半透明「抽屉」小胶囊。
@@ -40,7 +40,7 @@
 
 ## 一、活体工程导览：这个仓库自己就是教科书
 
-我们用 `dsh-workbench-v2` 建 `dsh-workbench-v2` 本身。所以整个建设过程**原样冻结在仓库里**，
+我们用 `dsh-luban`（内部包名 `dsh-workbench-v2`）自己建了自己。所以整个建设过程**原样冻结在仓库里**，
 不需要凭空编造的示例：把仓库克隆下来，在 DSH 里打开这个工程目录，就能亲眼看到它是怎么从零长出来的。
 
 | 你想看什么 | 打开哪里 | 你会看到 |
@@ -207,6 +207,8 @@ node scripts/wb.mjs doctor                      # 接缝体检（见第八节）
 **方式 2 · 本地构建与自检**（需 Node.js ≥ 24）：
 
 ```bash
+git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
+cd dsh-luban
 npm install
 npm run verify     # 类型检查、零件零耦合门禁、单测与打包一次跑完
 ```
