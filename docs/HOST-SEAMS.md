@@ -67,7 +67,7 @@ DSH 工作台宿主焊点体检（doctor）
 [PASS] http-manual · 焊点 4 — GET /manual → 200
 [PASS] session-controller · 焊点 2 — sessionControllerReady = true
 [PASS] llm-adapter · 焊点 5 — llmReady = true
-[PASS] parts-complete · 焊点 4 — 15 个零件全部就位
+[PASS] parts-complete · 焊点 4 — 16 个零件全部就位
 [PASS] shell-freshness · 焊点 4 — 静态外壳与磁盘一致（shellDirty=false）
 [PASS] loader-sync-pulse · 焊点 1 — 已带 workbench-sync-pulse v4 source 标记（kind + form）
 [PASS] loader-system-prompt · 焊点 6 — 已调用 systemPrompt.section 做会话级冻结注入
