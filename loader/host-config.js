@@ -133,12 +133,19 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
       const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
       if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
       if (opts.model?.model && typeof sc.selectModel === "function") {
-        await sc.selectModel({
-          sessionId,
-          ...(opts.model.provider ? { provider: opts.model.provider } : {}),
-          model: opts.model.model,
-          ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
-        });
+        try {
+          await sc.selectModel({
+            sessionId,
+            ...(opts.model.provider ? { provider: opts.model.provider } : {}),
+            model: opts.model.model,
+            ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
+          });
+        } catch (err) {
+          console.warn(
+            `[dsh-workbench-v2] selectModel fallback to host default for role "${opts.roleId}" (${opts.model.provider ? `${opts.model.provider}/` : ""}${opts.model.model}):`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       }
       return { sessionId, driverId: "dsh.session", roleId: opts.roleId };
     },

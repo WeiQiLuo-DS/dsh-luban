@@ -3,6 +3,7 @@
 <p>
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><strong>English</strong></a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="parts-manifest.json">Parts Manifest (JSON)</a> ·
   <a href="docs/blueprint.md">Architecture Summary</a> ·
   <a href="docs/HOST-SEAMS.md">Host Seams &amp; Self-Healing</a>
@@ -188,6 +189,7 @@ Prebuilt stable artifacts (`dist/kernel.mjs` and `client/index.js`) ship directl
 git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
 dsh plugin --profile <name> add /ABS/PATH/TO/dsh-luban
 ```
+- **Model onboarding out of the box**: Open **Settings → Workbench** to pick coordinator/worker/QA models directly from auto-populated grouped dropdowns (no manual typing). Click **「📋 复制 AI 检索引导词」** to let your active agent scan local ACP CLIs and API key env-var names dynamically.
 - **Desktop / Web profile**: DSH mounts `loader/index.js` on the host and `client/index.js` onto `shell.overlay`.
 - **Headless CLI smoke test (zero changes to existing profiles)**:
   ```yaml

@@ -3,6 +3,7 @@
 <p>
   <a href="README.md"><strong>简体中文</strong></a> ·
   <a href="README.en.md">English</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
   <a href="parts-manifest.json">机读零件清单</a> ·
   <a href="docs/blueprint.md">架构摘要</a> ·
   <a href="docs/HOST-SEAMS.md">宿主焊点与自愈</a>
@@ -212,6 +213,8 @@ dsh plugin --profile <name> add <本仓库路径>
 ```
 
 DSH 会自动读取仓库自带的装载声明，把工作台的工具、面板与设置页一并挂上——你不需要手工复制文件，也不用先跑构建。
+
+> **装好后一键配齐模型**：打开 **设置 → 工作台 → 角色模型分工**，全部渠道都会自动聚合成下拉选项，不必手敲模型代号；若想让 AI 帮你扫出本机隐藏的 ACP 客户端或外部 API Key 渠道，点右上角 **「📋 复制 AI 检索引导词」** 发给当前对话的 DS 即可。
 
 **方式 3 · 二次开发与全量自检**（修改插件源码后才需要，需 Node.js ≥ 24）：
 

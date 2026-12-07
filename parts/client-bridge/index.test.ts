@@ -230,18 +230,21 @@ describe("client-bridge part", () => {
         markdown: string;
       };
       expect(payload.ok).toBe(true);
-      expect(payload.sections).toHaveLength(5);
+      expect(payload.sections).toHaveLength(6);
       expect(payload.sections.map((section) => section.id)).toEqual([
         "quickstart",
         "blueprint-sandbox",
         "quick-ticket",
         "client-bridge",
         "dropin-part",
+        "model-onboarding",
       ]);
       expect(payload.sections.every((section) => section.steps.length >= 3)).toBe(true);
       expect(payload.tools).toContain("wb_bridge");
       expect(payload.wakePrompt).toBe("用 dsh-workbench 接管当前项目并开启后台监听");
       expect(payload.markdown).toContain("内置活说明书");
+      expect(payload.markdown).toContain("装机模型引导");
+      expect(payload.markdown).toContain("externalRouters");
 
       const mdRes = fakeRes();
       await route.handler({
@@ -309,8 +312,9 @@ describe("client-bridge part", () => {
         sections: unknown[];
       };
       expect(manual.ok).toBe(true);
-      expect(manual.sections).toHaveLength(5);
+      expect(manual.sections).toHaveLength(6);
       expect(manual.markdown).toContain("跨端外接触手状态");
+      expect(manual.markdown).toContain("装机模型引导");
 
       const unlinked = (await kernel.handleTool(
         "wb_bridge",

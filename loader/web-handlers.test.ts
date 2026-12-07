@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { computeShellHash } from "./host-config.js";
+import { computeShellHash, createDshSessionRuntime } from "./host-config.js";
 import { readClientBundleHash } from "../core/client-bundle.ts";
 import { createBootloader } from "./bootloader.js";
 import { createWorkspacePool } from "./workspace-pool.js";
@@ -367,5 +367,81 @@ describe("multi-workspace session affinity & zero-build fallback (B03 / U01)", (
     await loader.start();
     expect(await loader.callTool("any", {})).toEqual({ ok: true });
     await loader.stop();
+  });
+
+  it("aggregates availableModelGroups across host providers, persists externalRouters, and falls back when selectModel throws", async () => {
+    const cfgDir = makeTemp();
+    const configPath = join(cfgDir, "config.json");
+    let reloaded = 0;
+    const entry = {
+      workspaceDir: cfgDir,
+      loader: {
+        getKernel: () => ({ listParts: () => [], getClientBundleHash: () => "abc123def456" }),
+        reload: async () => { reloaded += 1; },
+      },
+      startPromise: Promise.resolve(),
+    };
+    const pool = {
+      ...poolStub(entry, { activeWs: cfgDir, setActive: [], bind: [] }),
+      reloadAll: async () => { reloaded += 1; },
+    };
+    const llmSvc = {
+      registerAdapter: () => () => {},
+      listProviders: () => [
+        { id: "deepseek-official", name: "DeepSeek" },
+        { id: "external-agy", name: "Antigravity ACP" },
+      ],
+      listModels: async (pid: string) => {
+        if (pid === "deepseek-official") return [{ id: "deepseek-chat", name: "DeepSeek Chat" }];
+        if (pid === "external-agy") return [{ id: "gemini-3-pro", name: "Gemini 3 Pro", badge: { text: "ACP" } }];
+        return [];
+      },
+    };
+    const handles = new Map([["external-agy", {}]]);
+    const handlers = handlersFor(pool, {
+      configPath,
+      llmAdapterHandles: handles,
+      hostBridge: {
+        ...hostBridgeStub(),
+        resolveLlmService: () => llmSvc,
+      },
+    });
+
+    const cfg = await handlers.getConfig();
+    expect(cfg.registeredModelsCount).toEqual({ "external-agy": 1 });
+    expect(cfg.availableModelGroups).toEqual([
+      {
+        provider: "deepseek-official",
+        providerName: "DeepSeek",
+        models: [{ provider: "deepseek-official", id: "deepseek-chat", name: "DeepSeek Chat" }],
+      },
+      {
+        provider: "external-agy",
+        providerName: "Antigravity ACP",
+        models: [{ provider: "external-agy", id: "gemini-3-pro", name: "Gemini 3 Pro", badge: "ACP" }],
+      },
+    ]);
+
+    const updated = await handlers.updateConfig({
+      externalRouters: [{ id: "external-custom", name: "Custom ACP", binary: "custom-cli" }],
+    });
+    expect(updated.ok).toBe(true);
+    expect(reloaded).toBe(1);
+    const refreshedCfg = await handlers.getConfig();
+    expect(refreshedCfg.externalRouters).toEqual([{ id: "external-custom", name: "Custom ACP", binary: "custom-cli" }]);
+
+    // createDshSessionRuntime must gracefully fall back to the host default model if selectModel fails
+    const rt = createDshSessionRuntime({
+      create: async () => ({ sessionId: "sess-fallback-1" }),
+      selectModel: async () => { throw new Error("retired model"); },
+    })!;
+    const spawned = await rt.spawn({
+      roleId: "worker.dev",
+      title: "dev",
+      cwd: cfgDir,
+      systemPrompt: "hi",
+      model: { provider: "legacy", model: "retired-v1" },
+    });
+    expect(spawned).toEqual({ sessionId: "sess-fallback-1", driverId: "dsh.session", roleId: "worker.dev" });
   });
 });

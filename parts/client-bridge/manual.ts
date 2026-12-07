@@ -1,5 +1,5 @@
 /**
- * 内置活说明书：按当前真机动态汇总已挂载的工具、角色与面板，生成五张场景折叠卡 + 完整 Markdown。
+ * 内置活说明书：按当前真机动态汇总已挂载的工具、角色与面板，生成六张场景折叠卡 + 完整 Markdown。
  * 只读、零副作用；外部客户端与设置面板读的是同一份真值。
  */
 import type { WorkbenchChassis } from "../../core/contracts.ts";
@@ -116,6 +116,17 @@ function buildSections(ctx: {
         "重启工作台或触发热收录后，`wb_surface action=catalog` 就能看到新工具；它和内置工具一样受角色边界约束。",
         "装错或不要了：删文件即零残留退场，或在「设置 → 工作台」里停用该零件。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
+      ],
+    },
+    {
+      id: "model-onboarding",
+      title: "装机模型引导：让 AI 自动检索本机 ACP 与外部 API Key",
+      summary: "不维护会过时的厂商死名单：装好后让当前对话的 AI 按本引导实时检索本机环境，把可用的 ACP 客户端与外部 API Key 渠道汇入下拉选项。",
+      steps: [
+        `先查现状：GET ${ctx.apiBase}/config 读取 \`availableModelGroups\` 与 \`hostLlmProviders\`，看清 DSH 当前已就绪的渠道与模型下拉清单。`,
+        "再做开放式本机探测（铁律：绝不读取、打印或上传密钥明文）：在 PATH 与常见软件目录排查支持 ACP stdio 的本地 CLI（看 `--help` 是否含 `acp` / `--stdio`），同时只盘点外部模型 API Key 环境变量名（如 `*_API_KEY`、`*_TOKEN`）。",
+        `把新发现接入下拉选项：经人类同意后，将支持 ACP 的命令行按通用合同写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（\`{ id, name, binary, extraArgs: ["acp", "--stdio"] }\`，或 POST ${ctx.apiBase}/config），再调 POST ${ctx.apiBase}/models/refresh 刷新；检测到外部 API Key 则引导用户在 DSH 原生模型设置中启用对应渠道。`,
+        "最后配角色分工：让用户在「设置 → 工作台 → 角色模型分工」全部用下拉勾选（或写入 `roleModels` 的 `{ provider, model }`），建议强思考模型当主控、便宜快速模型跑开发/科研与黑盒 QA；配置失效时派单会自动回退默认模型。",
       ],
     },
   ];

@@ -255,6 +255,7 @@ type Internals = {
   panelSpec: (id: string) => { title: string } | null;
   freeRectFor: (id: string, preferred: { x: number; y: number; w: number; h: number }) => { x: number; y: number; w: number; h: number };
   loadState: () => void;
+  loadParts: () => void;
   subscribeSessions: (ctx: Record<string, unknown>) => void;
   setRoleFormField: (field: string, value: string) => void;
   submitRoleForm: () => Promise<unknown>;
@@ -694,7 +695,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     internals.openPanel("workbench.settings", { pinned: true });
     const settingsPanel = find(injected[0].component(), (node) => node.props?.["data-dsh-panel-id"] === "workbench.settings");
     expect(settingsPanel).toBeDefined();
-    expect(textOf(settingsPanel)).toContain("角色模型覆盖");
+    expect(textOf(settingsPanel)).toContain("角色模型分工");
     internals.closePanel("workbench.settings");
 
     // Virtual cursor: this harness has no resolvable DOM target, so the old ghost arrow at (24,24)
@@ -2578,5 +2579,87 @@ describe("multi-plugin ecosystem & desktop host compatibility", () => {
     expect((mounted.internals.store.get() as any).tickets).toEqual([]);
     expect((mounted.internals.store.get() as any).catalog).toEqual([]);
     expect(mounted.internals.store.get().panels.slate).toBeUndefined();
+  });
+
+  it("renders grouped role-model <select> dropdowns for built-in and custom roles, saves provider+model pairs, and preserves unlisted entries", async () => {
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    const mounted = mountOverlay({
+      fetchImpl: async (url: string) => {
+        if (url.includes("/config")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              workspaceDir: "/ws-models",
+              roleModels: { "worker.dev": { model: "deepseek-chat" }, "qa.blackbox": { provider: "retired", model: "old-qa" } },
+              availableModelGroups: [
+                {
+                  provider: "deepseek-official",
+                  providerName: "DeepSeek",
+                  models: [{ provider: "deepseek-official", id: "deepseek-chat", name: "DeepSeek Chat" }],
+                },
+                {
+                  provider: "external-agy",
+                  providerName: "Antigravity ACP",
+                  models: [{ provider: "external-agy", id: "gemini-3-pro", name: "Gemini 3 Pro", badge: "ACP" }],
+                },
+              ],
+            }),
+          };
+        }
+        if (url.includes("/parts")) return { ok: true, status: 200, json: async () => [] };
+        if (url.includes("/state")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              workspaceDir: "/ws-models",
+              panels: [],
+              parts: [],
+              roles: [
+                { id: "coordinator", name: "主控编排", category: "coordinator", builtin: true, tools: {} },
+                { id: "worker.dev", name: "开发执行", category: "worker", builtin: true, tools: {} },
+                { id: "worker.research", name: "科研分析", category: "worker", builtin: true, tools: {} },
+                { id: "qa.blackbox", name: "黑盒 QA", category: "qa", builtin: true, tools: {} },
+                { id: "worker.video", name: "视频导演", category: "worker", builtin: false, extends: "worker.dev", tools: {} },
+              ],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    mounted.internals.loadState();
+    mounted.internals.loadParts();
+    mounted.internals.openPanel("workbench.settings", { pinned: true });
+    await flush();
+
+    const tree = mounted.tree();
+    expect(find(tree, (n) => n.props?.["data-copy-model-guide"] === "true")).toBeDefined();
+    for (const rid of ["coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.video"]) {
+      const sel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === rid);
+      expect(sel).toBeDefined();
+    }
+    const devSel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === "worker.dev")!;
+    expect(devSel.props?.value).toBe("deepseek-official::deepseek-chat");
+    expect(find(devSel, (n) => n.type === "optgroup" && n.props?.label === "Antigravity ACP")).toBeDefined();
+
+    // Unlisted legacy/offline selection is preserved with a warning option instead of being silently dropped
+    const qaSel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === "qa.blackbox")!;
+    expect(qaSel.props?.value).toBe("retired::old-qa");
+    expect(textOf(qaSel)).toContain("⚠");
+
+    // Selecting a grouped option stores both provider and model in store.roleModels
+    const coordSel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === "coordinator")!;
+    (coordSel.props!.onChange as (e: unknown) => void)({ target: { value: "external-agy::gemini-3-pro" } });
+    expect((mounted.internals.store.get() as any).roleModels.coordinator).toEqual({
+      provider: "external-agy",
+      model: "gemini-3-pro",
+    });
+
+    // Clicking copy guide button updates notice cleanly even in headless test env
+    const copyBtn = find(mounted.tree(), (n) => n.props?.["data-copy-model-guide"] === "true")!;
+    (copyBtn.props!.onClick as () => void)();
+    expect((mounted.internals.store.get() as any).notice).toContain("wb_bridge");
   });
 });

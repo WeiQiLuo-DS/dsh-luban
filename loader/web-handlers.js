@@ -134,17 +134,54 @@ export function createWebServerHandlers({
       const llmSvc = hostBridge.resolveLlmService();
       let hostLlmProviders = [];
       const registeredModelsCount = {};
+      const availableModelGroups = [];
       try {
         if (typeof llmSvc?.listProviders === "function") hostLlmProviders = llmSvc.listProviders();
-        if (typeof llmSvc?.listModels === "function") {
-          for (const pid of llmAdapterHandles.keys()) {
-            try {
-              const list = await Promise.race([
-                llmSvc.listModels(pid),
-                new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
-              ]);
-              registeredModelsCount[pid] = Array.isArray(list) ? list.length : 0;
-            } catch { /* ignore */ }
+        const orderedProviders = [];
+        const seenProviders = new Set();
+        for (const p of Array.isArray(hostLlmProviders) ? hostLlmProviders : []) {
+          const pid = typeof p === "string" ? p.trim() : typeof p?.id === "string" ? p.id.trim() : "";
+          const pname = typeof p === "object" && typeof p?.name === "string" ? p.name.trim() : pid;
+          if (!pid || seenProviders.has(pid)) continue;
+          seenProviders.add(pid);
+          orderedProviders.push({ id: pid, name: pname || pid });
+        }
+        for (const pid of llmAdapterHandles.keys()) {
+          if (typeof pid !== "string" || !pid.trim() || seenProviders.has(pid)) continue;
+          seenProviders.add(pid);
+          orderedProviders.push({ id: pid, name: pid });
+        }
+        if (typeof llmSvc?.listModels === "function" && orderedProviders.length > 0) {
+          const results = await Promise.all(
+            orderedProviders.map(async (prov) => {
+              try {
+                const list = await Promise.race([
+                  Promise.resolve(llmSvc.listModels(prov.id)),
+                  new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+                ]);
+                return { prov, list: Array.isArray(list) ? list : [] };
+              } catch {
+                return { prov, list: [] };
+              }
+            }),
+          );
+          for (const { prov, list } of results) {
+            if (llmAdapterHandles.has(prov.id)) registeredModelsCount[prov.id] = list.length;
+            const validModels = [];
+            for (const m of list) {
+              if (!m || typeof m.id !== "string" || !m.id.trim()) continue;
+              const id = m.id.trim();
+              const name = typeof m.name === "string" && m.name.trim() ? m.name.trim() : id;
+              const badgeText = m.badge && typeof m.badge.text === "string" && m.badge.text.trim() ? m.badge.text.trim() : "";
+              validModels.push({ provider: prov.id, id, name, ...(badgeText ? { badge: badgeText } : {}) });
+            }
+            if (validModels.length > 0) {
+              availableModelGroups.push({
+                provider: prov.id,
+                providerName: prov.name || prov.id,
+                models: validModels,
+              });
+            }
           }
         }
       } catch { /* ignore */ }
@@ -160,6 +197,7 @@ export function createWebServerHandlers({
         llmReady: Boolean(llmSvc && typeof llmSvc.registerAdapter === "function"),
         registeredLlmProviders: [...llmAdapterHandles.keys()],
         registeredModelsCount,
+        availableModelGroups,
         hostLlmProviders,
         llmSyncErrors: hostBridge.getLastLlmSyncErrors(),
         apiBase: resolveApiBase(),
@@ -189,6 +227,7 @@ export function createWebServerHandlers({
       const next = {
         ...cur,
         ...(body.roleModels && typeof body.roleModels === "object" ? { roleModels: body.roleModels } : {}),
+        ...(Array.isArray(body.externalRouters) ? { externalRouters: body.externalRouters } : {}),
         ...(typeof body.workspaceDir === "string" && body.workspaceDir.trim() ? { workspaceDir: body.workspaceDir.trim() } : {}),
         ...(maxWorkers !== undefined ? { maxConcurrentWorkers: maxWorkers } : {}),
       };
@@ -234,6 +273,10 @@ export function createWebServerHandlers({
       };
     },
     async refreshModels(body, _req, url) {
+      if (configPath) {
+        const diskCfg = readUserConfig(configPath);
+        await pool.reloadAll((wsDir) => buildBootOpts(wsDir, diskCfg, wsDir === pool.primary.workspaceDir));
+      }
       const target = pool.resolveEntry({
         workspaceDir: typeof body?.workspaceDir === "string" ? body.workspaceDir : url?.searchParams?.get("workspaceDir") || undefined,
         sessionId: typeof body?.sessionId === "string" ? body.sessionId : url?.searchParams?.get("sessionId") || undefined,

@@ -38,7 +38,7 @@ const CAPABILITY_SIGNPOST =
   "[工作台能力路标] " +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
   "手机遥控/微信QQ飞书通知→wb_remote 或右下角「📱 手机遥控」面板；" +
-  "接外部模型/外部 Harness→通用 ACP stdio USB-C 槽（external-router）或 DSH 原生 ctx.llm.registerAdapter；" +
+  "接外部模型/配角色分工→见 wb_bridge(manual)《装机模型引导》（只查本机 ACP CLI 与密钥环境变量名，绝不打印明文，接入 externalRouters 后刷出下拉选项）；" +
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
   "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
 

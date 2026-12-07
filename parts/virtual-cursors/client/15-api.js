@@ -225,7 +225,11 @@ function loadParts() {
   }).catch(function () { store.set({ partsLoaded: true }); });
   fetchJson(withContextQuery(URLS.config)).then(function (c) {
     if (!c || typeof c !== "object") return;
-    var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {} };
+    var patch = {
+      workspaceDir: c.workspaceDir || store.get().workspaceDir,
+      roleModels: c.roleModels || {},
+      availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [],
+    };
     if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
     store.set(patch);
   }).catch(function () {});
@@ -281,14 +285,8 @@ function refreshExternalModels() {
     var keys = Object.keys(counts);
     var summary = keys.length ? keys.map(function (k) { return k + ":" + counts[k]; }).join("，") : "无已启用外部模型";
     store.set({ busyId: null, notice: "已刷新外部模型列表（" + summary + "）" });
+    loadParts();
   }).catch(function (err) { store.set({ busyId: null, notice: "刷新外部模型失败：" + String((err && err.message) || err) }); });
-}
-function setRoleModelText(roleId, text) {
-  var next = Object.assign({}, store.get().roleModels);
-  var t = String(text || "").trim();
-  if (!t) delete next[roleId];
-  else next[roleId] = { model: t };
-  store.set({ roleModels: next });
 }
 
 var api = {

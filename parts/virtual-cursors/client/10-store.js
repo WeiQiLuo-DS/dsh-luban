@@ -96,6 +96,7 @@ var store = (function () {
     workspaceDir: "",
     sessionId: "",
     roleModels: {},
+    availableModelGroups: [],
     maxConcurrentWorkers: 2,
     busyId: null,
     notice: "",
