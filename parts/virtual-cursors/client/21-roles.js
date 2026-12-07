@@ -59,8 +59,18 @@ function roleFormField(state, field, label, placeholder) {
     }));
 }
 
+function roleParentOptions(state, selfId) {
+  var roles = Array.isArray(state.roles) ? state.roles : [];
+  var workers = roles.filter(function (r) { return r && r.id && r.category === "worker" && r.id !== selfId; });
+  if (!workers.length) return ROLE_PARENT_OPTIONS;
+  var opts = [{ id: "", label: "不继承（独立顶层角色）" }];
+  workers.forEach(function (r) { opts.push({ id: r.id, label: r.id + " · " + (r.name || r.id) }); });
+  return opts;
+}
+
 function roleFormView(state) {
   var form = state.roleForm || roleFormDefaults();
+  var parentOpts = roleParentOptions(state, String(form.id || "").trim());
   return h("div", { className: "wb-card", "data-role-form": "true", style: { marginTop: 8 } },
     roleFormField(state, "name", "角色名", "如：论文文献速读员"),
     roleFormField(state, "id", "角色 id（留空自动生成）", "worker.lit"),
@@ -68,7 +78,7 @@ function roleFormView(state) {
       h("select", {
         className: "wb-input", "data-role-field": "parent", value: form.parent || "",
         onChange: function (e) { setRoleFormField("parent", e.target.value); },
-      }, ROLE_PARENT_OPTIONS.map(function (opt) {
+      }, parentOpts.map(function (opt) {
         return h("option", { key: opt.id, value: opt.id }, opt.label);
       }))),
     roleFormField(state, "workflowSteps", "固定工作流步骤（用 -> 分隔，可留空继承父类）", "检索 -> 提炼 -> 出对比卡"),

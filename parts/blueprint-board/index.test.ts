@@ -6,6 +6,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -765,5 +766,34 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
     const sec1 = bpState.nodes.find((n) => n.id === "sec-1")!;
     expect(sec1.notes?.map((n) => n.text)).toContain("不得修改受保护内置二进制。");
     expect(bpState.nodes.some((n) => n.id === "manual-panel" && n.title === "内置说明书")).toBe(true);
+  });
+
+  it("leaves no orphan backlog folder on invalid dependsOn and blocks preview junctions escaping workspace", async () => {
+    const dir = makeTemp();
+    const outside = makeTemp();
+    writeFileSync(join(outside, "secret.txt"), "OUTSIDE_SECRET", "utf8");
+    mkdirSync(join(dir, ".workbench", "preview", "v1"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "preview", "v1", "index.html"), "<h1>ok</h1>", "utf8");
+    symlinkSync(outside, join(dir, ".workbench", "preview", "v1", "escape-link"), process.platform === "win32" ? "junction" : "dir");
+
+    const kernel = await makeKernel(dir);
+    await expect(
+      kernel.handleTool("wb_ticket", { action: "quick", title: "坏单", goal: "自依赖", dependsOn: ["T-0001"] }),
+    ).rejects.toThrow(/不能依赖自身/);
+    expect(existsSync(join(dir, ".workbench", "tickets", "backlog", "T-0001"))).toBe(false);
+
+    await kernel.handleTool(
+      "wb_plan",
+      { action: "preview", op: "register", versionId: "v1", filePath: ".workbench/preview/v1/index.html" },
+      { actor: "coordinator" },
+    );
+    const previewRoute = kernel.getChassis().getRoutes!().find((r) => r.suffix === "/preview")!;
+    const res = { statusCode: 0, setHeader: () => {}, end: () => {} };
+    await previewRoute.handler({
+      req: { method: "GET", url: "/api/workbench-v2/preview/v1/escape-link/secret.txt" },
+      res,
+      url: new URL("http://127.0.0.1/api/workbench-v2/preview/v1/escape-link/secret.txt"),
+    });
+    expect(res.statusCode).toBe(403);
   });
 });

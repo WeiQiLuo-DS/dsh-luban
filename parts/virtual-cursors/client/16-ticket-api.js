@@ -94,15 +94,17 @@ function releaseTickets(ticketId) {
   });
 }
 
-function resolveQuestion(questionId, answer) {
+function resolveQuestion(questionId, answer, onDone) {
   var text = String(answer || "").trim();
   if (!questionId || !text || typeof fetch !== "function") return;
   callTool("wb_ticket", { action: "resolve_question", questionId: questionId, answer: text }).then(function () {
     flash("已提交裁决，正在通知主控继续推进");
     loadState();
     maybeAutoJumpCoordinator();
+    if (typeof onDone === "function") onDone(true);
   }).catch(function (err) {
     flash("提交裁决失败：" + String((err && err.message) || err));
+    if (typeof onDone === "function") onDone(false);
   });
 }
 

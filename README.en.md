@@ -32,7 +32,7 @@ Think of the workbench as a small engineering team — a project lead, builders,
 |---|---|---|
 | **Coordinator** | Talks with you to clarify goals, jots down rough drafts, finalizes the blueprint, dispatches tickets, and tracks progress. | **Has no source-code editing tools** — cannot quietly hack the codebase itself; must dispatch tickets. |
 | **Workers (parallel × N)** | Each takes one ticket: software workers edit inside their own isolated directory copy so parallel edits never collide; research/data workers run inside a single persistent Python interpreter (`wb_python`) to compute and inspect plots. Submits a usage guide when done. | **Cannot touch the main repo, other workers' sandboxes, or workbench state files.** |
-| **QA Reviewer (Black-Box)** | Tests deliverables strictly from a real user's perspective and writes an unbounded prose review report. If any core path was not actually exercised, the engine refuses a `pass` verdict. | **Has no source-code read tools** — forced to test real behavior instead of skimming code. |
+| **QA Reviewer (Black-Box)** | Tests deliverables strictly from a real user's perspective and writes an unbounded prose review report. If any core path was not actually exercised, the engine refuses a `pass` verdict. | **Has no source-reading shortcut tools (`read_file` / `grep` / `glob` on source paths)** — making real runtime verification the path of least resistance (enforced at the agent tool/path layer rather than an OS container). |
 
 ---
 
@@ -182,16 +182,13 @@ Normally, editing a live DSH plugin triggers hot reload, tearing down its regist
 ### Option 1: Instant UI Preview (Zero Install)
 Open [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) directly in any browser to try the bottom-right Drawer, draggable/pinnable panels, Role Studio, Blueprint/Scratchpad tabs, live ticket drafting, and SVG virtual cursors.
 
-### Option 2: Local Build & Full Verification (Node.js >= 24)
+### Option 2: Mount Inside DeepSeek Harness (DSH · Zero-Build Out of the Box)
+Prebuilt stable artifacts (`dist/kernel.mjs` and `client/index.js`) ship directly in the repository, so you can clone and mount without installing dev dependencies or compiling:
 ```bash
 git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
-cd dsh-luban
-npm install
-npm run verify
+dsh plugin --profile <name> add /ABS/PATH/TO/dsh-luban
 ```
-Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (25 suites / 312 tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
-
-### Option 3: Mount Inside DeepSeek Harness (DSH)
+- **Desktop / Web profile**: DSH mounts `loader/index.js` on the host and `client/index.js` onto `shell.overlay`.
 - **Headless CLI smoke test (zero changes to existing profiles)**:
   ```yaml
   - insert:
@@ -202,7 +199,15 @@ Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC
           workspaceDir: "/ABS/PATH/TO/WORKSPACE"
   ```
   Run `dsh --profile headless --patch ./your-patch.yml ...` to invoke native workbench tools immediately.
-- **Desktop / Web profile**: Install this directory as a local DSH plugin (`dsh plugin --profile <name> add <path>`); DSH mounts `loader/index.js` on the host and `client/index.js` onto `shell.overlay`.
+
+### Option 3: Developing & Full Verification (Node.js >= 24)
+Only needed when modifying source code:
+```bash
+cd dsh-luban
+npm install
+npm run verify
+```
+Runs strict `tsc --noEmit`, `check:parts` (zero cross-part imports + ≤ 350 LOC cap), `vitest run` (25 suites / 312+ tests), and `esbuild` bundling (`dist/`, `client/index.js`, and auto-generated `parts-manifest.json`).
 
 ---
 

@@ -111,7 +111,8 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
     box.className = text ? "msg" : "msg hidden";
   }
   function clearNode(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-  function sendCmd(text, keyPrefix) {
+  function sendCmd(text, keyPrefix, exactKey) {
+    var idem = exactKey || (keyPrefix ? keyPrefix + "-" + Date.now() : undefined);
     return fetch(API + "/remote/command", {
       method: "POST",
       headers: headers(true),
@@ -119,11 +120,18 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
         channel: "mobile-web",
         senderId: "mobile-ui",
         text: text,
-        idempotencyKey: keyPrefix ? keyPrefix + "-" + Date.now() : undefined
+        idempotencyKey: idem
       })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      showReply((d && (d.reply || d.error)) || "已完成");
-      return loadState();
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        var ok = !!(r && r.ok && (!d || d.ok !== false));
+        showReply((d && (d.reply || d.error)) || (ok ? "已完成" : ("请求失败 HTTP " + (r ? r.status : "?"))));
+        loadState();
+        return { ok: ok, data: d };
+      });
+    }).catch(function (err) {
+      showReply("⚠️ 发送失败，请检查网络后重试（输入内容已保留）：" + String((err && err.message) || err));
+      return { ok: false, error: err };
     });
   }
   function renderQuestions(qs) {
@@ -203,18 +211,24 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
     loadState();
   };
   $("restartBtn").onclick = function () { sendCmd("重启"); };
-  $("sendWishBtn").onclick = function () {
-    var t = $("wishInput").value.trim();
-    if (!t) return;
-    $("wishInput").value = "";
-    sendCmd(t);
-  };
-  $("sendTicketBtn").onclick = function () {
-    var t = $("wishInput").value.trim();
-    if (!t) return;
-    $("wishInput").value = "";
-    sendCmd("新建：" + t, "ticket");
-  };
+  var draftKey = "", draftKeyText = "", draftSending = false;
+  function sendDraft(prefix, cmdPrefix) {
+    var inp = $("wishInput");
+    var t = inp.value.trim();
+    if (!t || draftSending) return;
+    if (draftKeyText !== prefix + ":" + t) { draftKeyText = prefix + ":" + t; draftKey = prefix + "-" + Date.now(); }
+    draftSending = true;
+    $("sendWishBtn").disabled = true;
+    $("sendTicketBtn").disabled = true;
+    sendCmd(cmdPrefix + t, prefix, draftKey).then(function (res) {
+      draftSending = false;
+      $("sendWishBtn").disabled = false;
+      $("sendTicketBtn").disabled = false;
+      if (res && res.ok) { inp.value = ""; draftKey = ""; draftKeyText = ""; }
+    });
+  }
+  $("sendWishBtn").onclick = function () { sendDraft("wish", ""); };
+  $("sendTicketBtn").onclick = function () { sendDraft("ticket", "新建："); };
   loadState();
 })();
 </script>

@@ -41,6 +41,7 @@ export interface PanelProvider {
   group: "core" | "plugin" | "settings";
   icon: string;
   whenToShow: string;
+  entryUrl?: string;
   focusSchema?: Record<string, string>;
   defaultSize: { w: number; h: number };
   minSize?: { w: number; h: number };

@@ -307,6 +307,8 @@ function panelSpec(id) {
     group: hit.group || "core",
     icon: hit.icon || "▦",
     desc: hit.desc || hit.whenToShow || "",
+    entryUrl: hit.entryUrl || (hit.view && hit.view.url) || "",
+    view: hit.view || null,
     size: PANEL_SIZE[id] || hit.size || { w: 430, h: 430 },
   };
 }

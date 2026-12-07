@@ -36,6 +36,8 @@
     "scripts/restart-selftest.mjs",
     "dist/releases",
     "dist/active.json",
+    "dist/kernel.mjs",
+    "dist/boot.py",
     "dist/contracts.js",
     "cordis.patch.yml",
     "parts-manifest.json",

@@ -33,7 +33,11 @@ await build({
 });
 
 const bootPy = join(root, "parts", "python-runtime", "boot.py");
-if (existsSync(bootPy)) copyFileSync(bootPy, join(releaseDir, "boot.py"));
+if (existsSync(bootPy)) {
+  copyFileSync(bootPy, join(releaseDir, "boot.py"));
+  copyFileSync(bootPy, join(distDir, "boot.py"));
+}
+copyFileSync(outfile, join(distDir, "kernel.mjs"));
 
 const { assertClassicScript, bundleClientSource } = await import("../parts/virtual-cursors/client/bundle.mjs");
 const clientSource = bundleClientSource();

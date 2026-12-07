@@ -79,6 +79,23 @@ function postSurface(body) {
   return postJson(withContextQuery(URLS.surface), payload);
 }
 
+var EMPTY_BP = { version: 1, updatedAt: "", title: "", overview: "", principles: [], previewVersionId: "", nodes: [], scratchpad: [] };
+var EMPTY_SNAP = { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} };
+var loadStateSeq = 0;
+
+function applyHostSession(sid) {
+  var nextSid = typeof sid === "string" ? sid.trim() : "";
+  if (!nextSid || store.get().sessionId === nextSid) return;
+  var cur = store.get();
+  var hadPrev = Boolean(cur.sessionId || cur.workspaceDir || eventSource);
+  loadStateSeq += 1;
+  store.set({
+    sessionId: nextSid, workspaceDir: "", selectedTicketId: null,
+    miniTicket: null, selectedPreviewId: null, openDraftPopoverId: null, openNoteSectionId: null,
+  });
+  if (hadPrev) { connectEvents(); loadState(); loadParts(); }
+}
+
 function subscribeSessions(ctx) {
   if (!ctx || typeof ctx.get !== "function") return;
   var s = null;
@@ -86,18 +103,14 @@ function subscribeSessions(ctx) {
   if (!s) return;
   var next = function (v) {
     if (v && typeof v === "object") {
-      var patch = {};
-      if (v.contextPressure !== undefined) patch.pressure = v.contextPressure;
-      var sid = v.activeSessionId || v.currentSessionId || v.sessionId;
-      if (typeof sid === "string" && sid.trim()) patch.sessionId = sid.trim();
-      if (Object.keys(patch).length) store.set(patch);
+      if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
+      applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId);
       return;
     }
     store.set({ pressure: v });
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
-  var hostSid = s.activeSessionId || s.currentSessionId || s.sessionId;
-  if (typeof hostSid === "string" && hostSid.trim()) store.set({ sessionId: hostSid.trim() });
+  applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
   try {
     if (typeof s.subscribe === "function") s.subscribe(next);
     else if (typeof s.on === "function") s.on("contextPressure", next);
@@ -122,24 +135,31 @@ function hydrateTimeline(tail) {
 /** GET /state — hydrate catalog, parts, real disk tickets/blueprint/previews, timelineTail, and surface. */
 function loadState() {
   if (typeof fetch !== "function") { store.set({ catalogLoaded: true }); return; }
+  var reqSeq = ++loadStateSeq;
   fetchJson(withContextQuery(URLS.state)).then(function (b) {
+    if (reqSeq !== loadStateSeq) return;
     if (!b || typeof b !== "object") { store.set({ catalogLoaded: true }); return; }
     var cur = store.get();
     var patch = { catalogLoaded: true };
-    if (Array.isArray(b.panels) && b.panels.length) patch.catalog = b.panels;
+    var fullSnap = Array.isArray(b.panels) && Array.isArray(b.parts);
+    if (Array.isArray(b.panels)) patch.catalog = b.panels;
     if (Array.isArray(b.parts)) { patch.parts = b.parts; patch.partsLoaded = true; }
     if (Array.isArray(b.roles)) { patch.roles = b.roles; patch.rolesLoaded = true; }
-    if (typeof b.workspaceDir === "string" && b.workspaceDir) patch.workspaceDir = b.workspaceDir;
+    if (typeof b.workspaceDir === "string" && b.workspaceDir) {
+      patch.workspaceDir = b.workspaceDir;
+      if (cur.workspaceDir && b.workspaceDir !== cur.workspaceDir) {
+        patch.selectedTicketId = null;
+        patch.miniTicket = null;
+      }
+    }
     if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
       patch.ticketsSnapshot = b.tickets;
       patch.tickets = flattenTicketSnapshot(b.tickets);
-    } else if (Array.isArray(b.tickets)) {
-      patch.tickets = b.tickets;
-    }
+    } else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
+    else if (fullSnap) { patch.tickets = []; patch.ticketsSnapshot = EMPTY_SNAP; }
     if (b.blueprint && typeof b.blueprint === "object") {
       patch.blueprint = {
-        version: b.blueprint.version || 1,
-        updatedAt: b.blueprint.updatedAt || "",
+        version: b.blueprint.version || 1, updatedAt: b.blueprint.updatedAt || "",
         title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
         overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
         principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
@@ -147,7 +167,7 @@ function loadState() {
         nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
         scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
       };
-    }
+    } else if (fullSnap) patch.blueprint = EMPTY_BP;
     if (b.previews && typeof b.previews === "object") {
       patch.previews = {
         currentVersionId: b.previews.currentVersionId || null,
@@ -159,9 +179,21 @@ function loadState() {
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
+    } else if (fullSnap) {
+      patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] };
+      patch.selectedPreviewId = null;
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
+    else if (fullSnap) patch.questions = [];
+    if (fullSnap && cur.panels) {
+      var valid = {};
+      b.panels.forEach(function (p) { if (p && p.id) valid[p.id] = true; });
+      valid[SETTINGS_PANEL.id] = true;
+      var keptPanels = {};
+      Object.keys(cur.panels).forEach(function (pid) { if (valid[pid]) keptPanels[pid] = cur.panels[pid]; });
+      patch.panels = keptPanels;
+    }
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
     if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
       patch.coordinatorSessionId = b.coordinatorSessionId || "";

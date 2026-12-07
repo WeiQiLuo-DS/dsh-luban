@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "77038441cd9e";
+      var CLIENT_BUNDLE_HASH = "09ce8d468df8";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -78,6 +78,7 @@ function useState(initial) {
   return pair && typeof pair[1] === "function" ? pair : [initial, function () {}];
 }
 function useEffect(fn, deps) { try { if (typeof React.useEffect === "function") React.useEffect(fn, deps); } catch (e) {} }
+function isImeComposing(e) { return !!(e && (e.isComposing || e.keyCode === 229)); }
 function timeOf(v, fb) { var p = typeof v === "string" ? Date.parse(v) : NaN; return isNaN(p) ? fb : p; }
 function roleLabel(raw) {
   var name = raw.roleName || raw.agentName || raw.agent || raw.agentId || "";
@@ -180,7 +181,7 @@ function cursorRoots() {
   var frames = null;
   try {
     frames = typeof document.querySelectorAll === "function"
-      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame")
+      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame, .wb-plugin-frame")
       : null;
   } catch (e) { frames = null; }
   for (var i = 0; frames && i < frames.length; i += 1) {
@@ -964,6 +965,8 @@ function panelSpec(id) {
     group: hit.group || "core",
     icon: hit.icon || "▦",
     desc: hit.desc || hit.whenToShow || "",
+    entryUrl: hit.entryUrl || (hit.view && hit.view.url) || "",
+    view: hit.view || null,
     size: PANEL_SIZE[id] || hit.size || { w: 430, h: 430 },
   };
 }
@@ -1057,6 +1060,23 @@ function postSurface(body) {
   return postJson(withContextQuery(URLS.surface), payload);
 }
 
+var EMPTY_BP = { version: 1, updatedAt: "", title: "", overview: "", principles: [], previewVersionId: "", nodes: [], scratchpad: [] };
+var EMPTY_SNAP = { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} };
+var loadStateSeq = 0;
+
+function applyHostSession(sid) {
+  var nextSid = typeof sid === "string" ? sid.trim() : "";
+  if (!nextSid || store.get().sessionId === nextSid) return;
+  var cur = store.get();
+  var hadPrev = Boolean(cur.sessionId || cur.workspaceDir || eventSource);
+  loadStateSeq += 1;
+  store.set({
+    sessionId: nextSid, workspaceDir: "", selectedTicketId: null,
+    miniTicket: null, selectedPreviewId: null, openDraftPopoverId: null, openNoteSectionId: null,
+  });
+  if (hadPrev) { connectEvents(); loadState(); loadParts(); }
+}
+
 function subscribeSessions(ctx) {
   if (!ctx || typeof ctx.get !== "function") return;
   var s = null;
@@ -1064,18 +1084,14 @@ function subscribeSessions(ctx) {
   if (!s) return;
   var next = function (v) {
     if (v && typeof v === "object") {
-      var patch = {};
-      if (v.contextPressure !== undefined) patch.pressure = v.contextPressure;
-      var sid = v.activeSessionId || v.currentSessionId || v.sessionId;
-      if (typeof sid === "string" && sid.trim()) patch.sessionId = sid.trim();
-      if (Object.keys(patch).length) store.set(patch);
+      if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
+      applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId);
       return;
     }
     store.set({ pressure: v });
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
-  var hostSid = s.activeSessionId || s.currentSessionId || s.sessionId;
-  if (typeof hostSid === "string" && hostSid.trim()) store.set({ sessionId: hostSid.trim() });
+  applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
   try {
     if (typeof s.subscribe === "function") s.subscribe(next);
     else if (typeof s.on === "function") s.on("contextPressure", next);
@@ -1100,24 +1116,31 @@ function hydrateTimeline(tail) {
 /** GET /state — hydrate catalog, parts, real disk tickets/blueprint/previews, timelineTail, and surface. */
 function loadState() {
   if (typeof fetch !== "function") { store.set({ catalogLoaded: true }); return; }
+  var reqSeq = ++loadStateSeq;
   fetchJson(withContextQuery(URLS.state)).then(function (b) {
+    if (reqSeq !== loadStateSeq) return;
     if (!b || typeof b !== "object") { store.set({ catalogLoaded: true }); return; }
     var cur = store.get();
     var patch = { catalogLoaded: true };
-    if (Array.isArray(b.panels) && b.panels.length) patch.catalog = b.panels;
+    var fullSnap = Array.isArray(b.panels) && Array.isArray(b.parts);
+    if (Array.isArray(b.panels)) patch.catalog = b.panels;
     if (Array.isArray(b.parts)) { patch.parts = b.parts; patch.partsLoaded = true; }
     if (Array.isArray(b.roles)) { patch.roles = b.roles; patch.rolesLoaded = true; }
-    if (typeof b.workspaceDir === "string" && b.workspaceDir) patch.workspaceDir = b.workspaceDir;
+    if (typeof b.workspaceDir === "string" && b.workspaceDir) {
+      patch.workspaceDir = b.workspaceDir;
+      if (cur.workspaceDir && b.workspaceDir !== cur.workspaceDir) {
+        patch.selectedTicketId = null;
+        patch.miniTicket = null;
+      }
+    }
     if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
       patch.ticketsSnapshot = b.tickets;
       patch.tickets = flattenTicketSnapshot(b.tickets);
-    } else if (Array.isArray(b.tickets)) {
-      patch.tickets = b.tickets;
-    }
+    } else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
+    else if (fullSnap) { patch.tickets = []; patch.ticketsSnapshot = EMPTY_SNAP; }
     if (b.blueprint && typeof b.blueprint === "object") {
       patch.blueprint = {
-        version: b.blueprint.version || 1,
-        updatedAt: b.blueprint.updatedAt || "",
+        version: b.blueprint.version || 1, updatedAt: b.blueprint.updatedAt || "",
         title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
         overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
         principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
@@ -1125,7 +1148,7 @@ function loadState() {
         nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
         scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
       };
-    }
+    } else if (fullSnap) patch.blueprint = EMPTY_BP;
     if (b.previews && typeof b.previews === "object") {
       patch.previews = {
         currentVersionId: b.previews.currentVersionId || null,
@@ -1137,9 +1160,21 @@ function loadState() {
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
+    } else if (fullSnap) {
+      patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] };
+      patch.selectedPreviewId = null;
     }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
+    else if (fullSnap) patch.questions = [];
+    if (fullSnap && cur.panels) {
+      var valid = {};
+      b.panels.forEach(function (p) { if (p && p.id) valid[p.id] = true; });
+      valid[SETTINGS_PANEL.id] = true;
+      var keptPanels = {};
+      Object.keys(cur.panels).forEach(function (pid) { if (valid[pid]) keptPanels[pid] = cur.panels[pid]; });
+      patch.panels = keptPanels;
+    }
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
     if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
       patch.coordinatorSessionId = b.coordinatorSessionId || "";
@@ -1388,15 +1423,17 @@ function releaseTickets(ticketId) {
   });
 }
 
-function resolveQuestion(questionId, answer) {
+function resolveQuestion(questionId, answer, onDone) {
   var text = String(answer || "").trim();
   if (!questionId || !text || typeof fetch !== "function") return;
   callTool("wb_ticket", { action: "resolve_question", questionId: questionId, answer: text }).then(function () {
     flash("已提交裁决，正在通知主控继续推进");
     loadState();
     maybeAutoJumpCoordinator();
+    if (typeof onDone === "function") onDone(true);
   }).catch(function (err) {
     flash("提交裁决失败：" + String((err && err.message) || err));
+    if (typeof onDone === "function") onDone(false);
   });
 }
 
@@ -1837,8 +1874,18 @@ function roleFormField(state, field, label, placeholder) {
     }));
 }
 
+function roleParentOptions(state, selfId) {
+  var roles = Array.isArray(state.roles) ? state.roles : [];
+  var workers = roles.filter(function (r) { return r && r.id && r.category === "worker" && r.id !== selfId; });
+  if (!workers.length) return ROLE_PARENT_OPTIONS;
+  var opts = [{ id: "", label: "不继承（独立顶层角色）" }];
+  workers.forEach(function (r) { opts.push({ id: r.id, label: r.id + " · " + (r.name || r.id) }); });
+  return opts;
+}
+
 function roleFormView(state) {
   var form = state.roleForm || roleFormDefaults();
+  var parentOpts = roleParentOptions(state, String(form.id || "").trim());
   return h("div", { className: "wb-card", "data-role-form": "true", style: { marginTop: 8 } },
     roleFormField(state, "name", "角色名", "如：论文文献速读员"),
     roleFormField(state, "id", "角色 id（留空自动生成）", "worker.lit"),
@@ -1846,7 +1893,7 @@ function roleFormView(state) {
       h("select", {
         className: "wb-input", "data-role-field": "parent", value: form.parent || "",
         onChange: function (e) { setRoleFormField("parent", e.target.value); },
-      }, ROLE_PARENT_OPTIONS.map(function (opt) {
+      }, parentOpts.map(function (opt) {
         return h("option", { key: opt.id, value: opt.id }, opt.label);
       }))),
     roleFormField(state, "workflowSteps", "固定工作流步骤（用 -> 分隔，可留空继承父类）", "检索 -> 提炼 -> 出对比卡"),
@@ -2559,7 +2606,7 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
         className: "wb-input", style: { flex: 1 }, "data-bp-note-input": n.id,
         value: noteDraft, placeholder: "记录原话、边界或纠偏，回车挂到本节下并通知主控…",
         onChange: function (e) { setSectionNoteDraft(n.id, e.target.value); },
-        onKeyDown: function (e) { if (e && e.key === "Enter" && String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
+        onKeyDown: function (e) { if (e && e.key === "Enter" && !isImeComposing(e) && String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
       }),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",
@@ -2740,7 +2787,7 @@ function previewBody(state) {
           value: state.previewFeedbackText || "", placeholder: "对当前原型哪儿不满意或要改？回车发给主控…",
           onChange: function (e) { store.set({ previewFeedbackText: e.target.value }); },
           onKeyDown: function (e) {
-            if (e && e.key === "Enter" && String(state.previewFeedbackText || "").trim()) {
+            if (e && e.key === "Enter" && !isImeComposing(e) && String(state.previewFeedbackText || "").trim()) {
               sendPreviewFeedback(active.versionId, state.previewFeedbackText);
             }
           },
@@ -2844,11 +2891,19 @@ function questionsBar(state) {
           h("input", {
             className: "wb-input", style: { flex: 1 }, value: draft, placeholder: "输入你的裁决，通知主控继续推进…",
             onChange: function (e) { setDraft(q.questionId, e.target.value); },
-            onKeyDown: function (e) { if (e && e.key === "Enter" && String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+            onKeyDown: function (e) {
+              if (e && e.key === "Enter" && !isImeComposing(e) && String(draft).trim()) {
+                resolveQuestion(q.questionId, draft, function (ok) { if (ok) setDraft(q.questionId, ""); });
+              }
+            },
           }),
           h("button", {
             type: "button", className: "wb-btn", "data-tone": "link",
-            onClick: function () { if (String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+            onClick: function () {
+              if (String(draft).trim()) {
+                resolveQuestion(q.questionId, draft, function (ok) { if (ok) setDraft(q.questionId, ""); });
+              }
+            },
           }, "批复")));
     }));
 }
@@ -2922,6 +2977,31 @@ function settingsBody(state) {
     controlsBody(state, true));
 }
 
+function pluginPanelBody(id) {
+  var spec = panelSpec(id);
+  var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
+  if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
+    var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
+    return h("iframe", {
+      src: fullUrl, title: (spec && spec.title) || id,
+      className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id,
+      sandbox: "allow-scripts allow-forms",
+    });
+  }
+  var view = spec && spec.view;
+  if (view && typeof view.html === "string" && view.html.trim()) {
+    return h("iframe", {
+      srcDoc: view.html, title: (spec && spec.title) || id,
+      className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id,
+      sandbox: "allow-scripts",
+    });
+  }
+  if (view && typeof view.text === "string" && view.text.trim()) {
+    return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
+  }
+  return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+}
+
 function panelBody(id, state) {
   if (id === "prototype-preview") return previewBody(state);
   if (id === "blueprint") return blueprintBody(state);
@@ -2930,7 +3010,7 @@ function panelBody(id, state) {
   if (id === "client-bridge") return clientBridgeBody(state, false);
   if (id === "remote-commander") return remoteCommanderBody(state, false);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
-  return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+  return pluginPanelBody(id);
 }
 
 /* Draggable floating Ticket Mini-Window with 4 live tabs and prefixed append-and-steer. */
@@ -3119,7 +3199,7 @@ function ticketMiniWindow(state) {
         className: "wb-input", style: { flex: 1 }, value: mt.note || "",
         placeholder: "追加需求或纠偏，回车写盘并实时推给在跑 Worker…",
         onChange: function (e) { setMt({ note: e.target.value }); },
-        onKeyDown: function (e) { if (e && e.key === "Enter") submitAppend(); },
+        onKeyDown: function (e) { if (e && e.key === "Enter" && !isImeComposing(e)) submitAppend(); },
       }),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",
@@ -4295,7 +4375,7 @@ module.exports = {
     applyReloadStatus: applyReloadStatus, reportReloadActivity: reportReloadActivity,
     cancelSilentRestart: cancelSilentRestart, restartNow: restartNow,
     api: api, postSurface: postSurface,
-    loadState: loadState, loadParts: loadParts, togglePart: togglePart,
+    loadState: loadState, loadParts: loadParts, togglePart: togglePart, subscribeSessions: subscribeSessions,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,
     pinPanel: pinPanel, focusPanel: focusPanel, closeAllPanels: closeAllPanels,
     saveLayout: saveLayout, restoreLayout: restoreLayout, persistLayout: persistLayout,

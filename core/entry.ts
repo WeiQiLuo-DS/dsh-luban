@@ -182,6 +182,21 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     return [...builtIn, ...extras.filter((p) => !seen.has(p.id))];
   };
 
+  const pluginPanelView = (p: (typeof ALL_PARTS extends never ? never : ReturnType<typeof chassis.getPanels>[number])): Record<string, string> | undefined => {
+    if (p.group !== "plugin" || p.id === "client-bridge" || p.id === "remote-commander" || typeof p.render !== "function") return undefined;
+    try {
+      const res = p.render({ workspaceDir: opts.workspaceDir });
+      if (typeof res === "string" && res.trim()) return { text: res.slice(0, 65536) };
+      if (!res || typeof res !== "object") return undefined;
+      const r = res as Record<string, unknown>;
+      const view: Record<string, string> = {};
+      for (const k of ["url", "html", "text"] as const) {
+        if (typeof r[k] === "string" && r[k].trim()) view[k] = r[k].slice(0, 65536);
+      }
+      return Object.keys(view).length > 0 ? view : undefined;
+    } catch { return undefined; }
+  };
+
   const getState = (): Record<string, unknown> => {
     const contributed: Record<string, unknown> = {};
     for (const [key, fn] of Object.entries(chassis.getStateContributions?.() ?? {})) {
@@ -194,14 +209,19 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     return {
       ...contributed,
       workspaceDir: opts.workspaceDir,
-      panels: chassis.getPanels().map((p) => ({
-        id: p.id,
-        title: p.title,
-        group: p.group,
-        icon: p.icon,
-        whenToShow: p.whenToShow,
-        ...(p.defaultSize ? { size: p.defaultSize } : {}),
-      })),
+      panels: chassis.getPanels().map((p) => {
+        const view = pluginPanelView(p);
+        return {
+          id: p.id,
+          title: p.title,
+          group: p.group,
+          icon: p.icon,
+          whenToShow: p.whenToShow,
+          ...(typeof p.entryUrl === "string" && p.entryUrl.trim() ? { entryUrl: p.entryUrl.trim() } : {}),
+          ...(view ? { view } : {}),
+          ...(p.defaultSize ? { size: p.defaultSize } : {}),
+        };
+      }),
       parts: listAllParts(),
       tools: chassis.getTools().map((t) => ({
         name: t.name,

@@ -53,7 +53,14 @@ export async function safeMergeWorktree(
       await driver.cleanup(workDir);
       return { ok: true, merged: true, workDir };
     } catch (err) {
-      return { ok: false, merged: false, workDir, detail: err instanceof Error ? err.message : String(err) };
+      const isConflict = Boolean(err && typeof err === "object" && (err as { conflict?: unknown }).conflict === true);
+      return {
+        ok: false,
+        merged: false,
+        ...(isConflict ? { conflict: true } : {}),
+        workDir,
+        detail: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 

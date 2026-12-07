@@ -75,7 +75,7 @@ function previewBody(state) {
           value: state.previewFeedbackText || "", placeholder: "对当前原型哪儿不满意或要改？回车发给主控…",
           onChange: function (e) { store.set({ previewFeedbackText: e.target.value }); },
           onKeyDown: function (e) {
-            if (e && e.key === "Enter" && String(state.previewFeedbackText || "").trim()) {
+            if (e && e.key === "Enter" && !isImeComposing(e) && String(state.previewFeedbackText || "").trim()) {
               sendPreviewFeedback(active.versionId, state.previewFeedbackText);
             }
           },
@@ -179,11 +179,19 @@ function questionsBar(state) {
           h("input", {
             className: "wb-input", style: { flex: 1 }, value: draft, placeholder: "输入你的裁决，通知主控继续推进…",
             onChange: function (e) { setDraft(q.questionId, e.target.value); },
-            onKeyDown: function (e) { if (e && e.key === "Enter" && String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+            onKeyDown: function (e) {
+              if (e && e.key === "Enter" && !isImeComposing(e) && String(draft).trim()) {
+                resolveQuestion(q.questionId, draft, function (ok) { if (ok) setDraft(q.questionId, ""); });
+              }
+            },
           }),
           h("button", {
             type: "button", className: "wb-btn", "data-tone": "link",
-            onClick: function () { if (String(draft).trim()) { resolveQuestion(q.questionId, draft); setDraft(q.questionId, ""); } },
+            onClick: function () {
+              if (String(draft).trim()) {
+                resolveQuestion(q.questionId, draft, function (ok) { if (ok) setDraft(q.questionId, ""); });
+              }
+            },
           }, "批复")));
     }));
 }
@@ -257,6 +265,31 @@ function settingsBody(state) {
     controlsBody(state, true));
 }
 
+function pluginPanelBody(id) {
+  var spec = panelSpec(id);
+  var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
+  if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
+    var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
+    return h("iframe", {
+      src: fullUrl, title: (spec && spec.title) || id,
+      className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id,
+      sandbox: "allow-scripts allow-forms",
+    });
+  }
+  var view = spec && spec.view;
+  if (view && typeof view.html === "string" && view.html.trim()) {
+    return h("iframe", {
+      srcDoc: view.html, title: (spec && spec.title) || id,
+      className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id,
+      sandbox: "allow-scripts",
+    });
+  }
+  if (view && typeof view.text === "string" && view.text.trim()) {
+    return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
+  }
+  return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+}
+
 function panelBody(id, state) {
   if (id === "prototype-preview") return previewBody(state);
   if (id === "blueprint") return blueprintBody(state);
@@ -265,5 +298,5 @@ function panelBody(id, state) {
   if (id === "client-bridge") return clientBridgeBody(state, false);
   if (id === "remote-commander") return remoteCommanderBody(state, false);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
-  return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+  return pluginPanelBody(id);
 }

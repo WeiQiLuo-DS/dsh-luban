@@ -247,11 +247,17 @@ export async function runDoctor(options = {}) {
   }
 
   const activePointer = join(workspaceDir, "dist", "active.json");
+  const prebuiltKernel = join(workspaceDir, "dist", "kernel.mjs");
+  const kernelReady = existsSync(activePointer) || existsSync(prebuiltKernel);
   add(
     "active-kernel",
     4,
-    existsSync(activePointer) ? STATUS_PASS : STATUS_FAIL,
-    existsSync(activePointer) ? "dist/active.json 存在" : "缺少 dist/active.json：内核未构建，先跑 npm run build",
+    kernelReady ? STATUS_PASS : STATUS_FAIL,
+    existsSync(activePointer)
+      ? "dist/active.json 存在"
+      : existsSync(prebuiltKernel)
+        ? "预置内核 dist/kernel.mjs 就位"
+        : "缺少 dist/active.json 与 dist/kernel.mjs：请先跑 npm run build",
   );
 
   return { ok: checks.every((check) => check.status !== STATUS_FAIL), checks };

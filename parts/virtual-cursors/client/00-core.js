@@ -64,6 +64,7 @@ function useState(initial) {
   return pair && typeof pair[1] === "function" ? pair : [initial, function () {}];
 }
 function useEffect(fn, deps) { try { if (typeof React.useEffect === "function") React.useEffect(fn, deps); } catch (e) {} }
+function isImeComposing(e) { return !!(e && (e.isComposing || e.keyCode === 229)); }
 function timeOf(v, fb) { var p = typeof v === "string" ? Date.parse(v) : NaN; return isNaN(p) ? fb : p; }
 function roleLabel(raw) {
   var name = raw.roleName || raw.agentName || raw.agent || raw.agentId || "";
@@ -166,7 +167,7 @@ function cursorRoots() {
   var frames = null;
   try {
     frames = typeof document.querySelectorAll === "function"
-      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame")
+      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame, .wb-plugin-frame")
       : null;
   } catch (e) { frames = null; }
   for (var i = 0; frames && i < frames.length; i += 1) {

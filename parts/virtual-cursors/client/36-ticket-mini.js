@@ -184,7 +184,7 @@ function ticketMiniWindow(state) {
         className: "wb-input", style: { flex: 1 }, value: mt.note || "",
         placeholder: "追加需求或纠偏，回车写盘并实时推给在跑 Worker…",
         onChange: function (e) { setMt({ note: e.target.value }); },
-        onKeyDown: function (e) { if (e && e.key === "Enter") submitAppend(); },
+        onKeyDown: function (e) { if (e && e.key === "Enter" && !isImeComposing(e)) submitAppend(); },
       }),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",

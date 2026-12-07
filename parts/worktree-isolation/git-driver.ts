@@ -122,6 +122,19 @@ function removeLinkEntry(path: string): void {
   }
 }
 
+function unlinkLinksRecursively(dirPath: string): void {
+  let stat;
+  try { stat = lstatSync(dirPath); } catch { return; }
+  if (stat.isSymbolicLink()) {
+    removeLinkEntry(dirPath);
+    return;
+  }
+  if (!stat.isDirectory()) return;
+  let names: string[];
+  try { names = readdirSync(dirPath); } catch { return; }
+  for (const name of names) unlinkLinksRecursively(join(dirPath, name));
+}
+
 function wipeEntry(path: string): void {
   let stat;
   try { stat = lstatSync(path); } catch { return; }
@@ -258,6 +271,12 @@ export function createGitWorktreeDriver(): IsolationDriver {
         ).trim();
         mainRoot = isAbsolute(common) ? dirname(common) : dirname(resolve(workDir, common));
       } catch { /* not a registered worktree (stale leftover) */ }
+      if (mainRoot && samePath(workDir, mainRoot)) {
+        throw new Error("拒绝清理主工作区根目录");
+      }
+      // Remove junctions/symlinks as link entries BEFORE git worktree remove: older Git for Windows
+      // (e.g. 2.40.x) recurses into directory junctions and deletes files inside shared targets.
+      unlinkLinksRecursively(workDir);
       let removeError: unknown;
       if (mainRoot) {
         try {
@@ -266,9 +285,8 @@ export function createGitWorktreeDriver(): IsolationDriver {
           removeError = error;
         }
       }
-      // `git worktree remove` can bail out on Windows when the slot holds junctions or locked
-      // node_modules. Fall back to a link-aware wipe that never follows a junction target,
-      // then prune the now-dead worktree registration.
+      // `git worktree remove` can bail out on Windows when locked node_modules remain.
+      // Fall back to a link-aware wipe, then prune the now-dead worktree registration.
       if (existsSync(workDir) && isWorktreeSlotPath(workDir)) {
         wipeSlotDir(workDir);
         if (mainRoot) await runCommand("git", ["worktree", "prune"], mainRoot).catch(() => {});

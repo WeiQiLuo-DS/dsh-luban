@@ -29,9 +29,12 @@ export const HOME_PLACEHOLDER = "~";
  * 顺序即语义——git 的最后一条匹配规则生效，所以放行紧跟排除。
  */
 export const SHOWCASE_GITIGNORE = [
-  "# 瞬态运行态：只与单机当前一次运行绑定，永不入库",
+  "# 瞬态运行态：只与单机当前一次运行绑定，永不入库（保留预置稳定内核供零编译安装）",
   "node_modules/",
-  "dist/",
+  "dist/*",
+  "!dist/kernel.mjs",
+  "!dist/boot.py",
+  "!dist/contracts.js",
   ".worktrees/",
   "*.log",
   "*.tmp",

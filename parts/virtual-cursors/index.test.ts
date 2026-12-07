@@ -210,6 +210,7 @@ const overlaps = (a: { x: number; y: number; w: number; h: number }, b: typeof a
 type Internals = {
   store: {
     get: () => {
+      workspaceDir?: string;
       pressure: number;
       zTop?: number;
       panels: Record<string, { pinned: boolean; z?: number; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
@@ -254,6 +255,7 @@ type Internals = {
   panelSpec: (id: string) => { title: string } | null;
   freeRectFor: (id: string, preferred: { x: number; y: number; w: number; h: number }) => { x: number; y: number; w: number; h: number };
   loadState: () => void;
+  subscribeSessions: (ctx: Record<string, unknown>) => void;
   setRoleFormField: (field: string, value: string) => void;
   submitRoleForm: () => Promise<unknown>;
   deleteRole: (roleId: string) => Promise<unknown>;
@@ -2498,5 +2500,83 @@ describe("multi-plugin ecosystem & desktop host compatibility", () => {
 
     onKey({ key: "Escape", preventDefault: prevent });
     expect(mounted.internals.store.get().drawerOpen).toBe(false);
+  });
+
+  it("resets stale workspace on session switch, prunes disabled panels, renders plugin frames, guards IME Enter, and lists custom parent roles", async () => {
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    let subCb: ((v: unknown) => void) | undefined;
+    let currentState: Record<string, unknown> = {
+      workspaceDir: "/ws-A",
+      panels: [
+        { id: "blueprint", title: "蓝图", group: "core", icon: "📐", whenToShow: "" },
+        { id: "slate", title: "场记台账", group: "plugin", icon: "🎬", whenToShow: "", entryUrl: "/slate-ui" },
+      ],
+      parts: [{ id: "blueprint-board", status: "active" }],
+      roles: [
+        { id: "worker.dev", name: "开发执行", category: "worker", builtin: true, tools: {} },
+        { id: "worker.video", name: "视频导演", category: "worker", builtin: false, tools: {} },
+      ],
+      tickets: [{ ticketId: "T-0001", title: "旧工单", column: "backlog" }],
+      blueprint: { title: "旧蓝图", overview: "", principles: [], nodes: [{ id: "n1", title: "N1", summary: "s" }], scratchpad: [] },
+      questions: [{ questionId: "Q-1", topic: "选音色", question: "选哪个？" }],
+    };
+    let toolCalls = 0;
+    const mounted = mountOverlay({
+      fetchImpl: async (url: string) => {
+        if (url.includes("/state")) return { ok: true, status: 200, json: async () => currentState };
+        if (url.includes("/parts")) return { ok: true, status: 200, json: async () => currentState.parts };
+        if (url.includes("/tool")) {
+          toolCalls += 1;
+          return { ok: false, status: 500, json: async () => ({ error: "server down" }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    mounted.internals.subscribeSessions({
+      get(key: string) {
+        if (key === "sessions") {
+          return {
+            activeSessionId: "sess-A",
+            subscribe(cb: (v: unknown) => void) { subCb = cb; },
+          };
+        }
+        return null;
+      },
+    });
+    mounted.internals.loadState();
+    await flush();
+    expect(mounted.internals.store.get().workspaceDir).toBe("/ws-A");
+
+    // Plugin panel with entryUrl renders sandboxed iframe; custom worker appears in role parent select
+    mounted.internals.openPanel("slate", { pinned: true });
+    mounted.internals.openPanel("workbench.settings", { pinned: true });
+    mounted.internals.store.set({ showRoleForm: true });
+    const tree1 = mounted.tree();
+    const pluginFrame = find(tree1, (n) => n.type === "iframe" && n.props?.["data-plugin-frame"] === "slate");
+    expect(pluginFrame).toBeDefined();
+    expect(String(pluginFrame!.props?.src)).toContain("/api/workbench-v2/slate-ui");
+    expect(find(tree1, (n) => n.type === "option" && n.props?.value === "worker.video")).toBeDefined();
+
+    // IME composing Enter does not fire resolve_question; failed POST keeps draft
+    mounted.internals.openPanel("task-board", { pinned: true });
+    mounted.internals.store.set({ questionDrafts: { "Q-1": "女声" } });
+    const qInput = find(mounted.tree(), (n) => n.type === "input" && n.props?.value === "女声")!;
+    (qInput.props!.onKeyDown as (e: unknown) => void)({ key: "Enter", isComposing: true });
+    expect(toolCalls).toBe(0);
+    (qInput.props!.onKeyDown as (e: unknown) => void)({ key: "Enter", isComposing: false });
+    await flush();
+    expect(toolCalls).toBe(1);
+    expect((mounted.internals.store.get() as any).questionDrafts["Q-1"]).toBe("女声");
+
+    // Switching session resets old workspace & reconnects SSE; disabling panel clears stale blueprint/tickets/panel
+    currentState = { panels: [], parts: [], workspaceDir: "/ws-B" };
+    subCb!({ activeSessionId: "sess-B" });
+    await flush();
+    expect(mounted.urls.at(-1)).toContain("sessionId=sess-B");
+    expect(mounted.urls.at(-1)).not.toContain("workspaceDir=%2Fws-A");
+    expect(mounted.internals.store.get().workspaceDir).toBe("/ws-B");
+    expect((mounted.internals.store.get() as any).tickets).toEqual([]);
+    expect((mounted.internals.store.get() as any).catalog).toEqual([]);
+    expect(mounted.internals.store.get().panels.slate).toBeUndefined();
   });
 });

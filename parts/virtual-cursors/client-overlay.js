@@ -63,7 +63,7 @@ module.exports = {
     applyReloadStatus: applyReloadStatus, reportReloadActivity: reportReloadActivity,
     cancelSilentRestart: cancelSilentRestart, restartNow: restartNow,
     api: api, postSurface: postSurface,
-    loadState: loadState, loadParts: loadParts, togglePart: togglePart,
+    loadState: loadState, loadParts: loadParts, togglePart: togglePart, subscribeSessions: subscribeSessions,
     openPanel: openPanel, closePanel: closePanel, togglePanel: togglePanel,
     pinPanel: pinPanel, focusPanel: focusPanel, closeAllPanels: closeAllPanels,
     saveLayout: saveLayout, restoreLayout: restoreLayout, persistLayout: persistLayout,

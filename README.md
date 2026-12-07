@@ -204,22 +204,22 @@ node scripts/wb.mjs doctor                      # 接缝体检（见第八节）
 
 **方式 1 · 0 秒看界面**（无需安装）：直接用浏览器打开 [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html)。
 
-**方式 2 · 本地构建与自检**（需 Node.js ≥ 24）：
+**方式 2 · 作为原生插件挂入 DSH（零依赖免编译，推荐小白）**：仓库已自带预置稳定的后端内核与前端叠层包（`dist/kernel.mjs`、`client/index.js`），克隆下来即可直接装入目标 Profile：
 
 ```bash
 git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
+dsh plugin --profile <name> add <本仓库路径>
+```
+
+DSH 会自动读取仓库自带的装载声明，把工作台的工具、面板与设置页一并挂上——你不需要手工复制文件，也不用先跑构建。
+
+**方式 3 · 二次开发与全量自检**（修改插件源码后才需要，需 Node.js ≥ 24）：
+
+```bash
 cd dsh-luban
 npm install
 npm run verify     # 类型检查、零件零耦合门禁、单测与打包一次跑完
 ```
-
-**方式 3 · 作为原生插件挂入 DSH**：把本仓库作为本地插件装入目标 Profile：
-
-```bash
-dsh plugin --profile <name> add <本仓库路径>
-```
-
-DSH 会自动读取仓库自带的装载声明，把工作台的工具、面板与设置页一并挂上——你不需要手工复制任何文件。
 
 ## 七、仓库里有什么
 

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootKernel } from "../../core/entry.ts";
 import { createKernel } from "../../core/kernel.ts";
+import { RemoteConfigStore } from "./store.ts";
+import { executeRemoteCommand } from "./router.ts";
 import {
   discoverImChannels,
   formatFriendlyError,
@@ -488,5 +490,89 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
     } finally {
       await kernel.dispose();
     }
+  });
+
+  it("reports reload failures honestly, keeps manual holds intact on resume, and preserves mobile input on network failure", async () => {
+    const workspaceDir = makeTemp("wb-remote-edge-ws-");
+    const homeDir = makeTemp("wb-remote-edge-home-");
+    const store = new RemoteConfigStore(homeDir);
+    const heldTickets: Array<Record<string, unknown>> = [
+      { ticketId: "T-0001", title: "手动暂存单", column: "backlog", held: true },
+    ];
+    let releaseCalled = false;
+    const fakeChassis = {
+      getTools: () => [
+        {
+          name: "wb_reload",
+          execute: async () => ({ ok: false, tier: "restart", error: "unsupported-host" }),
+        },
+        {
+          name: "wb_ticket",
+          execute: async (args: Record<string, unknown>) => {
+            if (args.action === "release") releaseCalled = true;
+            return { ticketId: "T-0002", ...args };
+          },
+        },
+      ],
+      getStateContributions: () => ({
+        tickets: () => ({ columns: { backlog: heldTickets, inProgress: [], inReview: [], done: [] } }),
+        questions: () => [],
+      }),
+      emit: () => {},
+    } as unknown as import("../../core/contracts.ts").WorkbenchChassis;
+
+    const routerDeps = {
+      workspaceDir,
+      homeDir,
+      store,
+      chassis: fakeChassis,
+      dispatcher: {} as unknown as import("./delivery.ts").RemoteDispatcher,
+      feishuIntake: {} as unknown as import("./feishu-intake.ts").FeishuIntakeManager,
+      getDshIm: () => null,
+      getApiBase: () => "http://127.0.0.1:4321/api/workbench-v2",
+      getCoordinatorSessionId: () => "",
+      sendToCoordinator: async () => ({ ok: false }),
+    };
+    const badRestart = await executeRemoteCommand({
+      channel: "mobile-web", senderId: "u1", text: "重启", idempotencyKey: "r-fail",
+    }, routerDeps);
+    expect(badRestart.ok).toBe(false);
+    expect(badRestart.reply).toContain("unsupported-host");
+    expect(store.getCachedCommand("r-fail")).toBeUndefined();
+
+    await executeRemoteCommand({ channel: "mobile-web", senderId: "u1", text: "暂停" }, routerDeps);
+    const createdWhilePaused = await executeRemoteCommand({ channel: "mobile-web", senderId: "u1", text: "新建：写总结" }, routerDeps);
+    expect(createdWhilePaused.data).toMatchObject({ action: "quick" });
+    expect((createdWhilePaused.data as Record<string, unknown>).hold).toBeUndefined();
+
+    const resumed = await executeRemoteCommand({ channel: "mobile-web", senderId: "u1", text: "继续" }, routerDeps);
+    expect(resumed.ok).toBe(true);
+    expect(releaseCalled).toBe(false);
+    expect(resumed.reply).toContain("手动暂存任务保持待确认");
+
+    // Mobile UI preserves wishInput and renders error notice when POST /remote/command rejects
+    const html = renderMobileRemoteHtml("/api/workbench-v2");
+    const match = /<script>([\s\S]*)<\/script>/.exec(html);
+    expect(match).not.toBeNull();
+    const { runInNewContext } = await import("node:vm");
+    const makeEl = () => ({ value: "", textContent: "", className: "", disabled: false, firstChild: null, onclick: null as any, appendChild: () => {}, removeChild: () => {} });
+    const els: Record<string, ReturnType<typeof makeEl>> = {
+      wishInput: makeEl(), sendWishBtn: makeEl(), sendTicketBtn: makeEl(), replyBox: makeEl(),
+      refreshBtn: makeEl(), unlockBtn: makeEl(), restartBtn: makeEl(), tokenInput: makeEl(),
+      authCard: makeEl(), mainArea: makeEl(), wsTitle: makeEl(), runTag: makeEl(),
+      cProg: makeEl(), cRev: makeEl(), cBack: makeEl(), cDone: makeEl(), pauseBtn: makeEl(), questionsList: makeEl(),
+    };
+    runInNewContext(match![1], {
+      document: { getElementById: (id: string) => (els[id] ??= makeEl()), createElement: () => makeEl() },
+      localStorage: { getItem: () => "", setItem: () => {}, removeItem: () => {} },
+      fetch: (url: string) => url.includes("/remote/command")
+        ? Promise.reject(new Error("offline"))
+        : Promise.resolve({ ok: true, status: 200, json: async () => ({ board: { questions: [] } }) }),
+    });
+    els.wishInput.value = "别吞掉我写的长任务";
+    els.sendWishBtn.onclick();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(els.wishInput.value).toBe("别吞掉我写的长任务");
+    expect(els.replyBox.textContent).toContain("输入内容已保留");
   });
 });

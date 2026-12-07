@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import type { RouteHandler, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 import type { BlueprintStore } from "./blueprint.ts";
@@ -142,6 +142,11 @@ export function createPreviewRouteHandler(
       return;
     }
 
+    if (!existsSync(entryResolved)) {
+      sendStatus(httpRes, 404, `磁盘上未找到预览入口：${rawPath}`);
+      return;
+    }
+
     const queryAsset = url.searchParams.get("asset")?.trim() || url.searchParams.get("file")?.trim() || "";
     const relAsset = queryAsset || tail.pathAsset || "";
     let resolved = entryResolved;
@@ -150,9 +155,7 @@ export function createPreviewRouteHandler(
         sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
         return;
       }
-      const entryDir = existsSync(entryResolved) && statSync(entryResolved).isDirectory()
-        ? entryResolved
-        : dirname(entryResolved);
+      const entryDir = statSync(entryResolved).isDirectory() ? entryResolved : dirname(entryResolved);
       resolved = resolve(entryDir, relAsset);
       if (!isContained(entryDir, resolved) || !isContained(workspaceDir, resolved)) {
         sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
@@ -162,6 +165,15 @@ export function createPreviewRouteHandler(
 
     if (!existsSync(resolved) || !statSync(resolved).isFile()) {
       sendStatus(httpRes, 404, `磁盘上未找到预览文件：${relAsset || rawPath}`);
+      return;
+    }
+
+    const realWs = realpathSync(workspaceDir);
+    const realEntry = realpathSync(entryResolved);
+    const realTarget = realpathSync(resolved);
+    const realEntryDir = statSync(realEntry).isDirectory() ? realEntry : dirname(realEntry);
+    if (!isContained(realWs, realEntry) || !isContained(realWs, realTarget) || (relAsset && !isContained(realEntryDir, realTarget))) {
+      sendStatus(httpRes, 403, "预览资源通过链接越出工作区或预览目录边界");
       return;
     }
 

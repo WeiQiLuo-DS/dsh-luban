@@ -24,8 +24,11 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   const webServers = new Set();
   const bridgeDisposers = new Set();
 
-  const readPointer = () =>
-    existsSync(activeFile) ? JSON.parse(readFileSync(activeFile, "utf8")) : { current: null, prev: null };
+  const readPointer = () => {
+    if (existsSync(activeFile)) return JSON.parse(readFileSync(activeFile, "utf8"));
+    if (existsSync(join(distDir, "kernel.mjs"))) return { current: "kernel.mjs", prev: null };
+    return { current: null, prev: null };
+  };
 
   const writePointer = (ptr) => {
     const existing = readPointer();
@@ -109,13 +112,13 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   async function reload(nextBootOptions = {}) {
     runtimeBootOptions = { ...runtimeBootOptions, ...nextBootOptions };
     const target = readPointer().current ?? currentPath;
-    if (!target) throw new Error(`No active kernel pointer in ${activeFile}`);
+    if (!target) throw new Error(`No active kernel pointer in ${activeFile}（未检测到构建内核，请先在插件目录运行 npm install && npm run build）`);
     return swapTo(target);
   }
 
   async function start() {
     const ptr = readPointer();
-    if (!ptr.current) throw new Error(`No active kernel pointer in ${activeFile}`);
+    if (!ptr.current) throw new Error(`No active kernel pointer in ${activeFile}（未检测到构建内核，请先在插件目录运行 npm install && npm run build）`);
     startPromise = swapTo(ptr.current);
     return startPromise;
   }

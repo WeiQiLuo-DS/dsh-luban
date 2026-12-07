@@ -120,12 +120,12 @@ export function createWorkspacePool({
   }
 
   function resolveEntry(hint = {}) {
-    if (typeof hint.workspaceDir === "string" && hint.workspaceDir.trim()) {
-      return ensureWorkspace(hint.workspaceDir.trim());
-    }
     if (typeof hint.sessionId === "string" && hint.sessionId.trim()) {
       const mapped = sessionToWorkspace.get(hint.sessionId.trim());
       if (mapped) return ensureWorkspace(mapped);
+    }
+    if (typeof hint.workspaceDir === "string" && hint.workspaceDir.trim()) {
+      return ensureWorkspace(hint.workspaceDir.trim());
     }
     return ensureWorkspace(activeWorkspaceDir);
   }

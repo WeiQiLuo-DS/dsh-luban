@@ -343,4 +343,35 @@ describe("worktreeIsolationPart", () => {
       await kernel2.dispose();
     }
   }, 15_000);
+
+  it("shadow-dir aborts on 3-way conflict without overwriting main, and preserves main edits across reload", async () => {
+    const ws = makeTemp("dsh-shadow-ws-");
+    writeFileSync(join(ws, "shared.txt"), "baseline\n", "utf8");
+    writeFileSync(join(ws, "other.txt"), "orig\n", "utf8");
+
+    const d1 = createShadowDirDriver();
+    const prep = await d1.prepare("T-0100", ws);
+    writeFileSync(join(prep.workDir, "shared.txt"), "worker change\n", "utf8");
+    writeFileSync(join(ws, "shared.txt"), "human change\n", "utf8");
+
+    const conflictOutcome = await safeMergeWorktree(d1, prep.workDir, ws);
+    expect(conflictOutcome).toMatchObject({ ok: false, merged: false, conflict: true });
+    expect(readFileSync(join(ws, "shared.txt"), "utf8")).toBe("human change\n");
+    expect(existsSync(prep.workDir)).toBe(true);
+    await d1.cleanup(prep.workDir);
+
+    // Untouched file edited by human + worker edits another file -> survives driver reload via disk baseline
+    const d2 = createShadowDirDriver();
+    const prep2 = await d2.prepare("T-0101", ws);
+    writeFileSync(join(ws, "shared.txt"), "human v2\n", "utf8");
+    writeFileSync(join(prep2.workDir, "other.txt"), "worker other\n", "utf8");
+
+    const d3 = createShadowDirDriver();
+    d3.restoreBaseline(prep2.workDir, ws, (prep2.meta.baselineFiles as string[]) ?? []);
+    const cleanOutcome = await safeMergeWorktree(d3, prep2.workDir, ws);
+    expect(cleanOutcome).toMatchObject({ ok: true, merged: true });
+    expect(readFileSync(join(ws, "shared.txt"), "utf8")).toBe("human v2\n");
+    expect(readFileSync(join(ws, "other.txt"), "utf8")).toBe("worker other\n");
+    expect(existsSync(join(ws, ".workbench", ".shadow-baselines"))).toBe(true);
+  });
 });

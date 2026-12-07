@@ -103,7 +103,7 @@ function scanColumn(
       continue;
     }
     const ticketPath = join(ticketDir, "ticket.md");
-    if (column === "backlog" && !existsSync(ticketPath)) continue;
+    if (column === "backlog" && (!existsSync(ticketPath) || !existsSync(join(ticketDir, "meta.json")))) continue;
     const guidePath = join(ticketDir, "usage-guide.md");
     const reviewMtime = column === "in-review" ? mtimeMsOf(join(ticketDir, "review.md")) : undefined;
     const guideMtime = column === "in-review" ? mtimeMsOf(guidePath) : undefined;

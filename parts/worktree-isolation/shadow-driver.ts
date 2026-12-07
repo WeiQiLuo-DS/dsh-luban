@@ -1,13 +1,32 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { IsolationDriver, IsolationHandle } from "../../core/contracts.ts";
 
 const SHADOW_SKIP = new Set([".git", "node_modules", ".worktrees"]);
+const BASELINE_DIR = ".shadow-baselines";
 
 const shouldSkip = (name: string) => SHADOW_SKIP.has(name);
+const normPathKey = (target: string): string => {
+  const full = resolve(target);
+  return process.platform === "win32" ? full.toLowerCase() : full;
+};
+const baselineFileFor = (workspaceDir: string, workDir: string): string => {
+  const key = createHash("sha256").update(normPathKey(workDir)).digest("hex").slice(0, 16);
+  return join(workspaceDir, ".workbench", BASELINE_DIR, `${key}.json`);
+};
+
+export class ShadowMergeConflictError extends Error {
+  readonly conflict = true;
+  readonly paths: string[];
+  constructor(paths: string[]) {
+    super(`shadow-dir 合并冲突（主工程在隔离施工期间已修改同一文件）：${paths.join(", ")}`);
+    this.name = "ShadowMergeConflictError";
+    this.paths = paths;
+  }
+}
 
 function isProtectedWorkbenchPath(relPath: string): boolean {
   const norm = relPath.replaceAll("\\", "/");
@@ -26,6 +45,7 @@ async function collectFiles(root: string, rel = "", out = new Map<string, string
   for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
     if (shouldSkip(entry.name)) continue;
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+    if (isProtectedWorkbenchPath(relPath)) continue;
     if (entry.isDirectory()) await collectFiles(root, relPath, out);
     else out.set(relPath, join(root, relPath));
   }
@@ -48,11 +68,33 @@ export interface ShadowBaselineState {
   workspaceDir: string;
   files: Set<string>;
   hashes: Map<string, string>;
+  completeHashes?: boolean;
 }
 
 export interface ShadowChange {
   kind: "A" | "M" | "D";
   path: string;
+}
+
+function readDiskBaseline(workspaceDir: string, workDir: string): ShadowBaselineState | undefined {
+  const file = baselineFileFor(workspaceDir, workDir);
+  if (!existsSync(file)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as {
+      files?: unknown;
+      hashes?: Record<string, unknown>;
+    };
+    const hashes = new Map<string, string>();
+    for (const [k, v] of Object.entries(raw.hashes ?? {})) {
+      if (typeof v === "string") hashes.set(k, v);
+    }
+    const files = new Set<string>(
+      Array.isArray(raw.files) ? raw.files.filter((x): x is string => typeof x === "string") : [...hashes.keys()],
+    );
+    return { workspaceDir, files, hashes, completeHashes: true };
+  } catch {
+    return undefined;
+  }
 }
 
 async function matchesBaseline(relPath: string, filePath: string, state?: ShadowBaselineState): Promise<boolean> {
@@ -98,18 +140,39 @@ export interface ShadowDriverInternal extends IsolationDriver {
 export function createShadowDirDriver(): ShadowDriverInternal {
   const id = "shadow-dir";
   const baselines = new Map<string, ShadowBaselineState>();
+  const loadState = (workDir: string, workspaceDir: string): ShadowBaselineState | undefined => {
+    const k = normPathKey(workDir);
+    const cur = baselines.get(k);
+    if (cur && (cur.completeHashes || cur.hashes.size > 0)) return cur;
+    const disk = readDiskBaseline(workspaceDir, workDir);
+    if (disk) {
+      baselines.set(k, disk);
+      return disk;
+    }
+    return cur;
+  };
   return {
     id,
     async isAvailable() {
       return true;
     },
     restoreBaseline(workDir, workspaceDir, baselineFiles) {
-      if (baselines.has(workDir)) return;
-      baselines.set(workDir, {
-        workspaceDir,
-        files: new Set(baselineFiles),
-        hashes: new Map(),
-      });
+      const k = normPathKey(workDir);
+      const cur = baselines.get(k);
+      if (cur && cur.completeHashes) return;
+      const disk = readDiskBaseline(workspaceDir, workDir);
+      if (disk) {
+        baselines.set(k, disk);
+        return;
+      }
+      if (!cur) {
+        baselines.set(k, {
+          workspaceDir,
+          files: new Set(baselineFiles),
+          hashes: new Map(),
+          completeHashes: false,
+        });
+      }
     },
     async prepare(ticketId, workspaceDir, opts): Promise<IsolationHandle> {
       let workDir: string;
@@ -131,8 +194,10 @@ export function createShadowDirDriver(): ShadowDriverInternal {
         await cp(workspaceDir, workDir, {
           recursive: true,
           filter: (src) => {
-            const rel = relative(workspaceDir, src);
-            return rel === "" || !rel.split(/[\\/]/).some(shouldSkip);
+            const rel = relative(workspaceDir, src).replaceAll("\\", "/");
+            if (rel === "") return true;
+            if (rel.split("/").some(shouldSkip)) return false;
+            return !isProtectedWorkbenchPath(rel);
           },
         });
       } catch (err) {
@@ -145,30 +210,58 @@ export function createShadowDirDriver(): ShadowDriverInternal {
         hashes.set(relPath, await fileHash(fullPath));
       }
       const baselineFiles = [...collected.keys()].sort();
-      baselines.set(workDir, { workspaceDir, files: new Set(baselineFiles), hashes });
+      baselines.set(normPathKey(workDir), { workspaceDir, files: new Set(baselineFiles), hashes, completeHashes: true });
+      const bFile = baselineFileFor(workspaceDir, workDir);
+      mkdirSync(dirname(bFile), { recursive: true });
+      writeFileSync(bFile, JSON.stringify({ files: baselineFiles, hashes: Object.fromEntries(hashes) }), "utf8");
       return { workDir, driverId: id, meta: { workspaceDir, ticketId, baselineFiles } };
     },
     async diff(workDir) {
-      const state = baselines.get(workDir);
+      const state = baselines.get(normPathKey(workDir));
       if (!state) throw new Error(`未知的 shadow-dir 工作目录：${workDir}`);
       return (await shadowChanges(workDir, state.workspaceDir, state))
         .map((change) => `${change.kind} ${change.path}`)
         .join("\n");
     },
     async merge(workDir, workspaceDir) {
-      const changes = await shadowChanges(workDir, workspaceDir, baselines.get(workDir));
-      for (const change of changes.filter((c) => c.kind === "D")) {
-        await rm(join(workspaceDir, change.path), { recursive: true, force: true });
+      const state = loadState(workDir, workspaceDir);
+      const [shadow, workspace] = await Promise.all([collectFiles(workDir), collectFiles(workspaceDir)]);
+      const allPaths = new Set<string>([...(state ? state.files : []), ...shadow.keys(), ...workspace.keys()]);
+      const hasFullBase = Boolean(state && (state.completeHashes || state.hashes.size > 0 || state.files.size === 0));
+      const conflicts: string[] = [];
+      const toCopy: string[] = [];
+      const toDelete: string[] = [];
+      for (const relPath of [...allPaths].sort()) {
+        if (isProtectedWorkbenchPath(relPath)) continue;
+        const workerHash = shadow.has(relPath) ? await fileHash(shadow.get(relPath)!) : undefined;
+        const mainHash = workspace.has(relPath) ? await fileHash(workspace.get(relPath)!) : undefined;
+        if (workerHash === mainHash) continue;
+        if (hasFullBase && state) {
+          const baseHash = state.hashes.get(relPath);
+          if (workerHash === baseHash) continue; // worker did not touch it; preserve main
+          if (mainHash !== baseHash) { conflicts.push(relPath); continue; }
+          if (workerHash === undefined) toDelete.push(relPath);
+          else toCopy.push(relPath);
+        } else {
+          conflicts.push(relPath);
+        }
       }
-      for (const change of changes.filter((c) => c.kind !== "D")) {
-        const dest = join(workspaceDir, change.path);
+      if (conflicts.length > 0) throw new ShadowMergeConflictError(conflicts);
+      for (const relPath of toDelete) {
+        await rm(join(workspaceDir, relPath), { recursive: true, force: true });
+      }
+      for (const relPath of toCopy) {
+        const dest = join(workspaceDir, relPath);
         await mkdir(dirname(dest), { recursive: true });
         await rm(dest, { recursive: true, force: true });
-        await copyFile(join(workDir, change.path), dest);
+        await copyFile(join(workDir, relPath), dest);
       }
     },
     async cleanup(workDir) {
-      baselines.delete(workDir);
+      const k = normPathKey(workDir);
+      const wsDir = baselines.get(k)?.workspaceDir;
+      baselines.delete(k);
+      if (wsDir) await rm(baselineFileFor(wsDir, workDir), { force: true }).catch(() => {});
       await rm(workDir, { recursive: true, force: true });
     },
   };

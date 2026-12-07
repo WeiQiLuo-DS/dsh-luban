@@ -56,30 +56,34 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
     };
   } else if (parsed.kind === "resume") {
     setWorkspacePaused(deps.workspaceDir, false);
-    if (snap.held > 0) {
-      try { await callTool("wb_ticket", { action: "release" }); } catch { /* ignore */ }
-    }
     deps.chassis.emit("remote.updated", { paused: false, at: new Date().toISOString() });
     result = {
       ok: true,
       mode: "local",
       action: "resume",
-      reply: snap.held > 0 ? `▶ 已恢复自动派单，并帮 ${snap.held} 个暂存任务开闸！` : "▶ 已恢复自动派单，工作台继续往前推。",
+      reply: snap.held > 0
+        ? `▶ 已恢复自动派单（另有 ${snap.held} 个手动暂存任务保持待确认状态）。`
+        : "▶ 已恢复自动派单，工作台继续往前推。",
       data: { paused: false },
     };
   } else if (parsed.kind === "restart") {
     try {
       const reloadRes = (await callTool("wb_reload", { mode: "auto" })) as Record<string, unknown>;
-      const tier = String(reloadRes?.tier || reloadRes?.mode || "hot");
-      result = {
-        ok: true,
-        mode: "local",
-        action: "restart",
-        reply: tier === "hot"
-          ? "♻️ 已执行无感热更新，工作台不用重启就已是最新状态。"
-          : "🟡 已预约无打扰静默重启，等当前代理和电脑操作空闲几秒后就会自动重启并向你报平安。",
-        data: reloadRes,
-      };
+      if (reloadRes && reloadRes.ok === false) {
+        const reason = String(reloadRes.error || reloadRes.reason || "当前宿主环境不支持自动重启");
+        result = { ok: false, mode: "local", action: "restart", reply: `暂时无法重启：${reason}`, data: reloadRes };
+      } else {
+        const tier = String(reloadRes?.tier || reloadRes?.mode || "hot");
+        result = {
+          ok: true,
+          mode: "local",
+          action: "restart",
+          reply: tier === "hot"
+            ? "♻️ 已执行无感热更新，工作台不用重启就已是最新状态。"
+            : "🟡 已预约无打扰静默重启，等当前代理和电脑操作空闲几秒后就会自动重启并向你报平安。",
+          data: reloadRes,
+        };
+      }
     } catch (err) {
       result = { ok: false, mode: "local", action: "restart", reply: `暂时无法重启：${err instanceof Error ? err.message : String(err)}` };
     }
@@ -90,7 +94,6 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
         action: "quick",
         title,
         goal: parsed.text,
-        ...(snap.paused ? { hold: true } : {}),
       })) as Record<string, unknown>;
       const tid = String(created?.ticketId || "");
       result = {

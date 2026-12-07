@@ -129,8 +129,11 @@ export class TicketBoard {
     const node = bp.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw new Error(`未知的蓝图节点：${nodeId}`);
     const ticketId = this.nextId();
+    const actor = input.actor?.trim() || "coordinator";
+    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
+    const held = input.hold === true ? true : undefined;
     const dir = join(this.ticketsRoot, "backlog", ticketId);
-    mkdirSync(dir, { recursive: true });
     const ticketPath = this.rel(join(dir, "ticket.md"));
     const sliceTitle = typeof input?.title === "string" && input.title.trim() ? input.title.trim() : undefined;
     const task = typeof input?.task === "string" && input.task.trim() ? input.task.trim() : undefined;
@@ -139,15 +142,12 @@ export class TicketBoard {
       node, roleId, title: sliceTitle, task, principles: bp.principles,
       previewRef: input.previewRef ?? this.previewRef(node.previewVersionId ?? bp.previewVersionId), extraNote: input.extraNote,
     });
-    writeFileSync(join(dir, "ticket.md"), packet, "utf8");
-    const actor = input.actor?.trim() || "coordinator";
-    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
-    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
-    const held = input.hold === true ? true : undefined;
     const meta: TicketMeta = {
       ticketId, nodeId, title: displayTitle, roleId, actor, createdAt: new Date().toISOString(), ticketPath,
       ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "ticket.md"), packet, "utf8");
     writeMetaAtomic(join(dir, "meta.json"), meta);
     const logMsg = sliceTitle && sliceTitle !== node.title
       ? `派发蓝图节点「${node.title}」切片「${sliceTitle}」至 ${roleId}`
@@ -166,8 +166,11 @@ export class TicketBoard {
     if (!title) throw new Error("quick 工单需要非空的 title");
     if (!goal) throw new Error("quick 工单需要非空的 goal");
     const ticketId = this.nextId();
+    const actor = input.actor?.trim() || "coordinator";
+    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
+    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
+    const held = input.hold === true ? true : undefined;
     const dir = join(this.ticketsRoot, "backlog", ticketId);
-    mkdirSync(dir, { recursive: true });
     const ticketPath = this.rel(join(dir, "ticket.md"));
     const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "完成修改后运行真实校验并调 wb_submit 交卷。";
     const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "";
@@ -180,15 +183,12 @@ export class TicketBoard {
       ...(note ? [`## 补充说明\n\n${note}`] : []),
       "",
     ];
-    writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
-    const actor = input.actor?.trim() || "coordinator";
-    const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
-    const dependsOn = validateDependsOn(ticketId, input.dependsOn);
-    const held = input.hold === true ? true : undefined;
     const meta: TicketMeta = {
       ticketId, nodeId: "", title, roleId, actor, createdAt: new Date().toISOString(), ticketPath, quick: true,
       ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
     writeMetaAtomic(join(dir, "meta.json"), meta);
     this.log("quick", ticketId, actor, `轻量直派「${title}」至 ${roleId}`, roleId, { quick: true, roleId, ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}) });
     const payload = { ...meta, dir };

@@ -22,8 +22,8 @@
 
 **静态外壳 vs 热更内核**（焊点 4 的附带纪律，最容易被误解）：
 
-- 改 `loader/*` 或 `client/*`：属于**静态外壳**，必须**重启一次 DSH** 才生效；
-- 改 `parts/*` 或 `core/*`：属于**热更内核**，`POST /config` 触发原子切换即可，工具句柄不断链。
+- 改 `loader/*`（以及宿主声明 `package.json` / `cordis.patch.yml`）：属于**静态外壳**，必须**重启一次 DSH** 才生效；
+- 改 `parts/*`、`core/*` 或前端叠层（`parts/virtual-cursors/client/*` 构建出的 `client/index.js`）：属于**热更内核与热更前端包**，构建后通过 `POST /config` / `client.reload` 在原地原子换新，工具句柄与页面草稿不断链。
 - 需要重启时**不要手工强杀进程**：`parts/host-reloader` 会在全宿主双空闲且用户静默后拉起独立脚本静默自启（保留前台窗口与最小化状态、不抢焦点），新进程就绪后自动恢复零件开关、重绑工程与主控。诊断入口是 `doctor` 的 `shell-freshness` 检查。
 
 ## 三步自愈 SOP
@@ -50,8 +50,7 @@ npm run verify                      # 类型 + 零件零耦合 + 单测 + 打包
 node scripts/wb.mjs doctor --json   # 期望 ok:true，且没有 FAIL
 ```
 
-改过 `loader/*` 或 `client/*` 的，记得**重启一次 DSH** 再验证；只改 `parts/*`、`core/*` 的走热
-替换。若 doctor 报 `active-kernel` FAIL，说明内核没构建，先 `npm run build`。
+改过 `loader/*` 的，由 `host-reloader` 在双空闲后静默重启 DSH 再验证；只改 `parts/*`、`core/*` 或重新构建 `client/index.js` 的均走原地热替换，无需重启。若 doctor 报 `active-kernel` FAIL，说明既无预置内核也未构建，先跑 `npm run build`。
 
 ## 一次真实体检长什么样
 
@@ -83,7 +82,7 @@ DSH 工作台宿主焊点体检（doctor）
 
 - **把 WARN 当故障**：`parts-complete` 的 WARN 只说明有人停用了零件，链路仍然可用；
 - **把「没构建」当成「脱焊」**：`active-kernel` FAIL 通常只是没跑 `npm run build`；
-- **改了外壳却没重启**：`loader/*`、`client/*` 的修改在重启前不会生效，容易误判为改错；
+- **改了外壳却没重启**：`loader/*` 的修改在重启前不会生效，容易误判为改错；
 - **多开实例抢端口**：端点文件里的端口来自最后一次启动，真实端口以 doctor 打印的 `apiBase` 为准；
 - **面板灰着但接口是好的**：`/state` 正常而界面空白，一般是前端静态资源旧了，重启 DSH 即可。
 

@@ -160,7 +160,7 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
         className: "wb-input", style: { flex: 1 }, "data-bp-note-input": n.id,
         value: noteDraft, placeholder: "记录原话、边界或纠偏，回车挂到本节下并通知主控…",
         onChange: function (e) { setSectionNoteDraft(n.id, e.target.value); },
-        onKeyDown: function (e) { if (e && e.key === "Enter" && String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
+        onKeyDown: function (e) { if (e && e.key === "Enter" && !isImeComposing(e) && String(noteDraft).trim()) annotateBlueprintNode(n.id, noteDraft); },
       }),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link",

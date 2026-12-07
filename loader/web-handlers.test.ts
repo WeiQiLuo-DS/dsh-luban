@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { computeShellHash } from "./host-config.js";
 import { readClientBundleHash } from "../core/client-bundle.ts";
+import { createBootloader } from "./bootloader.js";
+import { createWorkspacePool } from "./workspace-pool.js";
 import { createWebServerHandlers } from "./web-handlers.js";
 
 const temps: string[] = [];
@@ -338,5 +340,32 @@ describe("two-tier hot swap truth (T-0011)", () => {
     // The broadcast must carry the fresh hash, or the page would swap to the old target.
     const broadcast = state.emits.filter((e) => e.event === "client.reload").pop();
     expect(broadcast?.payload.clientBundleHash).toBe(second.clientBundleHash);
+  });
+});
+
+describe("multi-workspace session affinity & zero-build fallback (B03 / U01)", () => {
+  it("routes bound sessionId to its bound workspace even when stale workspaceDir is present", () => {
+    const wsA = makeTemp();
+    const wsB = makeTemp();
+    const pool = createWorkspacePool({
+      primaryWorkspaceDir: wsA,
+      createLoaderForWorkspace: () => ({ start: async () => {}, getKernel: () => null, reload: async () => {} }),
+    });
+    pool.bindSessionWorkspace("sess-B", wsB);
+    const resolved = pool.resolveEntry({ sessionId: "sess-B", workspaceDir: wsA });
+    expect(resolved.workspaceDir.toLowerCase()).toBe(wsB.toLowerCase());
+  });
+
+  it("boots from prebuilt dist/kernel.mjs when dist/active.json is absent", async () => {
+    const distDir = makeTemp();
+    writeFileSync(
+      join(distDir, "kernel.mjs"),
+      "export async function bootKernel() { return { handleTool: async () => ({ ok: true }), dispose: async () => {} }; }\n",
+      "utf8",
+    );
+    const loader = createBootloader({ distDir });
+    await loader.start();
+    expect(await loader.callTool("any", {})).toEqual({ ok: true });
+    await loader.stop();
   });
 });
