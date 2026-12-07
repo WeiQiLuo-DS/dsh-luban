@@ -147,7 +147,7 @@ export const scanReviewTickets = (ticketsRoot: string, workspaceDir: string): Re
   scanColumn(ticketsRoot, workspaceDir, "in-review");
 
 export const scanBacklogTickets = (ticketsRoot: string, workspaceDir: string): ReviewTicket[] =>
-  scanColumn(ticketsRoot, workspaceDir, "backlog");
+  existsSync(join(workspaceDir, ".workbench", "paused")) ? [] : scanColumn(ticketsRoot, workspaceDir, "backlog");
 
 export function workerTicketMessage(tickets: readonly ReviewTicket[]): string {
   const lines = [

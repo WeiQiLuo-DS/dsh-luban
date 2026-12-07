@@ -11,14 +11,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "client.reload", "reload.status",
+  "bridge.updated", "remote.updated", "client.reload", "reload.status", "reload.recovered",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated", "remote.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -171,6 +171,9 @@ function loadState() {
         targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
         wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
       };
+    }
+    if (b.remoteCommander && typeof b.remoteCommander === "object") {
+      patch.remoteCommander = b.remoteCommander;
     }
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);

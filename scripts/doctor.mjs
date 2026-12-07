@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-/** 底板标配的 15 个零耦合零件；少一个就说明装载层的清单被改坏了。 */
+/** 底板标配的 16 个零耦合零件；少一个就说明装载层的清单被改坏了。 */
 export const EXPECTED_PARTS = [
   "worktree-isolation",
   "python-runtime",
@@ -29,6 +29,7 @@ export const EXPECTED_PARTS = [
   "external-router",
   "client-bridge",
   "host-reloader",
+  "remote-commander",
 ];
 
 /** 与 docs/HOST-SEAMS.md 一一对应的 7 个宿主焊点。 */

@@ -87,11 +87,12 @@ const healthyConfig = { sessionControllerReady: true, llmReady: true, disabledPa
 const healthyParts = EXPECTED_PARTS.map((id) => ({ id, status: "active" }));
 
 describe("doctor (host seam health check)", () => {
-  it("declares exactly 7 seams and the 15 bottom-board parts", () => {
+  it("declares exactly 7 seams and the 16 bottom-board parts", () => {
     expect(HOST_SEAMS.map((seam) => seam.seam)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(EXPECTED_PARTS).toHaveLength(15);
-    expect(new Set(EXPECTED_PARTS).size).toBe(15);
+    expect(EXPECTED_PARTS).toHaveLength(16);
+    expect(new Set(EXPECTED_PARTS).size).toBe(16);
     expect(EXPECTED_PARTS).toContain("host-reloader");
+    expect(EXPECTED_PARTS).toContain("remote-commander");
   });
 
   it("reports all PASS on a healthy host and keeps the JSON contract stable", async () => {

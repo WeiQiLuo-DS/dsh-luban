@@ -263,6 +263,7 @@ function panelBody(id, state) {
   if (id === "task-board") return boardBody(state);
   if (id === "activity-stream") return eventsBody(state);
   if (id === "client-bridge") return clientBridgeBody(state, false);
+  if (id === "remote-commander") return remoteCommanderBody(state, false);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
 }

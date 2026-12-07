@@ -203,6 +203,26 @@
       ],
       "standalone": true,
       "path": "parts/host-reloader"
+    },
+    {
+      "id": "remote-commander",
+      "name": "手机遥控与远程通知",
+      "summary": "零配置对接本机 dsh-im 微信/QQ/飞书九渠道与标准 /remote/* 远程接口，提供 4 类防刷屏关键节点通知、纯中文+数字快捷拍板、轻量手机遥控页与小白友好配置面板。",
+      "requires": [],
+      "provides": [
+        "tool:wb_remote",
+        "panel:remote-commander",
+        "route:/remote/state",
+        "route:/remote/config",
+        "route:/remote/discover",
+        "route:/remote/test",
+        "route:/remote/bind",
+        "route:/remote/command",
+        "route:/remote/token",
+        "route:/remote/ui"
+      ],
+      "standalone": true,
+      "path": "parts/remote-commander"
     }
   ],
   "tools": [
@@ -678,6 +698,53 @@
         "dryRun": {
           "type": "boolean",
           "description": "只校验启动计划并写 dryRun 预览，绝不真杀进程/真重启"
+        }
+      }
+    },
+    {
+      "name": "wb_remote",
+      "partId": "remote-commander",
+      "description": "手机遥控与远程通知管家（面向小白）：查看本机微信/QQ/飞书机器人、配置提醒对象与防刷屏通知开关、发送测试消息、把聊天绑定到主控会话，或执行手机发来的快捷指令。",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "操作类型：status（查配置与状态）| discover（查本机已接入的微信/QQ/飞书机器人）| configure（开启/暂停或勾选推送对象）| test（发测试消息）| bind_chat（把某个私聊绑定到当前主控）| pause（暂停自动派单）| resume（恢复派单）| command（执行一条远程指令）| rotate_token（重置手机密钥）",
+          "required": true
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "开启或关闭手机消息提醒（configure 时使用）"
+        },
+        "targets": {
+          "type": "array",
+          "description": "推送目标数组 [{ botId, targetId, channel, label, feishuIntake }]（configure 时使用）"
+        },
+        "notify": {
+          "type": "object",
+          "description": "四类提醒开关 { questions, qaReviews, alerts, restart }（configure 时使用）"
+        },
+        "webhookUrl": {
+          "type": "string",
+          "description": "可选外部 Webhook 网址（configure 时使用）"
+        },
+        "webhookSecret": {
+          "type": "string",
+          "description": "可选 Webhook 签名密钥（configure 时使用）"
+        },
+        "botId": {
+          "type": "string",
+          "description": "目标机器人 ID（test / bind_chat 时使用）"
+        },
+        "targetId": {
+          "type": "string",
+          "description": "目标联系人 ID（test / bind_chat 时使用）"
+        },
+        "text": {
+          "type": "string",
+          "description": "远程指令文本，如「进度」「1」「新建：xxx」（command 时使用）"
         }
       }
     }

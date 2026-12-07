@@ -37,6 +37,7 @@ const HOST_DEFINE_TOOL = await loadDefineTool();
 const CAPABILITY_SIGNPOST =
   "[工作台能力路标] " +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
+  "手机遥控/微信QQ飞书通知→wb_remote 或右下角「📱 手机遥控」面板；" +
   "接外部模型/外部 Harness→通用 ACP stdio USB-C 槽（external-router）或 DSH 原生 ctx.llm.registerAdapter；" +
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
   "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
@@ -238,6 +239,9 @@ export function apply(ctx, config = {}) {
       getBusySnapshot: readBusySnapshot,
       getTicketBusy: readTicketBusy,
       getCoordinatorSessionId: () => lastHostSessionId,
+      getDshIm: () => {
+        try { return ctx?.root?.get?.("dshIm") ?? ctx?.get?.("dshIm") ?? null; } catch { return null; }
+      },
       /* Process-wide reload state and event fan-out shared by every workspace kernel. */
       reloadHub,
       emitWorkbenchEvent: (event, payload) => {
@@ -347,6 +351,14 @@ export function apply(ctx, config = {}) {
         });
         if (result?.recovered) {
           console.log(`[dsh-workbench-v2] restart handoff recovered (${result.runId ?? "unknown"})`);
+          try {
+            pool?.emitAll?.("reload.recovered", {
+              event: "reload.recovered",
+              runId: result.runId ?? "",
+              apiBase: resolveApiBase() ?? "",
+              at: new Date().toISOString(),
+            });
+          } catch { /* ignore notification broadcast failure */ }
         }
       } catch (error) {
         console.warn("[dsh-workbench-v2] restart handoff recovery failed:", error instanceof Error ? error.message : String(error));
@@ -566,6 +578,30 @@ export function apply(ctx, config = {}) {
           return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${frozen ? `\n\n${frozen}` : ""}`;
         },
       });
+    });
+    ctx.inject(["commands"], (scoped) => {
+      if (typeof scoped?.commands?.register !== "function") return;
+      const dispose = scoped.commands.register({
+        name: "wb",
+        description: "工作台手机/快捷指令（如 /wb 进度、/wb 新建：xxx、/wb 暂停）",
+        input: { hint: "进度 / 1 / 新建：xxx / 暂停 / 继续 / 帮助" },
+        handler: async (invocation) => {
+          const text = String(invocation?.rawInput || "帮助").trim() || "帮助";
+          const sid = invocation?.agent?.session?.id;
+          const entry = pool.resolveEntry({ sessionId: typeof sid === "string" && sid ? sid : undefined });
+          try {
+            const res = await entry.loader.callTool(
+              "wb_remote",
+              { action: "command", text },
+              { actor: typeof sid === "string" && sid ? sid : "human", role: "coordinator" },
+            );
+            return { kind: "success", text: String(res?.reply || "已完成") };
+          } catch (error) {
+            return { kind: "error", text: error instanceof Error ? error.message : String(error) };
+          }
+        },
+      });
+      if (typeof dispose === "function" && typeof ctx?.effect === "function") ctx.effect(() => dispose);
     });
   }
   return primaryLoader;

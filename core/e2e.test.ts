@@ -38,7 +38,7 @@ afterEach(async () => {
   }
 });
 
-describe("dsh-workbench-v2 full end-to-end integration (all 15 parts)", () => {
+describe("dsh-workbench-v2 full end-to-end integration (all 16 parts)", () => {
   it("runs plan -> surface -> dispatch -> intervene -> sync/pulse -> submit -> blackbox QA -> done", async () => {
     const workspaceDir = makeTemp();
     const homeDir = makeTemp();
@@ -50,10 +50,10 @@ describe("dsh-workbench-v2 full end-to-end integration (all 15 parts)", () => {
     });
 
     try {
-      expect(kernel.listParts()).toHaveLength(15);
+      expect(kernel.listParts()).toHaveLength(16);
       const toolNames = kernel.getChassis().getTools().map((t) => t.name);
       expect(toolNames).toEqual(
-        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload"]),
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload", "wb_remote"]),
       );
 
       // 1. Dynamic surface presentation + pin sovereignty
@@ -211,9 +211,9 @@ describe("dsh-workbench-v2 full end-to-end integration (all 15 parts)", () => {
       expect(statuses["session-orchestrator"]).toBe("disabled");
       expect(statuses["blueprint-board"]).toBe("active");
       expect(statuses["blackbox-qa"]).toBe("active");
-      expect(ALL_PARTS).toHaveLength(15);
+      expect(ALL_PARTS).toHaveLength(16);
       expect(kernel.getChassis().getTools().map((tool) => tool.name)).toEqual(
-        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload"]),
+        expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_sync", "wb_bridge", "wb_reload", "wb_remote"]),
       );
     } finally {
       await kernel.dispose();

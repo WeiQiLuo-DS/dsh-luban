@@ -1,0 +1,402 @@
+import { createHmac } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { bootKernel } from "../../core/entry.ts";
+import { createKernel } from "../../core/kernel.ts";
+import {
+  formatFriendlyError,
+  isWorkspacePaused,
+  parseRemoteCommand,
+  remoteCommanderPart,
+  renderMobileRemoteHtml,
+  resolveOptionAnswer,
+  type DshImLike,
+} from "./index.ts";
+
+const tempDirs: string[] = [];
+
+function makeTemp(prefix = "wb-remote-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    for (let i = 0; i < 4; i += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
+  }
+});
+
+function makeRecorder() {
+  const out = { statusCode: 0, body: "", headers: {} as Record<string, string> };
+  return {
+    out,
+    res: {
+      set statusCode(v: number) { out.statusCode = v; },
+      get statusCode() { return out.statusCode; },
+      setHeader: (k: string, v: string) => { out.headers[k.toLowerCase()] = v; },
+      end: (b?: string) => { out.body = b ?? ""; },
+    },
+  };
+}
+
+async function invokeRoute(
+  routes: Array<{ suffix: string; handler: (ctx: any) => unknown }>,
+  suffix: string,
+  req: Record<string, unknown>,
+) {
+  const hit = routes.find((r) => r.suffix === suffix);
+  if (!hit) throw new Error(`Route not found: ${suffix}`);
+  const rec = makeRecorder();
+  await hit.handler({ req, res: rec.res, url: new URL(`http://127.0.0.1:4321/api/workbench-v2${suffix}`) });
+  let json: any = null;
+  try { json = rec.out.body ? JSON.parse(rec.out.body) : null; } catch { json = null; }
+  return { status: rec.out.statusCode, headers: rec.out.headers, text: rec.out.body, json };
+}
+
+describe("remote-commander · parser & friendly errors", () => {
+  const oneQ = [{ questionId: "Q-1", question: "按钮用什么颜色？", options: ["深蓝", "白色"] }];
+  const twoQ = [
+    { questionId: "Q-1", question: "按钮用什么颜色？", options: ["深蓝", "白色"] },
+    { questionId: "Q-2", question: "是否开启提醒？", options: ["开启", "暂不"] },
+  ];
+
+  it("parses plain Chinese phrases, trailing punctuation, and slash aliases", () => {
+    expect(parseRemoteCommand("进度")).toEqual({ kind: "status" });
+    expect(parseRemoteCommand("看看进度。")).toEqual({ kind: "status" });
+    expect(parseRemoteCommand("/status")).toEqual({ kind: "status" });
+    expect(parseRemoteCommand("帮助！")).toEqual({ kind: "help" });
+    expect(parseRemoteCommand("/help")).toEqual({ kind: "help" });
+    expect(parseRemoteCommand("先停一下")).toEqual({ kind: "pause" });
+    expect(parseRemoteCommand("/pause")).toEqual({ kind: "pause" });
+    expect(parseRemoteCommand("继续干活")).toEqual({ kind: "resume" });
+    expect(parseRemoteCommand("/resume")).toEqual({ kind: "resume" });
+    expect(parseRemoteCommand("重启一下")).toEqual({ kind: "restart" });
+    expect(parseRemoteCommand("/restart")).toEqual({ kind: "restart" });
+    expect(parseRemoteCommand("新建：把按钮调大")).toEqual({ kind: "ticket", text: "把按钮调大" });
+    expect(parseRemoteCommand("许愿: 加深色模式")).toEqual({ kind: "ticket", text: "加深色模式" });
+    expect(parseRemoteCommand("/ticket fix login bug")).toEqual({ kind: "ticket", text: "fix login bug" });
+  });
+
+  it("handles bare digits and confirmation words safely depending on open questions", () => {
+    expect(parseRemoteCommand("好的", [])).toEqual({ kind: "wish", text: "好的" });
+    expect(parseRemoteCommand("1", [])).toEqual({ kind: "wish", text: "1" });
+    expect(parseRemoteCommand("1", oneQ)).toEqual({ kind: "reply", answer: "1", explicit: false });
+    expect(parseRemoteCommand("选2", oneQ)).toEqual({ kind: "reply", answer: "2", explicit: false });
+    expect(parseRemoteCommand("同意", oneQ)).toEqual({ kind: "reply", answer: "同意", explicit: false });
+    expect(parseRemoteCommand("2 选1", twoQ)).toEqual({ kind: "reply", index: 2, answer: "1", explicit: true });
+    expect(parseRemoteCommand("/reply 1 2", twoQ)).toEqual({ kind: "reply", index: 1, answer: "2", explicit: true });
+    expect(resolveOptionAnswer(oneQ[0], "1")).toBe("深蓝");
+    expect(resolveOptionAnswer(oneQ[0], "选2")).toBe("白色");
+    expect(resolveOptionAnswer(oneQ[0], "改成绿色")).toBe("改成绿色");
+  });
+
+  it("translates platform failures into plain actionable Chinese hints", () => {
+    const wx = formatFriendlyError(new Error("ret=-2 prepare failed"), "weixin");
+    expect(wx.message).toContain("微信");
+    expect(wx.hint).toContain("在吗");
+
+    const off = formatFriendlyError({ code: "bot-not-connected", message: "offline" }, "qq");
+    expect(off.message).toContain("QQ");
+    expect(off.message).toContain("离线");
+    expect(off.hint).toContain("设置");
+  });
+});
+
+describe("remote-commander · HTTP auth gate, commands, idempotency, pause/resume", () => {
+  it("enforces loopback header, proxy rejection, Bearer token, loopback-only token reveal, and masked state", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const sentToCoord: Array<{ sid: string; text: string }> = [];
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "sessions.json"), JSON.stringify({ hostSessionId: "sess-demo-coord" }), "utf8");
+
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      config: {
+        autoConfigureMcp: false,
+        sessionRuntime: {
+          id: "mock-rt",
+          spawn: async () => ({ sessionId: "s-1" }),
+          send: async (sid: string, text: string) => { sentToCoord.push({ sid, text }); return { accepted: true }; },
+          cancel: async () => {},
+        },
+      },
+    });
+    const routes = kernel.getRoutes();
+    try {
+      const st = await invokeRoute(routes, "/remote/state", { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } });
+      expect(st.status).toBe(200);
+      expect(st.json.hasToken).toBe(true);
+      expect(st.json.tokenHint).toMatch(/^••••[0-9a-f]{4}$/);
+      expect(st.json.token).toBeUndefined();
+
+      const noHdr = await invokeRoute(routes, "/remote/command", {
+        method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" }, body: { text: "进度" },
+      });
+      expect(noHdr.status).toBe(403);
+
+      const spoofed = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1", "x-forwarded-for": "203.0.113.5" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "进度" },
+      });
+      expect(spoofed.status).toBe(401);
+
+      const rev = await invokeRoute(routes, "/remote/token", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { action: "reveal" },
+      });
+      expect(rev.status).toBe(200);
+      const token = String(rev.json.token);
+      expect(token).toMatch(/^[0-9a-f]{32}$/);
+
+      const remoteNoAuth = await invokeRoute(routes, "/remote/command", {
+        method: "POST", headers: { host: "192.168.1.9:4321" }, socket: { remoteAddress: "192.168.1.88" }, body: { text: "进度" },
+      });
+      expect(remoteNoAuth.status).toBe(401);
+      expect(remoteNoAuth.json.error).toContain("密钥");
+
+      const remoteOk = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { text: "进度" },
+      });
+      expect(remoteOk.status).toBe(200);
+      expect(remoteOk.json.mode).toBe("local");
+      expect(remoteOk.json.reply).toContain("正在干活");
+
+      const remoteRev = await invokeRoute(routes, "/remote/token", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { action: "reveal" },
+      });
+      expect(remoteRev.status).toBe(403);
+
+      const t1 = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "新建：给首页加暗色开关", idempotencyKey: "req-100" },
+      });
+      expect(t1.json.ok).toBe(true);
+      expect(t1.json.mode).toBe("local");
+      const t2 = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "新建：给首页加暗色开关", idempotencyKey: "req-100" },
+      });
+      expect(t2.json.mode).toBe("duplicate");
+      expect(t2.json.reply).toBe(t1.json.reply);
+
+      const pauseRes = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "暂停" },
+      });
+      expect(pauseRes.json.ok).toBe(true);
+      expect(isWorkspacePaused(workspaceDir)).toBe(true);
+      expect(existsSync(join(workspaceDir, ".workbench", "paused"))).toBe(true);
+
+      const resumeRes = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "继续" },
+      });
+      expect(resumeRes.json.ok).toBe(true);
+      expect(isWorkspacePaused(workspaceDir)).toBe(false);
+
+      const wishRes = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "把刚才那个图表字体稍微调大一号", senderId: "alice" },
+      });
+      expect(wishRes.json.ok).toBe(true);
+      expect(wishRes.json.mode).toBe("coordinator");
+      expect(sentToCoord).toHaveLength(1);
+      expect(sentToCoord[0].sid).toBe("sess-demo-coord");
+      expect(sentToCoord[0].text).toContain("字体稍微调大一号");
+
+      await kernel.handleTool("wb_ticket", { action: "defer", question: "问题A？", options: ["甲", "乙"] }, { role: "coordinator" });
+      await kernel.handleTool("wb_ticket", { action: "defer", question: "问题B？", options: ["丙", "丁"] }, { role: "coordinator" });
+      const amb = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "1" },
+      });
+      expect(amb.json.ok).toBe(false);
+      expect(amb.json.reply).toContain("请带题号回复");
+
+      const exact = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "2 选1" },
+      });
+      expect(exact.json.ok).toBe(true);
+      expect(exact.json.reply).toContain("丙");
+
+      const single = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "2" },
+      });
+      expect(single.json.ok).toBe(true);
+      expect(single.json.reply).toContain("乙");
+
+      const ui = await invokeRoute(routes, "/remote/ui", { method: "GET", headers: {}, socket: { remoteAddress: "192.168.1.88" } });
+      expect(ui.status).toBe(200);
+      expect(ui.headers["content-type"]).toContain("text/html");
+      expect(ui.text).not.toContain(token);
+      expect(ui.text).not.toContain("innerHTML");
+      expect(ui.text).toContain("textContent");
+      expect(renderMobileRemoteHtml()).toContain("手机遥控");
+    } finally {
+      await kernel.dispose();
+    }
+  });
+});
+
+describe("remote-commander · dshIm discovery, anti-spam delivery, Feishu intake & Webhook HMAC", () => {
+  it("discovers bots, deduplicates bursts, gates rework alerts, signs webhooks, and round-trips Feishu intake", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const sent: Array<{ botId: string; targetId: string; text: string }> = [];
+    const feishuReplies: Array<{ botId: string; text: string }> = [];
+    const webhooks: Array<{ url: string; sig: string; body: string; event: string }> = [];
+    let feishuHandler: ((ev: Record<string, unknown>) => Promise<{ accepted: boolean }>) | null = null;
+    let feishuDisposed = false;
+
+    const mockIm: DshImLike = {
+      listBots: async () => [
+        { botId: "bot_demo_wx", channel: "weixin", name: "我的微信助手", connected: true },
+        { botId: "bot_demo_fs", channel: "feishu", name: "飞书助手", connected: true },
+      ],
+      describeBot: async (botId) =>
+        botId === "bot_demo_fs"
+          ? {
+              botId,
+              channel: "feishu",
+              connected: true,
+              account: { fingerprint: "fp-demo-feishu", name: "飞书助手" },
+              capabilities: ["exclusive-text-consumer", "reply-text-checked"],
+            }
+          : { botId, channel: "weixin", connected: true, capabilities: [] },
+      listTargets: async (botId) =>
+        botId === "bot_demo_wx"
+          ? [{ targetId: "tgt_my_phone", name: "我的手机", kind: "dm" }]
+          : [{ targetId: "tgt_fs_dm", name: "飞书私聊", kind: "dm" }],
+      send: async (botId, targetId, text) => {
+        sent.push({ botId, targetId, text });
+      },
+      consumeInbound: async (_botId, opts) => {
+        feishuHandler = opts.onEvent;
+        return () => { feishuDisposed = true; };
+      },
+      replyChecked: async (botId, _route, text) => {
+        feishuReplies.push({ botId, text });
+      },
+    };
+
+    const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      webhooks.push({
+        url: String(url),
+        sig: headers["x-workbench-signature"] || "",
+        event: headers["x-workbench-event"] || "",
+        body: String(init?.body || ""),
+      });
+      return { ok: true, status: 200 } as Response;
+    }) as typeof fetch;
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: { dshIm: mockIm, remoteFetch: mockFetch },
+    });
+
+    try {
+      const disc = (await kernel.handleTool("wb_remote", { action: "discover" }, { role: "coordinator" })) as any;
+      expect(disc.stage).toBe("ready");
+      expect(disc.bots).toHaveLength(2);
+      expect(disc.bots[0].channelLabel).toBe("微信");
+      expect(disc.bots[1].supportsFeishuIntake).toBe(true);
+
+      mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+      writeFileSync(join(workspaceDir, ".workbench", "sessions.json"), JSON.stringify({ hostSessionId: "sess-1" }), "utf8");
+      const bindRes = (await kernel.handleTool(
+        "wb_remote",
+        { action: "bind_chat", botId: "bot_demo_wx", targetId: "tgt_my_phone" },
+        { role: "coordinator" },
+      )) as any;
+      expect(bindRes.ok).toBe(false);
+      expect(bindRes.message).toContain("/session");
+
+      await kernel.handleTool(
+        "wb_remote",
+        {
+          action: "configure",
+          enabled: true,
+          targets: [
+            { botId: "bot_demo_wx", targetId: "tgt_my_phone", channel: "weixin", label: "我的手机" },
+            { botId: "bot_demo_fs", targetId: "tgt_fs_dm", channel: "feishu", label: "飞书私聊", feishuIntake: true },
+          ],
+          webhookUrl: "https://example.invalid/hook",
+          webhookSecret: "demo-secret",
+        },
+        { role: "coordinator" },
+      );
+
+      expect(feishuHandler).toBeTruthy();
+      await feishuHandler!({ eventId: "ev-1", text: "帮助", senderId: "u-alice", reply: { messageId: "m-1" } });
+      await feishuHandler!({ eventId: "ev-1", text: "帮助", senderId: "u-alice", reply: { messageId: "m-1" } });
+      expect(feishuReplies).toHaveLength(1);
+      expect(feishuReplies[0].text).toContain("工作台手机指令速查");
+
+      const chassis = kernel.getChassis();
+      chassis.emit("qa.reviewed", { ticketId: "T-0001", verdict: "pass", report: "所有测试通过" });
+      chassis.emit("qa.reviewed", { ticketId: "T-0001", verdict: "pass", report: "所有测试通过" });
+      chassis.emit("ticket.reworked", { ticketId: "T-0002", reason: "第一次小修" });
+      chassis.emit("ticket.reworked", { ticketId: "T-0002", reason: "第二次仍未通过" });
+      chassis.emit("reload.recovered", { runId: "r-1", apiBase: "http://127.0.0.1:9261/api/workbench-v2" });
+      await new Promise((r) => setTimeout(r, 40));
+
+      const wxTexts = sent.filter((s) => s.botId === "bot_demo_wx").map((s) => s.text);
+      expect(wxTexts).toHaveLength(3);
+      expect(wxTexts[0]).toContain("任务完成");
+      expect(wxTexts[1]).toContain("多次返工提醒");
+      expect(wxTexts[2]).toContain("重启完成");
+
+      expect(webhooks.length).toBeGreaterThanOrEqual(3);
+      const firstHook = webhooks[0];
+      const expectedSig = `sha256=${createHmac("sha256", "demo-secret").update(firstHook.body, "utf8").digest("hex")}`;
+      expect(firstHook.sig).toBe(expectedSig);
+    } finally {
+      await kernel.dispose();
+    }
+    expect(feishuDisposed).toBe(true);
+  });
+});

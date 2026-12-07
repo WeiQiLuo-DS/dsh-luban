@@ -30,11 +30,12 @@ import { externalRouterPart, getExternalRouterHub } from "../parts/external-rout
 import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.ts";
 import { clientBridgePart } from "../parts/client-bridge/index.ts";
 import { hostReloaderPart } from "../parts/host-reloader/index.ts";
+import { remoteCommanderPart } from "../parts/remote-commander/index.ts";
 import { buildPreExecuteCursor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 
-/** Canonical 15 zero-coupling parts assembled on the v2 chassis. */
+/** Canonical 16 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
   worktreeIsolationPart,
   pythonRuntimePart,
@@ -51,6 +52,7 @@ export const ALL_PARTS: PartDefinition[] = [
   externalRouterPart,
   clientBridgePart,
   hostReloaderPart,
+  remoteCommanderPart,
 ];
 
 const BRIDGE_EVENTS = [
@@ -82,6 +84,8 @@ const BRIDGE_EVENTS = [
   "role.updated",
   "client.reload",
   "reload.status",
+  "reload.recovered",
+  "remote.updated",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
