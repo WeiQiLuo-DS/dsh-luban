@@ -38,10 +38,10 @@ export async function discoverImChannels(getDshIm: () => DshImLike | null | unde
     return {
       available: false,
       stage: "no-plugin",
-      headline: "暂未检测到聊天机器人插件",
+      headline: "未检测到 dsh-im 示范教具（完全不影响使用其他遥控方式）",
       steps: [
-        "1. 在 DSH「设置 → 插件」确认已启用 @xmanrui/dsh-im（或直接用下方的「手机网页遥控」）。",
-        "2. 接入微信 / QQ / 飞书机器人后，点「刷新机器人」就会自动出现在这里。",
+        "1. dsh-im 只是可选内置参考例程；不装它也能直接用「告诉 AI 帮你接」「自带手机网页」或单文件适配器接入任何软件。",
+        "2. 如想直接用现成微信 / QQ / 飞书机器人，在 DSH「设置 → 插件」启用 @xmanrui/dsh-im 后点「刷新机器人」即可。",
       ],
       bots: [],
     };
@@ -191,20 +191,31 @@ export async function bindChatToSession(
   }
 }
 
+export type RemoteNotifyHook = (ev: {
+  kind: string;
+  text: string;
+  payload: Record<string, unknown>;
+  at: string;
+  force: boolean;
+}) => void;
+
 export class RemoteDispatcher {
   private readonly store: RemoteConfigStore;
   private readonly getDshIm: () => DshImLike | null | undefined;
   private readonly fetchImpl: typeof fetch;
+  private readonly onNotify?: RemoteNotifyHook;
   private readonly recentKeys = new Map<string, number>();
 
   constructor(opts: {
     store: RemoteConfigStore;
     getDshIm: () => DshImLike | null | undefined;
     fetchImpl?: typeof fetch;
+    onNotify?: RemoteNotifyHook;
   }) {
     this.store = opts.store;
     this.getDshIm = opts.getDshIm;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+    this.onNotify = opts.onNotify;
   }
 
   async notify(opts: {
@@ -214,20 +225,31 @@ export class RemoteDispatcher {
     payload?: Record<string, unknown>;
     force?: boolean;
     targets?: RemoteTargetBinding[];
-  }): Promise<{ sentCount: number; failedCount: number }> {
+  }): Promise<{ sentCount: number; failedCount: number; broadcasted: boolean }> {
     const cfg = this.store.getConfig();
     if (!opts.force && !cfg.enabled) {
-      return { sentCount: 0, failedCount: 0 };
+      return { sentCount: 0, failedCount: 0, broadcasted: false };
     }
     if (!opts.force && opts.dedupeKey) {
       const now = Date.now();
       const prev = this.recentKeys.get(opts.dedupeKey) ?? 0;
-      if (now - prev < 3000) return { sentCount: 0, failedCount: 0 };
+      if (now - prev < 3000) return { sentCount: 0, failedCount: 0, broadcasted: false };
       this.recentKeys.set(opts.dedupeKey, now);
       if (this.recentKeys.size > 100) {
         const first = this.recentKeys.keys().next().value;
         if (first) this.recentKeys.delete(first);
       }
+    }
+    try {
+      this.onNotify?.({
+        kind: opts.kind,
+        text: opts.text,
+        payload: opts.payload ?? {},
+        at: new Date().toISOString(),
+        force: Boolean(opts.force),
+      });
+    } catch {
+      // Custom adapter failure must never break delivery.
     }
 
     const targets = opts.targets ?? cfg.targets;
@@ -321,6 +343,6 @@ export class RemoteDispatcher {
         });
       }
     }
-    return { sentCount, failedCount };
+    return { sentCount, failedCount, broadcasted: true };
   }
 }

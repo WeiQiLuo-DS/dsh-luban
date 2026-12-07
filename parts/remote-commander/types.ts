@@ -140,6 +140,8 @@ export interface RemotePublicState {
   feishuActiveBots: string[];
   commandEndpoint: string;
   mobileUiUrl: string;
+  guideEndpoint: string;
+  globalPartsDir: string;
   quickExamples: string[];
   updatedAt: string;
 }

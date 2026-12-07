@@ -11,7 +11,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "client.reload", "reload.status", "reload.recovered",
+  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered",
 ];
 var STATE_REFRESH_EVENTS = {};
 [

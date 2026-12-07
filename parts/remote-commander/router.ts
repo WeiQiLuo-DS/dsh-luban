@@ -1,5 +1,5 @@
 /** Standard /remote/* gateway: zero-LLM local commands and HTTP route registration. */
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
 import {
   buildPublicState,
@@ -13,6 +13,7 @@ import {
 } from "./auth.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
 import { clipText, formatHelpCard, formatStatusCard, formatTestCard } from "./formatter.ts";
+import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
 import { parseRemoteCommand, resolveOptionAnswer } from "./parser.ts";
 import { maskToken, setWorkspacePaused } from "./store.ts";
@@ -210,6 +211,33 @@ export function registerRemoteRoutes(deps: RouterDeps): void {
     sendJson(ctx.res as ResLike, 200, { ok: true, ...(await discoverImChannels(deps.getDshIm)) });
   }));
 
+  register("/remote/guide", guardGet((ctx) => {
+    const guide = buildRemoteGuide({
+      getDshIm: deps.getDshIm,
+      getApiBase: deps.getApiBase,
+      homeDir: deps.homeDir,
+      workspaceDir: deps.workspaceDir,
+    });
+    const res = ctx.res as ResLike;
+    if (ctx.url?.searchParams?.get("format") === "markdown") {
+      res.statusCode = 200;
+      res.setHeader?.("content-type", "text/markdown; charset=utf-8");
+      res.setHeader?.("cache-control", "no-store");
+      res.end?.(guide.markdown);
+      return;
+    }
+    sendJson(res, 200, { ok: true, ...guide });
+  }));
+
+  register("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
+    const template = body.template === "push" || body.template === "bot" ? body.template : "all";
+    const targetDir = body.scope === "workspace"
+      ? join(deps.workspaceDir, ".workbench", "parts")
+      : join(deps.homeDir, "parts");
+    const seeded = seedRemoteAdapterExample({ targetDir, template, force: body.force === true });
+    sendJson(ctx.res as ResLike, 200, { ok: true, ...seeded });
+  }));
+
   register("/remote/ui", (ctx) => {
     const req = ctx.req as ReqLike;
     const res = ctx.res as ResLike;
@@ -241,11 +269,20 @@ export function registerRemoteRoutes(deps: RouterDeps): void {
     const targets = botId && targetId
       ? [{ botId, targetId, channel: typeof body.channel === "string" ? body.channel : undefined, label: typeof body.label === "string" ? body.label : undefined }]
       : cfg.targets;
+    const text = formatTestCard(basename(deps.workspaceDir));
     if (targets.length === 0 && !cfg.webhookUrl) {
-      sendJson(ctx.res as ResLike, 200, { ok: false, message: "还没勾选要发给谁呢，请先在列表里选一个聊天联系人。" });
+      await deps.dispatcher.notify({ kind: "test", text, force: true, targets: [] });
+      chassis.emit("remote.updated", { at: new Date().toISOString() });
+      sendJson(ctx.res as ResLike, 200, {
+        ok: body.allowBroadcastOnly === true,
+        broadcasted: true,
+        sentCount: 0,
+        failedCount: 0,
+        message: "已发出测试事件（remote.notify）；若希望发到手机，请勾选微信/QQ 目标或让 AI 帮你接上你的推送软件。",
+        state: buildPublicState(deps),
+      });
       return;
     }
-    const text = formatTestCard(basename(deps.workspaceDir));
     const res = await deps.dispatcher.notify({ kind: "test", text, force: true, targets });
     chassis.emit("remote.updated", { at: new Date().toISOString() });
     const lastFail = store.getRecentDeliveries().find((d) => !d.ok);

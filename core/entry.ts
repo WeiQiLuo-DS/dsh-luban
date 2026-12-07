@@ -86,6 +86,7 @@ const BRIDGE_EVENTS = [
   "reload.status",
   "reload.recovered",
   "remote.updated",
+  "remote.notify",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {

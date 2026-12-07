@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootKernel } from "../../core/entry.ts";
 import { createKernel } from "../../core/kernel.ts";
 import {
+  discoverImChannels,
   formatFriendlyError,
   isWorkspacePaused,
   parseRemoteCommand,
@@ -134,7 +135,7 @@ describe("remote-commander · HTTP auth gate, commands, idempotency, pause/resum
         },
       },
     });
-    const routes = kernel.getRoutes();
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
     try {
       const st = await invokeRoute(routes, "/remote/state", { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } });
       expect(st.status).toBe(200);
@@ -398,5 +399,94 @@ describe("remote-commander · dshIm discovery, anti-spam delivery, Feishu intake
       await kernel.dispose();
     }
     expect(feishuDisposed).toBe(true);
+  });
+});
+
+describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.notify universal socket", () => {
+  it("serves live guide, seeds global drop-in teaching templates safely, and broadcasts remote.notify without dshIm", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const receivedNotify: Array<{ kind: string; text: string }> = [];
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {},
+    });
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
+    kernel.getChassis().on("remote.notify", (raw) => {
+      const ev = (raw && typeof raw === "object" ? raw : {}) as { kind?: string; text?: string };
+      receivedNotify.push({ kind: String(ev.kind || ""), text: String(ev.text || "") });
+    });
+
+    try {
+      // Optional dsh-im absence stays calm and non-blocking
+      const noIm = await discoverImChannels(() => null);
+      expect(noIm.stage).toBe("no-plugin");
+      expect(noIm.headline).toContain("不影响使用");
+
+      // /remote/guide returns JSON & Markdown with interview script + universal socket
+      const guideRes = await invokeRoute(routes, "/remote/guide", { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } });
+      expect(guideRes.status).toBe(200);
+      expect(guideRes.json.agentInterviewScript).toHaveLength(5);
+      expect(guideRes.json.scenarios).toHaveLength(5);
+      expect(guideRes.json.socketContract.outbound.inProcessEvent).toContain("remote.notify");
+      expect(guideRes.json.environment.globalPartsDir).toBe(join(homeDir, "parts"));
+
+      const guideViaTool = (await kernel.handleTool("wb_remote", { action: "guide" }, { role: "coordinator" })) as any;
+      expect(guideViaTool.ok).toBe(true);
+      expect(guideViaTool.scenarios.map((s: any) => s.id)).toContain("custom-dropin");
+
+      // seed-adapter refuses non-loopback caller
+      const badSeed = await invokeRoute(routes, "/remote/seed-adapter", {
+        method: "POST", headers: { host: "192.168.1.9:4321" }, socket: { remoteAddress: "192.168.1.88" }, body: {},
+      });
+      expect(badSeed.status).toBe(401);
+
+      // seed-adapter writes _example-* templates cleanly into homeDir/parts without overwriting customized copies
+      const seedRes = await invokeRoute(routes, "/remote/seed-adapter", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { scope: "global", template: "all" },
+      });
+      expect(seedRes.status).toBe(200);
+      expect(seedRes.json.written).toHaveLength(2);
+      const pushFile = join(homeDir, "parts", "_example-remote-push.mjs");
+      const botFile = join(homeDir, "parts", "_example-remote-bot.mjs");
+      expect(readFileSync(pushFile, "utf8")).toContain("remote.notify");
+      expect(readFileSync(botFile, "utf8")).toContain("wb_remote");
+
+      writeFileSync(pushFile, "// customized\n", "utf8");
+      const seedAgain = await invokeRoute(routes, "/remote/seed-adapter", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { scope: "global", template: "push", force: false },
+      });
+      expect(seedAgain.json.skipped).toEqual([pushFile]);
+      expect(readFileSync(pushFile, "utf8")).toBe("// customized\n");
+
+      // Normalized remote.notify broadcasts even with zero dsh-im targets & zero webhookUrl (respects 3s dedupe)
+      await kernel.handleTool("wb_remote", { action: "configure", enabled: true, targets: [], webhookUrl: "" }, { role: "coordinator" });
+      kernel.getChassis().emit("question.opened", { questionId: "Q-99", question: "是否发布？", options: ["好", "先不"] });
+      kernel.getChassis().emit("question.opened", { questionId: "Q-99", question: "是否发布？", options: ["好", "先不"] });
+      const testRes = await invokeRoute(routes, "/remote/test", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { allowBroadcastOnly: true },
+      });
+      expect(testRes.json.ok).toBe(true);
+      expect(testRes.json.broadcasted).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(receivedNotify).toHaveLength(2);
+      expect(receivedNotify[0].kind).toBe("question.opened");
+      expect(receivedNotify[0].text).toContain("需要你拍板");
+      expect(receivedNotify[1].kind).toBe("test");
+    } finally {
+      await kernel.dispose();
+    }
   });
 });

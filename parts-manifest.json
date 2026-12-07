@@ -219,7 +219,10 @@
         "route:/remote/bind",
         "route:/remote/command",
         "route:/remote/token",
-        "route:/remote/ui"
+        "route:/remote/ui",
+        "route:/remote/guide",
+        "route:/remote/seed-adapter",
+        "event:remote.notify"
       ],
       "standalone": true,
       "path": "parts/remote-commander"
@@ -704,14 +707,14 @@
     {
       "name": "wb_remote",
       "partId": "remote-commander",
-      "description": "手机遥控与远程通知管家（面向小白）：查看本机微信/QQ/飞书机器人、配置提醒对象与防刷屏通知开关、发送测试消息、把聊天绑定到主控会话，或执行手机发来的快捷指令。",
+      "description": "工作台通用远程指挥插座（不绑定特定软件）：用户想用任何工具远程看进度/收提醒时，请先调 guide 获取本机探测与小白 2 问引导剧本，再按需配 Webhook、可选 dsh-im 示范教具，或调 seed_adapter 往全局槽生成单文件适配器。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：status（查配置与状态）| discover（查本机已接入的微信/QQ/飞书机器人）| configure（开启/暂停或勾选推送对象）| test（发测试消息）| bind_chat（把某个私聊绑定到当前主控）| pause（暂停自动派单）| resume（恢复派单）| command（执行一条远程指令）| rotate_token（重置手机密钥）",
+          "description": "操作类型：guide（优先调用：读取本机探测与小白引导剧本）| seed_adapter（生成单文件教具样板到全局槽）| status（查配置与状态）| discover（查可选 dsh-im 机器人）| configure（开启/暂停或勾选目标/Webhook）| test（发测试消息）| bind_chat（绑定聊天到主控）| pause | resume | command | rotate_token",
           "required": true
         },
         "enabled": {
@@ -745,6 +748,18 @@
         "text": {
           "type": "string",
           "description": "远程指令文本，如「进度」「1」「新建：xxx」（command 时使用）"
+        },
+        "template": {
+          "type": "string",
+          "description": "教具模板类型 push | bot | all（seed_adapter 时使用）"
+        },
+        "scope": {
+          "type": "string",
+          "description": "生成位置 global（默认，全局跨项目槽）| workspace（seed_adapter 时使用）"
+        },
+        "force": {
+          "type": "boolean",
+          "description": "是否覆盖已有样板文件（seed_adapter 时使用）"
         }
       }
     }

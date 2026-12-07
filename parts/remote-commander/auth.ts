@@ -1,5 +1,5 @@
 /** Access gates, JSON body parser, board snapshot reader, and safe public state builder. */
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { WorkbenchChassis } from "../../core/contracts.ts";
 import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
@@ -24,6 +24,7 @@ export interface ResLike {
 export interface RouterDeps {
   chassis: WorkbenchChassis;
   workspaceDir: string;
+  homeDir: string;
   store: RemoteConfigStore;
   dispatcher: RemoteDispatcher;
   feishuIntake: FeishuIntakeManager;
@@ -191,6 +192,8 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
     feishuActiveBots: deps.feishuIntake.activeBots(),
     commandEndpoint: `${apiBase}/remote/command`,
     mobileUiUrl: `${apiBase}/remote/ui`,
+    guideEndpoint: `${apiBase}/remote/guide`,
+    globalPartsDir: join(deps.homeDir, "parts"),
     quickExamples: ["进度", "1", "新建：把确认按钮改成绿色", "暂停", "继续", "重启"],
     updatedAt: cfg.updatedAt,
   };

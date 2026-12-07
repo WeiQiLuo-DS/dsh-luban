@@ -12,6 +12,7 @@ import { bindChatToSession, discoverImChannels, RemoteDispatcher } from "./deliv
 import { bindMilestoneNotifications } from "./events.ts";
 import { FeishuIntakeManager } from "./feishu-intake.ts";
 import { formatTestCard } from "./formatter.ts";
+import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import {
   buildPublicState,
   executeRemoteCommand,
@@ -29,6 +30,7 @@ export * from "./parser.ts";
 export * from "./delivery.ts";
 export * from "./feishu-intake.ts";
 export * from "./events.ts";
+export * from "./guide.ts";
 export * from "./router.ts";
 export * from "./mobile-ui.ts";
 
@@ -37,7 +39,7 @@ const PARAMETERS: Record<string, ToolParamSpec> = {
   action: {
     type: "string",
     description:
-      "操作类型：status（查配置与状态）| discover（查本机已接入的微信/QQ/飞书机器人）| configure（开启/暂停或勾选推送对象）| test（发测试消息）| bind_chat（把某个私聊绑定到当前主控）| pause（暂停自动派单）| resume（恢复派单）| command（执行一条远程指令）| rotate_token（重置手机密钥）",
+      "操作类型：guide（优先调用：读取本机探测与小白引导剧本）| seed_adapter（生成单文件教具样板到全局槽）| status（查配置与状态）| discover（查可选 dsh-im 机器人）| configure（开启/暂停或勾选目标/Webhook）| test（发测试消息）| bind_chat（绑定聊天到主控）| pause | resume | command | rotate_token",
     required: true,
   },
   enabled: { type: "boolean", description: "开启或关闭手机消息提醒（configure 时使用）" },
@@ -48,6 +50,9 @@ const PARAMETERS: Record<string, ToolParamSpec> = {
   botId: { type: "string", description: "目标机器人 ID（test / bind_chat 时使用）" },
   targetId: { type: "string", description: "目标联系人 ID（test / bind_chat 时使用）" },
   text: { type: "string", description: "远程指令文本，如「进度」「1」「新建：xxx」（command 时使用）" },
+  template: { type: "string", description: "教具模板类型 push | bot | all（seed_adapter 时使用）" },
+  scope: { type: "string", description: "生成位置 global（默认，全局跨项目槽）| workspace（seed_adapter 时使用）" },
+  force: { type: "boolean", description: "是否覆盖已有样板文件（seed_adapter 时使用）" },
 };
 
 function readBoundSessionFromDisk(workspaceDir: string): string {
@@ -76,6 +81,9 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/command",
     "route:/remote/token",
     "route:/remote/ui",
+    "route:/remote/guide",
+    "route:/remote/seed-adapter",
+    "event:remote.notify",
   ],
   standalone: true,
   mount(chassis: WorkbenchChassis, env: PartEnv): void {
@@ -150,11 +158,15 @@ export const remoteCommanderPart: PartDefinition = {
       store,
       getDshIm,
       fetchImpl: typeof config.remoteFetch === "function" ? (config.remoteFetch as typeof fetch) : undefined,
+      onNotify: (ev) => {
+        chassis.emit("remote.notify", { event: "remote.notify", ...ev });
+      },
     });
 
     const routerDeps: RouterDeps = {
       chassis,
       workspaceDir: env.workspaceDir,
+      homeDir: env.homeDir,
       store,
       dispatcher,
       feishuIntake,
@@ -212,11 +224,24 @@ export const remoteCommanderPart: PartDefinition = {
     chassis.registerTool({
       name: "wb_remote",
       description:
-        "手机遥控与远程通知管家（面向小白）：查看本机微信/QQ/飞书机器人、配置提醒对象与防刷屏通知开关、发送测试消息、把聊天绑定到主控会话，或执行手机发来的快捷指令。",
+        "工作台通用远程指挥插座（不绑定特定软件）：用户想用任何工具远程看进度/收提醒时，请先调 guide 获取本机探测与小白 2 问引导剧本，再按需配 Webhook、可选 dsh-im 示范教具，或调 seed_adapter 往全局槽生成单文件适配器。",
       roles: ["coordinator"],
       parameters: PARAMETERS,
       execute: async (args, callCtx) => {
         const action = typeof args.action === "string" ? args.action.trim() : "status";
+        if (action === "guide") {
+          return {
+            ok: true,
+            ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir }),
+          };
+        }
+        if (action === "seed_adapter") {
+          const template = args.template === "push" || args.template === "bot" ? args.template : "all";
+          const targetDir = args.scope === "workspace"
+            ? join(env.workspaceDir, ".workbench", "parts")
+            : join(env.homeDir, "parts");
+          return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true }) };
+        }
         if (action === "discover") {
           return { ok: true, ...(await discoverImChannels(getDshIm)) };
         }
