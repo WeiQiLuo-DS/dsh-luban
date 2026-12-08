@@ -23,16 +23,16 @@ const finite = (value: unknown, fallback: number): number =>
 export const CORE_PANELS: PanelProvider[] = [
   { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "🏔",
     whenToShow: "查看可交互原型、产物草稿，或对比定稿版本时", focusSchema: { versionId: "预览版本 id", tab: "preview | compare" },
-    defaultSize: { w: 455, h: 405 }, minSize: { w: 300, h: 220 }, render: (ctx) => ({ panelId: "prototype-preview", ctx }) },
+    defaultSize: { w: 420, h: 400 }, minSize: { w: 300, h: 220 }, render: (ctx) => ({ panelId: "prototype-preview", ctx }) },
   { id: "blueprint", title: "蓝图与草稿本", group: "core", icon: "📐",
     whenToShow: "查看正式蓝图、模块拆解，或记录与查看尚未定型的讨论草稿时", focusSchema: { tab: "blueprint | scratchpad", nodeId: "蓝图节点 id" },
-    defaultSize: { w: 430, h: 435 }, minSize: { w: 300, h: 240 }, render: (ctx) => ({ panelId: "blueprint", ctx }) },
+    defaultSize: { w: 400, h: 430 }, minSize: { w: 300, h: 240 }, render: (ctx) => ({ panelId: "blueprint", ctx }) },
   { id: "task-board", title: "任务看板", group: "core", icon: "📋",
     whenToShow: "查看任务进度、主控实时填单过程，或中途插话改要求时", focusSchema: { ticketId: "工单 id", expand: "展开层级 0 | 1 | 2" },
-    defaultSize: { w: 475, h: 500 }, minSize: { w: 320, h: 260 }, render: (ctx) => ({ panelId: "task-board", ctx }) },
+    defaultSize: { w: 420, h: 460 }, minSize: { w: 320, h: 260 }, render: (ctx) => ({ panelId: "task-board", ctx }) },
   { id: "activity-stream", title: "实时事件流", group: "core", icon: "⚡",
     whenToShow: "查看代理正在调用的工具、后台动作或 QA 验收过程时", focusSchema: { ticketId: "只看该工单的事件", kind: "事件类型过滤" },
-    defaultSize: { w: 405, h: 410 }, minSize: { w: 280, h: 220 }, render: (ctx) => ({ panelId: "activity-stream", ctx }) },
+    defaultSize: { w: 380, h: 380 }, minSize: { w: 280, h: 220 }, render: (ctx) => ({ panelId: "activity-stream", ctx }) },
 ];
 
 /** Open-panel layout, live cursors, and the in-progress ticket draft. Pinned panels are sovereign. */
@@ -118,8 +118,9 @@ export class SurfaceController {
     const h0 = Math.min(Math.max(MIN_SIZE.h, spec.defaultSize.h), VIEWPORT.h - TOP - MARGIN);
     for (let step = 0; step < 12; step += 1) {
       const w = Math.max(MIN_SIZE.w, w0 - step * 16), h = Math.max(MIN_SIZE.h, h0 - step * 16);
-      for (let side = 0; side < 2; side += 1) {
-        const x = (side === 0) === (this.panels.size % 2 === 0) ? VIEWPORT.w - MARGIN - w : MARGIN;
+      for (let col = 0; col < 3; col += 1) {
+        const x = VIEWPORT.w - MARGIN - w - col * (w + GAP);
+        if (x < MARGIN) continue;
         for (let y = TOP; y + h <= VIEWPORT.h - MARGIN; y += GAP) {
           if (!occupied.some((other) => overlaps({ x, y, w, h }, other))) return { x, y, w, h };
         }
@@ -154,7 +155,7 @@ const mount = (chassis: WorkbenchChassis): void => {
   };
   chassis.on("agent.cursor", (payload) => {
     if (!isRecord(payload)) return;
-    const actor = [payload.agent, payload.actor, payload.id].find((value): value is string => typeof value === "string" && value.length > 0);
+    const actor = [payload.agentId, payload.agent, payload.actor, payload.id].find((value): value is string => typeof value === "string" && value.length > 0);
     if (actor) controller.setCursor(actor, payload.cleared === true ? null : payload);
   });
   chassis.on("ticket.draft.field", (payload) => { if (isRecord(payload)) controller.updateDraft(payload); });

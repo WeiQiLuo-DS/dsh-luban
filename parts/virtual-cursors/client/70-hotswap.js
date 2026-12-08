@@ -134,12 +134,51 @@ function evaluateBundleSource(text, requireFn) {
   return captured.factory(requireFn);
 }
 
-/** Swap the live runtime: dispose the old instance, hydrate the new one from its snapshot, promote it. */
-function swapBundle(text, targetHash) {
+/** Load via same-origin <script src> when Electron CSP blocks eval(). */
+function evaluateBundleViaScript(srcUrl, requireFn) {
+  var w = liveWindow();
+  var loader = w && w.__ModuleLoader__ ? w.__ModuleLoader__ : null;
+  if (!loader || typeof loader.load !== "function") return Promise.reject(new Error("__ModuleLoader__.load 不可用"));
+  if (typeof document === "undefined" || !document || !document.head || typeof document.createElement !== "function") {
+    return Promise.reject(new Error("document.head 不可用"));
+  }
+  if (!w || (!w.HTMLScriptElement && !w.__DSH_ALLOW_SCRIPT_HOTSWAP__)) {
+    return Promise.reject(new Error("script 标签热加载不可用"));
+  }
+  return new Promise(function (resolve, reject) {
+    var original = loader.load;
+    var captured = null;
+    var tag = document.createElement("script");
+    function cleanup() {
+      loader.load = original;
+      try { if (tag && tag.parentNode) tag.parentNode.removeChild(tag); } catch (e) {}
+    }
+    loader.load = function (reg) {
+      if (reg && reg.id === "dsh-workbench-v2" && typeof reg.factory === "function") {
+        captured = reg;
+        return undefined;
+      }
+      return original.apply(this, arguments);
+    };
+    tag.async = true;
+    tag.onload = function () {
+      cleanup();
+      if (!captured) { reject(new Error("新界面包未通过 __ModuleLoader__.load 注册")); return; }
+      try { resolve(captured.factory(requireFn)); } catch (err) { reject(err); }
+    };
+    tag.onerror = function () {
+      cleanup();
+      reject(new Error("脚本热加载失败"));
+    };
+    tag.src = srcUrl;
+    document.head.appendChild(tag);
+  });
+}
+
+function promoteSwappedModule(mod, targetHash) {
   var prev = currentRuntime();
   var snapshot = prev && prev.store ? prev.store.get() : store.get();
   var prevCtx = prev && typeof prev.getHostContext === "function" ? prev.getHostContext() : prev ? prev.hostCtx : null;
-  var mod = evaluateBundleSource(text, require);
   var w = liveWindow();
   var next = w && w[PENDING_RUNTIME_KEY] ? w[PENDING_RUNTIME_KEY] : null;
   if (!next) {
@@ -162,6 +201,11 @@ function swapBundle(text, targetHash) {
   notifyLive();
   hotSwapState.lastSwappedAt = Date.now();
   return next;
+}
+
+/** Swap the live runtime: dispose the old instance, hydrate the new one from its snapshot, promote it. */
+function swapBundle(text, targetHash) {
+  return promoteSwappedModule(evaluateBundleSource(text, require), targetHash);
 }
 
 /** Ask the backend for the newest bundle and swap it in; never throws into an SSE handler. */
@@ -190,7 +234,20 @@ function requestHotSwap(hash) {
       return res.text();
     })
     .then(function (text) {
-      swapBundle(String(text || ""), loadedTargetHash);
+      var body = String(text || "");
+      try {
+        swapBundle(body, loadedTargetHash);
+        return true;
+      } catch (evalErr) {
+        var sep = URLS.clientBundle.indexOf("?") >= 0 ? "&" : "?";
+        var scriptUrl = URLS.clientBundle + sep + "v=" + encodeURIComponent(loadedTargetHash) + "&ts=" + Date.now();
+        return evaluateBundleViaScript(scriptUrl, require).then(function (mod) {
+          promoteSwappedModule(mod, loadedTargetHash);
+          return true;
+        });
+      }
+    })
+    .then(function () {
       hotSwapState.failures[target] = 0;
       hotSwapState.busy = false;
       return true;

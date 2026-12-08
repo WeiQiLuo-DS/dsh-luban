@@ -7047,7 +7047,7 @@ var CORE_PANELS = [
     icon: "\u{1F3D4}",
     whenToShow: "\u67E5\u770B\u53EF\u4EA4\u4E92\u539F\u578B\u3001\u4EA7\u7269\u8349\u7A3F\uFF0C\u6216\u5BF9\u6BD4\u5B9A\u7A3F\u7248\u672C\u65F6",
     focusSchema: { versionId: "\u9884\u89C8\u7248\u672C id", tab: "preview | compare" },
-    defaultSize: { w: 455, h: 405 },
+    defaultSize: { w: 420, h: 400 },
     minSize: { w: 300, h: 220 },
     render: (ctx) => ({ panelId: "prototype-preview", ctx })
   },
@@ -7058,7 +7058,7 @@ var CORE_PANELS = [
     icon: "\u{1F4D0}",
     whenToShow: "\u67E5\u770B\u6B63\u5F0F\u84DD\u56FE\u3001\u6A21\u5757\u62C6\u89E3\uFF0C\u6216\u8BB0\u5F55\u4E0E\u67E5\u770B\u5C1A\u672A\u5B9A\u578B\u7684\u8BA8\u8BBA\u8349\u7A3F\u65F6",
     focusSchema: { tab: "blueprint | scratchpad", nodeId: "\u84DD\u56FE\u8282\u70B9 id" },
-    defaultSize: { w: 430, h: 435 },
+    defaultSize: { w: 400, h: 430 },
     minSize: { w: 300, h: 240 },
     render: (ctx) => ({ panelId: "blueprint", ctx })
   },
@@ -7069,7 +7069,7 @@ var CORE_PANELS = [
     icon: "\u{1F4CB}",
     whenToShow: "\u67E5\u770B\u4EFB\u52A1\u8FDB\u5EA6\u3001\u4E3B\u63A7\u5B9E\u65F6\u586B\u5355\u8FC7\u7A0B\uFF0C\u6216\u4E2D\u9014\u63D2\u8BDD\u6539\u8981\u6C42\u65F6",
     focusSchema: { ticketId: "\u5DE5\u5355 id", expand: "\u5C55\u5F00\u5C42\u7EA7 0 | 1 | 2" },
-    defaultSize: { w: 475, h: 500 },
+    defaultSize: { w: 420, h: 460 },
     minSize: { w: 320, h: 260 },
     render: (ctx) => ({ panelId: "task-board", ctx })
   },
@@ -7080,7 +7080,7 @@ var CORE_PANELS = [
     icon: "\u26A1",
     whenToShow: "\u67E5\u770B\u4EE3\u7406\u6B63\u5728\u8C03\u7528\u7684\u5DE5\u5177\u3001\u540E\u53F0\u52A8\u4F5C\u6216 QA \u9A8C\u6536\u8FC7\u7A0B\u65F6",
     focusSchema: { ticketId: "\u53EA\u770B\u8BE5\u5DE5\u5355\u7684\u4E8B\u4EF6", kind: "\u4E8B\u4EF6\u7C7B\u578B\u8FC7\u6EE4" },
-    defaultSize: { w: 405, h: 410 },
+    defaultSize: { w: 380, h: 380 },
     minSize: { w: 280, h: 220 },
     render: (ctx) => ({ panelId: "activity-stream", ctx })
   }
@@ -7173,8 +7173,9 @@ var SurfaceController = class {
     const h0 = Math.min(Math.max(MIN_SIZE.h, spec.defaultSize.h), VIEWPORT.h - TOP - MARGIN);
     for (let step = 0; step < 12; step += 1) {
       const w = Math.max(MIN_SIZE.w, w0 - step * 16), h = Math.max(MIN_SIZE.h, h0 - step * 16);
-      for (let side = 0; side < 2; side += 1) {
-        const x = side === 0 === (this.panels.size % 2 === 0) ? VIEWPORT.w - MARGIN - w : MARGIN;
+      for (let col = 0; col < 3; col += 1) {
+        const x = VIEWPORT.w - MARGIN - w - col * (w + GAP);
+        if (x < MARGIN) continue;
         for (let y = TOP; y + h <= VIEWPORT.h - MARGIN; y += GAP) {
           if (!occupied.some((other) => overlaps({ x, y, w, h }, other))) return { x, y, w, h };
         }
@@ -7208,7 +7209,7 @@ var mount2 = (chassis) => {
   };
   chassis.on("agent.cursor", (payload) => {
     if (!isRecord3(payload)) return;
-    const actor = [payload.agent, payload.actor, payload.id].find((value) => typeof value === "string" && value.length > 0);
+    const actor = [payload.agentId, payload.agent, payload.actor, payload.id].find((value) => typeof value === "string" && value.length > 0);
     if (actor) controller.setCursor(actor, payload.cleared === true ? null : payload);
   });
   chassis.on("ticket.draft.field", (payload) => {

@@ -117,12 +117,12 @@ function renderBlueprintSection(state, n, isChild, draftsBySec, progressMap) {
     "data-bp-section": n.id, "data-cursor-anchor": "node:" + n.id,
   },
   h("div", { className: "wb-bp-sec-head" },
-    h("div", { className: "wb-row", style: { gap: 4, minWidth: 0 } },
+    h("div", { className: "wb-bp-title-row" },
       h("button", {
-        type: "button", className: "wb-note-btn", title: collapsed ? "展开本节" : "折叠本节",
+        type: "button", className: "wb-note-btn wb-bp-chev", title: collapsed ? "展开本节" : "折叠本节",
         onClick: function () { toggleSectionCollapse(n.id); },
       }, collapsed ? "▸" : "▾"),
-      h("h4", { className: "wb-card-title" }, (isChild ? "◇ " : "◆ ") + (n.title || n.id)),
+      h("h4", { className: "wb-card-title wb-bp-sec-title" }, (isChild ? "◇ " : "◆ ") + (n.title || n.id)),
       n.previewVersionId ? h("button", {
         type: "button", className: "wb-pill", "data-bp-preview": n.previewVersionId,
         "data-active": inlineOpen ? "true" : "false",

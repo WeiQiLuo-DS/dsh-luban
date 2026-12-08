@@ -1,7 +1,7 @@
 /* Floating-panel layout engine: stagger allocation, open/close/pin/focus, drag, resize, persisted layout. */
 function allocateRect(id) {
   var spec = panelSpec(id);
-  var size = (spec && spec.size) || PANEL_SIZE[id] || { w: 430, h: 430 };
+  var size = (spec && spec.size) || PANEL_SIZE[id] || { w: 400, h: 420 };
   var vp = viewport();
   var taken = rectList(store.get().panels);
   var w0 = Math.min(size.w, vp.w / 2 - 24);
@@ -9,9 +9,9 @@ function allocateRect(id) {
   for (var step = 0; step < 12; step += 1) {
     var w = Math.max(MIN_W, Math.round(w0 - step * 16));
     var ht = Math.max(MIN_H, Math.round(h0 - step * 16));
-    for (var side = 0; side < 2; side += 1) {
-      var right = (side === 0) === (taken.length % 2 === 0);
-      var x = right ? vp.w - 18 - w : LEFT_X;
+    for (var col = 0; col < 3; col += 1) {
+      var x = vp.w - 16 - w - col * (w + 12);
+      if (x < 16) continue;
       for (var y = TOP_Y; y + ht <= vp.h - 16; y += 12) {
         var probe = { x: x, y: y, w: w, h: ht };
         var hit = false;
@@ -30,6 +30,7 @@ function openPanel(id, opts) {
   if (!spec) return null;
   var cur = store.get();
   var existing = cur.panels[id];
+  var docked = opts.docked !== undefined ? !!opts.docked : (opts.rect ? false : (existing ? existing.docked !== false : true));
   var rect = opts.rect ? clampRect(opts.rect) : existing ? existing.rect : allocateRect(id);
   var zAlloc = nextPanelZ(cur.panels, cur.zTop);
   var z = zAlloc.z;
@@ -43,18 +44,27 @@ function openPanel(id, opts) {
     origin: opts.origin || (existing ? existing.origin : "user"),
     maximized: keepMax,
     prevRect: keepMax ? existing.prevRect : null,
+    docked: keepMax ? false : docked,
   };
-  store.set({ panels: panels, zTop: z });
+  var patch = { panels: panels, zTop: z };
+  if (docked && !keepMax) { patch.activeDockId = id; patch.dockCollapsed = false; }
+  store.set(patch);
   return panels[id];
 }
 
 function closePanel(id) {
-  var panels = store.get().panels;
+  var cur = store.get();
+  var panels = cur.panels;
   if (!panels[id]) return;
   var next = Object.assign({}, panels);
   var spec = panelSpec(id);
   delete next[id];
-  store.set({ panels: next });
+  var patch = { panels: next };
+  if (cur.activeDockId === id) {
+    var rem = Object.keys(next).filter(function (k) { return next[k] && next[k].docked !== false && !next[k].maximized; });
+    patch.activeDockId = rem.length ? rem[rem.length - 1] : null;
+  }
+  store.set(patch);
   flash("已收回「" + ((spec && spec.title) || id) + "」");
   if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "dismiss", panelId: id, force: true }).catch(function () {});
 }
@@ -104,19 +114,23 @@ function freeRectFor(id, preferred) {
   return allocateRect(id);
 }
 
-/** Merge a `surface.changed` payload: adopt agent-presented panels, drop ones it dismissed. */
+/** Merge a `surface.changed` payload: adopt agent-presented panels into the right dock, drop dismissed ones. */
 function applySurface(payload) {
   if (!payload || !Array.isArray(payload.panels)) return;
   var cur = store.get();
   var panels = {};
   var zTop = cur.zTop;
   var seen = {};
+  var nextActive = cur.activeDockId;
+  var hasNewDocked = false;
+  var wantDock = payload.undocked !== true;
   payload.panels.forEach(function (raw) {
     if (!raw || !raw.panelId) return;
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
       panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
+      if (prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
     } else if (panelSpec(raw.panelId)) {
       var zAlloc = nextPanelZ(panels, zTop);
       panels = zAlloc.panels;
@@ -129,22 +143,36 @@ function applySurface(payload) {
         origin: "server",
         maximized: false,
         prevRect: null,
+        docked: wantDock,
       };
+      if (wantDock) { nextActive = raw.panelId; hasNewDocked = true; }
     }
   });
   Object.keys(cur.panels).forEach(function (id) {
     if (!seen[id] && cur.panels[id].origin !== "server") panels[id] = cur.panels[id];
   });
-  store.set({ panels: panels, zTop: zTop });
+  if (nextActive && (!panels[nextActive] || panels[nextActive].docked === false)) {
+    var rem = Object.keys(panels).filter(function (k) { return panels[k] && panels[k].docked !== false && !panels[k].maximized; });
+    nextActive = rem.length ? rem[rem.length - 1] : null;
+  }
+  var patch = { panels: panels, zTop: zTop, activeDockId: nextActive || null };
+  if (hasNewDocked) patch.dockCollapsed = false;
+  store.set(patch);
 }
 
-/** Any manual drag/resize drops the maximized flag: the user is taking the rect back. */
+/** Any manual drag/resize undocks and drops the maximized flag: the user is taking the rect back. */
 function setPanelRect(id, rect) {
-  var panel = store.get().panels[id];
+  var cur = store.get();
+  var panel = cur.panels[id];
   if (!panel) return;
-  var next = Object.assign({}, store.get().panels);
-  next[id] = Object.assign({}, panel, { rect: rect, maximized: false, prevRect: null });
-  store.set({ panels: next });
+  var next = Object.assign({}, cur.panels);
+  next[id] = Object.assign({}, panel, { rect: rect, maximized: false, prevRect: null, docked: false });
+  var patch = { panels: next };
+  if (cur.activeDockId === id) {
+    var rem = Object.keys(next).filter(function (k) { return next[k] && next[k].docked !== false && !next[k].maximized; });
+    patch.activeDockId = rem.length ? rem[rem.length - 1] : null;
+  }
+  store.set(patch);
 }
 
 /** One-click full-bleed: first click fills the viewport, the next restores prevRect. */
@@ -251,16 +279,23 @@ function beginCapsuleDrag(ev) {
 
 function beginDrag(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
-  var panel = store.get().panels[id];
+  var cur = store.get();
+  var panel = cur.panels[id];
   if (!panel) return;
   focusPanel(id);
   var sx = ev.clientX;
   var sy = ev.clientY;
-  var base = panel.rect;
+  var base = (typeof effectivePanelRect === "function" ? effectivePanelRect(cur, id) : null) || panel.rect;
+  var wasDocked = panel.docked !== false && !panel.maximized;
+  var moved = false;
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   store.set({ dragging: id });
   function move(n) {
-    setPanelRect(id, clampRect({ x: base.x + (n.clientX - sx), y: base.y + (n.clientY - sy), w: base.w, h: base.h }));
+    var dx = n.clientX - sx;
+    var dy = n.clientY - sy;
+    if (wasDocked && !moved && Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+    moved = true;
+    setPanelRect(id, clampRect({ x: base.x + dx, y: base.y + dy, w: base.w, h: base.h }));
   }
   function up() {
     store.set({ dragging: null });
@@ -274,14 +309,15 @@ function beginDrag(id, ev) {
 
 function beginResize(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
-  var panel = store.get().panels[id];
+  var cur = store.get();
+  var panel = cur.panels[id];
   if (!panel) return;
   if (typeof ev.stopPropagation === "function") ev.stopPropagation();
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   focusPanel(id);
   var sx = ev.clientX;
   var sy = ev.clientY;
-  var base = panel.rect;
+  var base = (typeof effectivePanelRect === "function" ? effectivePanelRect(cur, id) : null) || panel.rect;
   store.set({ resizing: id });
   function move(n) {
     setPanelRect(id, clampRect({ x: base.x, y: base.y, w: base.w + (n.clientX - sx), h: base.h + (n.clientY - sy) }));
@@ -294,44 +330,4 @@ function beginResize(id, ev) {
   }
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
-}
-
-function persistLayout() {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    var panels = store.get().panels;
-    var out = {};
-    Object.keys(panels).forEach(function (id) {
-      var r = panels[id].rect;
-      if (id !== SETTINGS_PANEL.id) out[id] = { x: r.x, y: r.y, w: r.w, h: r.h, pinned: panels[id].pinned };
-    });
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(out));
-    return true;
-  } catch (e) { return false; }
-}
-
-function saveLayout() {
-  flash(persistLayout() ? "已保存当前布局" : "保存失败：浏览器存储不可用");
-}
-
-function restoreLayout() {
-  if (typeof localStorage === "undefined") { flash("暂无可还原的布局"); return; }
-  var raw = null;
-  try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { raw = null; }
-  if (!raw) { flash("暂无已存布局"); return; }
-  var saved = null;
-  try { saved = JSON.parse(raw); } catch (e) { saved = null; }
-  if (!saved || typeof saved !== "object") { flash("已存布局已损坏"); return; }
-  var panels = {};
-  var z = Z_BASE;
-  Object.keys(saved).forEach(function (id) {
-    if (!panelSpec(id)) return;
-    var v = saved[id] || {};
-    var zAlloc = nextPanelZ(panels, z);
-    panels = zAlloc.panels;
-    z = zAlloc.z;
-    panels[id] = { rect: clampRect({ x: v.x, y: v.y, w: v.w, h: v.h }), pinned: v.pinned !== false, z: z, auto: false, origin: "user" };
-  });
-  store.set({ panels: panels, zTop: z });
-  flash("已还原布局（" + Object.keys(panels).length + " 块浮窗）");
 }

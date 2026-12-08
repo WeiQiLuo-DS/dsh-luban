@@ -31,10 +31,16 @@ function drawer(state) {
   return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单", style: drawerStyle },
     h("div", { className: "wb-drawer-head" },
       h("span", null, "核心面板"),
-      h("button", {
-        type: "button", className: "wb-link", "data-dsh-drawer-action": "collapse-all",
-        title: "收起全部浮窗", onClick: closeAllPanels,
-      }, "全收起")),
+      h("div", { style: { display: "flex", gap: 4 } },
+        dockedPanelIds(state).length > 0 ? h("button", {
+          type: "button", className: "wb-link", "data-dsh-drawer-action": "dock-collapse",
+          title: state.dockCollapsed ? "展开右侧停靠坞" : "贴边收起停靠坞",
+          onClick: function () { toggleDockCollapse(); },
+        }, state.dockCollapsed ? "展开停靠" : "贴边") : null,
+        h("button", {
+          type: "button", className: "wb-link", "data-dsh-drawer-action": "collapse-all",
+          title: "收起全部浮窗", onClick: closeAllPanels,
+        }, "全收起"))),
     h("div", { className: "wb-tiles" }, core.map(function (spec) { return drawerTile(state, spec); })),
     ext.length ? h("div", { className: "wb-drawer-head", style: { marginTop: 2 } },
       h("span", null, "外部插件面板"),

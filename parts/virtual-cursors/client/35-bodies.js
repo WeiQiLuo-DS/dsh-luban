@@ -1,8 +1,8 @@
 /* Panel bodies: preview, blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
   return h("div", { className: "wb-empty" },
-    h("span", { style: { fontSize: 22, lineHeight: 1 } }, icon),
-    h("span", { style: { fontWeight: 600, fontSize: 12 } }, title),
+    h("span", { className: "wb-empty-icon" }, icon),
+    h("span", { className: "wb-empty-title" }, title),
     h("span", { className: "wb-muted" }, desc));
 }
 function tabBtn(label, active, onClick) {
@@ -139,19 +139,25 @@ function liveCursorForTicket(state, ticketId) {
 }
 function renderTicketCard(state, t) {
   var cur = liveCursorForTicket(state, t.ticketId);
+  var roleTag = t.roleId ? String(t.roleId).replace(/^worker\./, "") : "";
   return h("button", {
     key: t.ticketId, type: "button", className: "wb-ticket",
     "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
+    "data-role": t.roleId || "worker.dev",
     "data-cursor-anchor": "ticket:" + t.ticketId,
     title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
     onClick: function () { openMiniTicket(t.ticketId); },
   },
   h("span", { className: "wb-ticket-id" },
-    h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } }, cur ? h("span", { className: "wb-status-dot" }) : null, t.ticketId),
-    t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
-    Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
-    t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null),
-  t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub" }, t.title) : null,
+    h("span", { className: "wb-row", style: { gap: 5, flexWrap: "nowrap", minWidth: 0 } },
+      cur ? h("span", { className: "wb-status-dot" }) : null,
+      h("span", { className: "wb-ticket-code" }, t.ticketId),
+      roleTag ? h("span", { className: "wb-ticket-role" }, roleTag) : null),
+    h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } },
+      t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
+      Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
+      t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null)),
+  t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub wb-ticket-title" }, t.title) : null,
   cur ? h("span", { className: "wb-ticket-sub", style: { color: C.ok } }, cur.action) : null);
 }
 function questionsBar(state) {
@@ -228,6 +234,7 @@ function boardBody(state) {
           type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true",
           onClick: function () { releaseTickets(); },
         }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+    typeof fleetMiniBar === "function" ? fleetMiniBar(state) : null,
     questionsBar(state),
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
@@ -239,16 +246,20 @@ function boardBody(state) {
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {
         var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-        return h("div", { key: col.key, className: "wb-col", "data-cursor-anchor": "col:" + col.key },
-          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-          list.map(function (t) { return renderTicketCard(state, t); }));
+        return h("div", {
+          key: col.key, className: "wb-col", "data-col": col.key,
+          "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key,
+        },
+        h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
+        list.map(function (t) { return renderTicketCard(state, t); }));
       })),
     tickets.length
       ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
       : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
 }
 
-function eventsBody(state) {
+function eventsBody(state, panelRect) {
+  if (typeof fleetStreamBody === "function") return fleetStreamBody(state, panelRect);
   if (!state.events.length) return emptyState("⚡", "后台动作的「透明玻璃窗」", "多个角色并行施工或 QA 验收时，这里实时滚屏播报，绝不黑箱。");
   return h("div", { style: { display: "grid", gap: 4 }, "data-cursor-anchor": "events" }, state.events.slice(0, 40).map(function (ev, i) {
     return h("div", { key: ev.id || i, className: "wb-event" },
@@ -290,11 +301,11 @@ function pluginPanelBody(id) {
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
 }
 
-function panelBody(id, state) {
+function panelBody(id, state, panelRect) {
   if (id === "prototype-preview") return previewBody(state);
   if (id === "blueprint") return blueprintBody(state);
   if (id === "task-board") return boardBody(state);
-  if (id === "activity-stream") return eventsBody(state);
+  if (id === "activity-stream") return eventsBody(state, panelRect);
   if (id === "client-bridge") return clientBridgeBody(state, false);
   if (id === "remote-commander") return remoteCommanderBody(state, false);
   if (id === SETTINGS_PANEL.id) return settingsBody(state);

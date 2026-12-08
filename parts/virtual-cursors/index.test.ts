@@ -264,6 +264,16 @@ type Internals = {
   roleWorkshopCard: (state: Record<string, unknown>) => VNode;
   toggleMaximizePanel: (id: string) => void;
   syncViewport: () => void;
+  dockRect: (slotIdx: number, slotTotal: number, customW?: number) => { x: number; y: number; w: number; h: number };
+  dockedPanelIds: (state: Record<string, unknown>) => string[];
+  selectDockTab: (id: string) => void;
+  toggleDockCollapse: (force?: boolean) => void;
+  toggleDockSplit: () => void;
+  undockPanel: (id: string) => void;
+  redockPanel: (id: string) => void;
+  buildFleetModel: (state: Record<string, unknown>, rect?: { w: number; h: number }) => Record<string, unknown>;
+  runFleetDemo: () => void;
+  stopFleetDemo: () => void;
   maximizedRect: () => { x: number; y: number; w: number; h: number };
   resolveCapsulePos: (pos: Record<string, unknown> | null) => { x: number; y: number } | null;
   clampCapsulePos: (pos: { x: number; y: number }) => { x: number; y: number };
@@ -635,18 +645,22 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(panels[0].props?.["data-dsh-panel-id"]).toBe("blueprint");
     expect(panels[0].props?.["data-focused"]).toBe("true");
 
-    // Second tile -> two independent panels, staggered left/right, no overlap.
+    // Second tile -> merges into the non-occluding Right-Side Studio Dock (active tab visible, background hidden).
     const tiles2 = collect(injected[0].component(), (node) => typeof node.props?.["data-dsh-tile"] === "string");
     (tiles2[2].props!.onClick as () => void)();
     const twoTree = injected[0].component();
     panels = collect(twoTree, (node) => node.props?.["data-dsh-workbench-panel"] === "true");
     expect(panels).toHaveLength(2);
     expect(panels.map((panel) => panel.props?.["data-dsh-panel-id"]).sort()).toEqual(["blueprint", "task-board"]);
-    const rects = sortedRects(twoTree);
-    expect(rects).toHaveLength(2);
-    expect(overlaps(rects[0], rects[1])).toBe(false);
-    expect(rects[0].x).toBe(240); // left lane keeps clear of the DSH sidebar
-    expect(Math.round(rects[1].x + rects[1].w)).toBe(1440 - 18); // right lane hugs the viewport edge
+    const bpInDock = find(twoTree, (node) => node.props?.["data-dsh-panel-id"] === "blueprint");
+    const tbInDock = find(twoTree, (node) => node.props?.["data-dsh-panel-id"] === "task-board");
+    expect(bpInDock?.props?.["data-docked"]).toBe("true");
+    expect(bpInDock?.props?.["data-dock-hidden"]).toBe("true");
+    expect(tbInDock?.props?.["data-docked"]).toBe("true");
+    expect(tbInDock?.props?.["data-dock-hidden"]).toBe("false");
+    const dockWinRect = rectOf(tbInDock);
+    expect(dockWinRect.x).toBeGreaterThan(1440 / 2); // never occludes the left/center chat column
+    expect(Math.round(dockWinRect.x + dockWinRect.w)).toBe(1440 - 14); // hugs the right viewport margin
 
     // Independent pin toggle (opened from the drawer => pinned by default).
     const pinOf = (id: string) =>
@@ -708,13 +722,13 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     });
     const cursorTree = injected[0].component();
     expect(find(cursorTree, (node) => node.props?.["data-cursor-agent"] === "qa-1")).toBeUndefined();
-    expect(find(cursorTree, (node) => node.type === "svg")).toBeUndefined();
+    expect(find(cursorTree, (node) => node.props?.["data-cursor-layer"] === "true")).toBeUndefined();
     expect(find(cursorTree, (node) => node.props?.["data-dsh-presence"] === "true")).toBeDefined();
     expect(internals.store.get().cursors["qa-1"].color).toBe("#f53f3f");
     expect(internals.store.get().cursors["qa-1"].anchorId).toBe("board");
 
-    // Agent-presented panel arrives through surface.changed: a free host rect is honoured
-    // exactly, and unpinned windows carry the "临时呈递" tag.
+    // Agent-presented panel arrives through surface.changed: docks cleanly on the right lane by default
+    // (never scattering over mid-screen), while carrying the "临时呈递" tag; undocked:true honors exact rect.
     FakeEventSource.last?.onmessage?.({
       data: JSON.stringify({
         event: "surface.changed",
@@ -726,8 +740,23 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const surfaceTree = injected[0].component();
     const streamPanel = find(surfaceTree, (node) => node.props?.["data-dsh-panel-id"] === "activity-stream");
     expect(streamPanel).toBeDefined();
+    expect(streamPanel?.props?.["data-docked"]).toBe("true");
     expect(textOf(streamPanel)).toContain("临时呈递");
-    expect(rectOf(streamPanel)).toEqual({ x: 1010, y: 600, w: 380, h: 260 });
+    expect(Math.round(rectOf(streamPanel).x + rectOf(streamPanel).w)).toBe(1440 - 14);
+
+    // Explicitly undocked server payload honors the supplied free rect.
+    internals.closeAllPanels();
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "surface.changed",
+        undocked: true,
+        panels: [{ panelId: "activity-stream", pinned: false, rect: { x: 1010, y: 600, w: 380, h: 260 }, zIndex: 7 }],
+        cursors: {},
+        liveDraft: null,
+      }),
+    });
+    const undockedTree = injected[0].component();
+    expect(rectOf(find(undockedTree, (node) => node.props?.["data-dsh-panel-id"] === "activity-stream"))).toEqual({ x: 1010, y: 600, w: 380, h: 260 });
 
     // Conflict rule: a presented rect that would cover an open window is re-placed, never stacked.
     internals.closeAllPanels();
@@ -2661,5 +2690,197 @@ describe("multi-plugin ecosystem & desktop host compatibility", () => {
     const copyBtn = find(mounted.tree(), (n) => n.props?.["data-copy-model-guide"] === "true")!;
     (copyBtn.props!.onClick as () => void)();
     expect((mounted.internals.store.get() as any).notice).toContain("wb_bridge");
+  });
+});
+
+describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish", () => {
+  it("merges open panels into a non-occluding right dock with tab switching, 2-row split, edge peek collapse, and undock/redock", () => {
+    const mounted = mountOverlay();
+    const { internals, tree, listeners } = mounted;
+    internals.openPanel("prototype-preview", { pinned: true });
+    internals.openPanel("blueprint", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+
+    // Only the active tab is shown; background panels remain mounted (data-dock-hidden="true")
+    let t = tree();
+    const dockBar = find(t, (n) => n.props?.["data-dsh-dock-bar"] === "true");
+    expect(dockBar).toBeDefined();
+    const tabs = collect(dockBar, (n) => typeof n.props?.["data-dock-tab"] === "string");
+    expect(tabs).toHaveLength(3);
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "task-board")?.props?.["data-dock-hidden"]).toBe("false");
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "blueprint")?.props?.["data-dock-hidden"]).toBe("true");
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "task-board")?.props?.["data-compact"]).toBe("true");
+
+    // Tab click switches visible panel without popping a second overlapping window
+    (tabs[1].props!.onClick as (ev: unknown) => void)({ stopPropagation: () => undefined });
+    t = tree();
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "blueprint")?.props?.["data-dock-hidden"]).toBe("false");
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "task-board")?.props?.["data-dock-hidden"]).toBe("true");
+
+    // 1-click vertical split displays top & bottom right-rail panels without overlapping or touching chat column
+    internals.toggleDockSplit();
+    t = tree();
+    const visiblePanels = collect(
+      t,
+      (n) => n.props?.["data-dsh-workbench-panel"] === "true" && n.props?.["data-dock-hidden"] === "false",
+    );
+    expect(visiblePanels).toHaveLength(2);
+    const r0 = rectOf(visiblePanels[0]);
+    const r1 = rectOf(visiblePanels[1]);
+    expect(overlaps(r0, r1)).toBe(false);
+    expect(r0.x).toBeGreaterThan(1440 / 2);
+    expect(r1.x).toBeGreaterThan(1440 / 2);
+    internals.toggleDockSplit();
+
+    // 1-click fold to edge renders sleek peek rail; clicking a panel icon restores that panel
+    internals.toggleDockCollapse(true);
+    t = tree();
+    const peek = find(t, (n) => n.props?.["data-dsh-dock-peek"] === "true");
+    expect(peek).toBeDefined();
+    expect(
+      collect(t, (n) => n.props?.["data-dsh-workbench-panel"] === "true" && n.props?.["data-dock-hidden"] === "true"),
+    ).toHaveLength(3);
+    const peekPreview = find(peek, (n) => n.props?.["data-dock-peek"] === "prototype-preview")!;
+    (peekPreview.props!.onClick as () => void)();
+    t = tree();
+    expect(find(t, (n) => n.props?.["data-dsh-dock-peek"] === "true")).toBeUndefined();
+    expect(find(t, (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")?.props?.["data-dock-hidden"]).toBe("false");
+
+    // Micro-drag (<6px) preserves dock membership; undock/redock moves smoothly between floating and docked
+    const header = find(t, (n) => n.props?.["data-dsh-panel-drag"] === "prototype-preview")!;
+    const stop = { preventDefault: () => undefined, stopPropagation: () => undefined };
+    (header.props!.onPointerDown as (e: unknown) => void)({ clientX: 1200, clientY: 60, target: null, ...stop });
+    listeners.pointermove.forEach((fn) => fn({ clientX: 1202, clientY: 62 }));
+    listeners.pointerup.forEach((fn) => fn({}));
+    expect(find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")?.props?.["data-docked"]).toBe("true");
+
+    internals.undockPanel("prototype-preview");
+    expect(find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")?.props?.["data-docked"]).toBe("false");
+    internals.redockPanel("prototype-preview");
+    expect(find(tree(), (n) => n.props?.["data-dsh-panel-id"] === "prototype-preview")?.props?.["data-docked"]).toBe("true");
+  });
+
+  it("flips virtual cursor badges on the right dock, resolves background dock-tab anchors, and ships pure ES5 dock fragments", () => {
+    const dockNode = { getBoundingClientRect: () => ({ left: 1260, top: 102, width: 84, height: 26 }) };
+    const loaded = mountOverlay({
+      dom: {
+        querySelector: (sel: string) => (sel === '[data-dock-tab="task-board"]' ? dockNode : null),
+        querySelectorAll: () => [],
+      },
+    });
+    loaded.FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "agent.cursor",
+        agentId: "w-right",
+        roleName: "执行代理",
+        roleId: "worker.dev",
+        anchorId: "ticket:T-0009",
+        action: "wb_submit",
+        phase: "execution",
+      }),
+    });
+    const t = loaded.tree();
+    const cursorEl = find(t, (n) => n.props?.["data-cursor-agent"] === "w-right");
+    expect(cursorEl).toBeDefined();
+    expect(cursorEl?.props?.["data-flip"]).toBe("true");
+
+    for (const fileName of ["06-style-dock.js", "07-style-fleet.js", "26-dock.js", "39-fleet-graph.js", "41-fleet-demo.js", "52-neural-links.js", "70-hotswap.js"]) {
+      const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
+      expect(fragment).not.toMatch(/=>/);
+      expect(fragment).not.toMatch(/\bconst\b/);
+      expect(fragment).not.toMatch(/\blet\b/);
+      expect(fragment).not.toContain("`");
+    }
+    expect(loaded.source).toContain("evaluateBundleViaScript");
+  });
+
+  it("renders deep-space formation topology graph, mini pipeline bar, neural tether beams, and tactical cursors 2.0", () => {
+    const anchors: Record<string, { left: number; top: number; width: number; height: number }> = {
+      '[data-cursor-anchor="node:sec-1"]': { left: 980, top: 140, width: 320, height: 90 },
+      '[data-cursor-anchor="ticket:T-0001"]': { left: 1020, top: 520, width: 280, height: 70 },
+    };
+    const mounted = mountOverlay({
+      dom: {
+        querySelector: (sel: string) => (anchors[sel] ? { getBoundingClientRect: () => anchors[sel] } : null),
+        querySelectorAll: () => [],
+      },
+    });
+    const { internals, tree, setIntervalCalls } = mounted;
+    internals.store.set({
+      blueprint: { version: 2, title: "星图测试", overview: "", principles: [], nodes: [{ id: "sec-1", title: "交互台面" }], scratchpad: [] },
+      tickets: [{ ticketId: "T-0001", nodeId: "sec-1", title: "拓扑渲染", roleId: "worker.dev", column: "inProgress" }],
+      events: [{ id: "e-1", actor: "主控编排", summary: "派发工单 T-0001", at: new Date().toISOString() }],
+    });
+    internals.openPanel("task-board", { pinned: true });
+    let t = tree();
+    expect(find(t, (n) => n.props?.["data-dsh-fleet-mini"] === "true")).toBeDefined();
+    expect(find(t, (n) => n.props?.["data-fleet-open-graph"] === "true")).toBeDefined();
+
+    internals.openPanel("activity-stream", { pinned: true });
+    t = tree();
+    expect(find(t, (n) => n.props?.["data-dsh-fleet-svg"] === "true")).toBeDefined();
+    expect(find(t, (n) => n.type === "animateMotion")).toBeDefined();
+    expect(textOf(t)).toContain("在岗角色");
+    expect(textOf(t)).toContain("派发工单 T-0001");
+
+    // Emit live multi-agent cursors so neural tether beams + 4-corner reticle + activity waveform render
+    mounted.FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "agent.cursor",
+        agentId: "coordinator",
+        roleName: "主控编排",
+        roleId: "coordinator",
+        anchorId: "node:sec-1",
+        action: "wb_plan",
+        phase: "intent",
+      }),
+    });
+    mounted.FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "agent.cursor",
+        agentId: "worker.dev",
+        roleName: "执行代理",
+        roleId: "worker.dev",
+        anchorId: "ticket:T-0001",
+        ticketId: "T-0001",
+        nodeId: "sec-1",
+        action: "edit",
+        phase: "execution",
+      }),
+    });
+    t = tree();
+    expect(find(t, (n) => n.props?.["data-cursor-neural"] === "true")).toBeDefined();
+    const corners = collect(t, (n) => n.props?.className === "wb-halo-c");
+    expect(corners.length).toBe(8);
+    expect(find(t, (n) => n.props?.className === "wb-cursor-wave")).toBeDefined();
+    expect(setIntervalCalls).toEqual([]);
+
+    // 1:1 responsive scaling check: maximized panel renders bounded height & untruncated model IDs
+    const modelState = {
+      roleModels: {
+        coordinator: { model: "gemini-4-neon-xhigh" },
+        "qa.blackbox": { model: "gemini-4-carbon-high" },
+      },
+      roles: [{ id: "worker.dev", name: "开发执行", category: "worker" }],
+      tickets: [],
+      events: [],
+      blueprint: { nodes: [] },
+      previews: { versions: [] },
+    };
+    const wideModel = internals.buildFleetModel(modelState, { w: 1500, h: 820 }) as {
+      cw: number; ch: number; wide: boolean; nodes: Array<{ id: string; sub: string }>;
+    };
+    expect(wideModel.wide).toBe(true);
+    expect(wideModel.cw).toBeGreaterThan(1400);
+    expect(wideModel.ch).toBeLessThanOrEqual(280);
+    expect(wideModel.nodes.find((n) => n.id === "coord")?.sub).toBe("gemini-4-neon-xhigh");
+    expect(wideModel.nodes.find((n) => n.id === "qa")?.sub).toBe("gemini-4-carbon-high");
+
+    const dockModel = internals.buildFleetModel(modelState, { w: 388, h: 540 }) as {
+      cw: number; ch: number; wide: boolean;
+    };
+    expect(dockModel.wide).toBe(false);
+    expect(dockModel.cw).toBeLessThan(388);
+    expect(dockModel.ch).toBeLessThanOrEqual(270);
   });
 });

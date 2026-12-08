@@ -7,10 +7,10 @@ var FALLBACK_PANELS = [
 ];
 var SETTINGS_PANEL = { id: "workbench.settings", title: "设置与零件", group: "core", icon: "⚙", desc: "逐零件开关 / 绑定工程 / 角色模型", size: { w: 430, h: 520 } };
 var PANEL_SIZE = {
-  "prototype-preview": { w: 455, h: 405 },
-  blueprint: { w: 430, h: 435 },
-  "task-board": { w: 475, h: 500 },
-  "activity-stream": { w: 405, h: 410 },
+  "prototype-preview": { w: 420, h: 400 },
+  blueprint: { w: 400, h: 430 },
+  "task-board": { w: 420, h: 460 },
+  "activity-stream": { w: 380, h: 380 },
 };
 
 function flattenTicketSnapshot(snap) {
@@ -83,6 +83,10 @@ var store = (function () {
     capsulePos: loadCapsulePos(),
     capsuleDragging: false,
     panels: {},
+    activeDockId: null,
+    dockCollapsed: false,
+    dockSplit: false,
+    dockWidth: 0,
     zTop: Z_BASE,
     catalog: [],
     catalogLoaded: false,
@@ -151,6 +155,8 @@ var store = (function () {
     /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
     reloadStatus: null,
     reloadClock: 0,
+    fleetView: "graph",
+    fleetRehearsing: false,
   };
   var subs = [];
   function set(patch) {

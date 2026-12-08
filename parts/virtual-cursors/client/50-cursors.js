@@ -63,27 +63,35 @@ if (typeof window !== "undefined") {
 function cursorBadge(c, p) {
   var pop = store.get().cursorPop;
   var opened = pop && pop.agentId === c.agentId;
+  var flip = p.x > viewport().w - 255;
   var hint = c.ticketId ? "工单 " + c.ticketId : c.nodeId ? "蓝图小节 " + c.nodeId : c.roleName;
   var roleLine = c.roleName + (c.ticketId ? " · " + c.ticketId : "");
   return h("div", {
     key: "badge-" + c.agentId,
     className: "wb-cursor",
     "data-cursor-agent": c.agentId,
+    "data-flip": flip ? "true" : "false",
     style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color },
   },
+  h("span", { className: "wb-cursor-tip", style: { background: c.color, boxShadow: "0 0 10px " + c.color } }),
   h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
     h("path", {
       d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z",
-      fill: "currentColor", stroke: "rgba(255,255,255,.85)", strokeWidth: 1,
+      fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1,
     })),
   h("div", {
     className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
     title: "点击原地插话纠偏 · " + hint,
+    style: { borderColor: c.color + "77", boxShadow: "0 10px 26px rgba(2,6,23,.38), 0 0 16px " + c.color + "2b" },
     onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); toggleCursorPop(c); },
   },
   h("span", { className: "wb-cursor-badge-top" },
     h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
-    h("span", { className: "wb-cursor-role" }, roleLine)),
+    h("span", { className: "wb-cursor-role" }, roleLine),
+    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" },
+      h("i", { style: { background: c.color } }),
+      h("i", { style: { background: c.color } }),
+      h("i", { style: { background: c.color } }))),
   h("span", { className: "wb-cursor-badge-sub" },
     humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
   opened ? cursorPopover(c) : null);
@@ -120,9 +128,14 @@ function cursorHalo(c, p) {
     style: {
       left: (p.left - 4) + "px", top: (p.top - 4) + "px",
       width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
-      borderColor: c.color, boxShadow: "0 0 0 4px " + c.color + "1f",
+      borderColor: c.color, color: c.color,
+      boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26",
     },
-  });
+  },
+  h("i", { className: "wb-halo-c", "data-pos": "tl" }),
+  h("i", { className: "wb-halo-c", "data-pos": "tr" }),
+  h("i", { className: "wb-halo-c", "data-pos": "bl" }),
+  h("i", { className: "wb-halo-c", "data-pos": "br" }));
 }
 function cursorRipple(c, p) {
   if (!c.click || !p) return null;
@@ -134,11 +147,13 @@ function cursorRipple(c, p) {
 function cursorLayer(state) {
   var list = activeCursors(state);
   if (!list.length) return null;
+  var resolvedPairs = [];
   var items = [];
   for (var i = 0; i < list.length; i += 1) {
     var c = list[i];
     var p = resolveCursorTarget(c);
     if (!p) continue;
+    resolvedPairs.push({ c: c, p: p });
     var halo = cursorHalo(c, p);
     if (halo) items.push(halo);
     var ripple = cursorRipple(c, p);
@@ -146,5 +161,8 @@ function cursorLayer(state) {
     items.push(cursorBadge(c, p));
   }
   if (!items.length) return null;
+  if (typeof recordCursorFlight === "function") recordCursorFlight(resolvedPairs);
+  var neural = typeof neuralLinksSvg === "function" ? neuralLinksSvg(state, resolvedPairs) : null;
+  if (neural) items.unshift(neural);
   return h("div", { className: "wb-cursors", "data-cursor-layer": "true" }, items);
 }

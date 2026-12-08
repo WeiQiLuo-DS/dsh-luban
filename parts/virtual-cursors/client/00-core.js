@@ -24,6 +24,7 @@ var URLS = {
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
+var DOCK_KEY = "dsh-workbench-v2.dock.v1";
 var CAPSULE_POS_KEY = "dsh-workbench-v2.capsule.pos.v1";
 var AUTO_JUMP_KEY = "dsh-workbench-v2.autoJump.v1";
 var Z_ROOT = 850;
@@ -186,6 +187,16 @@ function cursorRect(node) {
   if (!r || !isFinite(r.left) || !isFinite(r.top) || !(r.width > 0) || !(r.height > 0)) return null;
   return r;
 }
+function cursorPanelForAnchor(anchor) {
+  var a = String(anchor || "");
+  if (!a) return "";
+  if (a.indexOf("panel:") === 0) return a.slice(6);
+  if (a.indexOf("ticket:") === 0 || a.indexOf("col:") === 0 || a === "board") return "task-board";
+  if (a.indexOf("node:") === 0 || a === "blueprint") return "blueprint";
+  if (a === "preview") return "prototype-preview";
+  if (a === "events") return "activity-stream";
+  return "";
+}
 function findCursorNode(selector, anchor) {
   var roots = cursorRoots();
   var probes = [];
@@ -197,9 +208,21 @@ function findCursorNode(selector, anchor) {
       var node = null;
       try { node = typeof root.doc.querySelector === "function" ? root.doc.querySelector(probes[j]) : null; } catch (e) { node = null; }
       if (!node) continue;
-      // A matched-but-invisible target (panel closed, zero size) is a strict miss: never fall through.
+      // A matched-but-invisible target (panel closed, zero size) is a strict miss unless docked in background.
       var r = cursorRect(node);
-      return r ? { node: node, rect: r, x: root.x, y: root.y } : null;
+      if (r) return { node: node, rect: r, x: root.x, y: root.y };
+      break;
+    }
+  }
+  var pid = cursorPanelForAnchor(anchor);
+  if (pid && roots.length) {
+    var doc = roots[0].doc;
+    var dockProbes = ['[data-dock-tab="' + escapeCursorAttr(pid) + '"]', '[data-dock-peek="' + escapeCursorAttr(pid) + '"]'];
+    for (var d = 0; d < dockProbes.length; d += 1) {
+      var dockNode = null;
+      try { dockNode = typeof doc.querySelector === "function" ? doc.querySelector(dockProbes[d]) : null; } catch (e3) { dockNode = null; }
+      var dr = cursorRect(dockNode);
+      if (dr) return { node: dockNode, rect: dr, x: roots[0].x, y: roots[0].y };
     }
   }
   return null;
@@ -221,9 +244,10 @@ function resolveCursorTarget(c) {
   if (!hit) return null;
   var left = hit.rect.left + hit.x;
   var top = hit.rect.top + hit.y;
+  var isCard = hit.rect.width >= 160 && hit.rect.height >= 44;
   return {
-    x: left + Math.min(10, hit.rect.width / 2),
-    y: top + Math.min(10, hit.rect.height / 2),
+    x: left + (isCard ? Math.max(12, hit.rect.width - 24) : Math.min(10, hit.rect.width / 2)),
+    y: top + (isCard ? Math.max(12, hit.rect.height - 10) : Math.min(10, hit.rect.height / 2)),
     left: left,
     top: top,
     w: hit.rect.width,

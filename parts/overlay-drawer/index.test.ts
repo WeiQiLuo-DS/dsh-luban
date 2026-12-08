@@ -156,20 +156,20 @@ describe("dynamic surface presentation", () => {
 
     expect(first.focus).toEqual({ versionId: "pv-v2" });
     expect(first.pinned).toBe(false);
-    expect(first.rect).toEqual({ x: 969, y: 56, w: 455, h: 405 });
+    expect(first.rect).toEqual({ x: 1004, y: 56, w: 420, h: 400 });
     const panels = [first, second, third];
     for (let a = 0; a < panels.length; a += 1) {
       for (let b = a + 1; b < panels.length; b += 1) {
         expect(intersects(panels[a].rect, panels[b].rect)).toBe(false);
       }
-      expect(panels[a].rect.x).toBeGreaterThanOrEqual(0);
+      expect(panels[a].rect.x).toBeGreaterThanOrEqual(500);
       expect(panels[a].rect.y).toBeGreaterThanOrEqual(0);
       expect(panels[a].rect.x + panels[a].rect.w).toBeLessThanOrEqual(1440);
       expect(panels[a].rect.y + panels[a].rect.h).toBeLessThanOrEqual(900);
     }
     expect(second.zIndex).toBeGreaterThan(first.zIndex);
     expect(third.zIndex).toBeGreaterThan(second.zIndex);
-    expect(second.rect.x).toBeLessThan(first.rect.x);
+    expect(third.rect.x).toBe(1440 - 16 - third.rect.w);
 
     const refocused = (await run({
       action: "present",

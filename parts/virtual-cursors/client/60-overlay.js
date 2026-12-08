@@ -27,6 +27,8 @@ function disposeRuntime() {
   try { disconnectEvents(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
   try { stopReloadTicker(); } catch (e) {}
+  try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}
+  try { if (typeof clearCursorTrails === "function") clearCursorTrails(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -92,6 +94,7 @@ function Overlay() {
     style: { position: "fixed", top: 0, left: 0, width: 0, height: 0, pointerEvents: "none", background: "transparent", overflow: "visible", zIndex: Z_ROOT },
   },
   cursorLayer(state),
+  dockPeekRail(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
