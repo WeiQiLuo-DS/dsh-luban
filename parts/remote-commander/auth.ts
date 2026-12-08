@@ -31,6 +31,18 @@ export interface RouterDeps {
   getDshIm: () => DshImLike | null | undefined;
   getCoordinatorSessionId: () => string;
   sendToCoordinator: (sessionId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
+  spawnCoordinator?: (opts?: {
+    reason?: string;
+    wake?: boolean;
+    prompt?: string;
+    title?: string;
+  }) => Promise<{
+    ok?: boolean;
+    sessionId?: string;
+    previousSessionId?: string | null;
+    recoverySummary?: string;
+    error?: string;
+  }>;
   getApiBase: () => string;
 }
 

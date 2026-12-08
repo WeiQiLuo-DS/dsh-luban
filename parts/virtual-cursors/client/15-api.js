@@ -11,7 +11,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered",
+  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -329,6 +329,7 @@ function connectEvents() {
         var evType = eventName || (parsed && parsed.event) || "";
         if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
         if (evType === "reload.status") applyReloadStatus(parsed);
+        if (evType === "coordinator.reincarnated") handleCoordinatorReincarnated(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };

@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "f0819b8d2591";
+      var CLIENT_BUNDLE_HASH = "63c7600918f8";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -993,7 +993,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered",
+  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -1311,6 +1311,7 @@ function connectEvents() {
         var evType = eventName || (parsed && parsed.event) || "";
         if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
         if (evType === "reload.status") applyReloadStatus(parsed);
+        if (evType === "coordinator.reincarnated") handleCoordinatorReincarnated(parsed);
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };
@@ -1644,6 +1645,49 @@ function maybeAutoJumpCoordinator() {
   jumpToCoordinator({ fromAuto: true });
 }
 
+function handleCoordinatorReincarnated(payload) {
+  var sid = payload && typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+  if (!sid) return;
+  var ws = payload && typeof payload.workspaceDir === "string" ? payload.workspaceDir.trim() : "";
+  var nextWs = ws || store.get().workspaceDir || "";
+  loadStateSeq += 1;
+  store.set({
+    busyId: null,
+    sessionId: sid,
+    workspaceDir: nextWs,
+    coordinatorSessionId: sid,
+    coordinatorOnline: true,
+    selectedTicketId: null,
+    miniTicket: null,
+    selectedPreviewId: null,
+    openDraftPopoverId: null,
+    openNoteSectionId: null,
+    notice: "♻️ 已切入新主控会话：" + sid,
+  });
+  switchHostSession(sid);
+  focusCoordinatorInput();
+  flash("♻️ 主控已就位并接管台面");
+  connectEvents();
+  loadState();
+  loadParts();
+}
+
+function reincarnateCoordinator() {
+  var ctx = activeContext();
+  var payload = { spawn: true, reincarnate: true, force: true, wake: true, reason: "ui-reincarnate" };
+  if (ctx.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
+  store.set({ busyId: "__reincarnate__", notice: "" });
+  postJson(withContextQuery(URLS.bind), payload).then(function (res) {
+    if (res && res.sessionId) {
+      handleCoordinatorReincarnated(res);
+    } else {
+      store.set({ busyId: null, notice: "主控转生返回异常" });
+    }
+  }).catch(function (err) {
+    store.set({ busyId: null, notice: "主控转生失败：" + String((err && err.message) || err) });
+  });
+}
+
 /* host-reloader UI: status hydration, throttled activity, cancel / restart-now (ES5 only). */
 function normalizeReloadStatus(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -1855,6 +1899,12 @@ function controlsBody(state, expandedByDefault) {
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("span", { className: "wb-muted", "data-bind-status": "true" }, bindStatusText(state)),
       coordinatorSwitchBack(state),
+      h("button", {
+        type: "button", className: "wb-btn", "data-reincarnate-coordinator": "true",
+        disabled: state.busyId === "__reincarnate__",
+        title: "拉起全新干净的主控对话，自动从磁盘继承蓝图、草稿与工单状态",
+        onClick: reincarnateCoordinator,
+      }, state.busyId === "__reincarnate__" ? "转生中…" : "♻️ 主控转生"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
       h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,

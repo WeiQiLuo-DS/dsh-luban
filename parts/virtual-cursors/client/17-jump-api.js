@@ -90,3 +90,46 @@ function maybeAutoJumpCoordinator() {
   if (!store.get().autoJumpCoordinator) return;
   jumpToCoordinator({ fromAuto: true });
 }
+
+function handleCoordinatorReincarnated(payload) {
+  var sid = payload && typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+  if (!sid) return;
+  var ws = payload && typeof payload.workspaceDir === "string" ? payload.workspaceDir.trim() : "";
+  var nextWs = ws || store.get().workspaceDir || "";
+  loadStateSeq += 1;
+  store.set({
+    busyId: null,
+    sessionId: sid,
+    workspaceDir: nextWs,
+    coordinatorSessionId: sid,
+    coordinatorOnline: true,
+    selectedTicketId: null,
+    miniTicket: null,
+    selectedPreviewId: null,
+    openDraftPopoverId: null,
+    openNoteSectionId: null,
+    notice: "♻️ 已切入新主控会话：" + sid,
+  });
+  switchHostSession(sid);
+  focusCoordinatorInput();
+  flash("♻️ 主控已就位并接管台面");
+  connectEvents();
+  loadState();
+  loadParts();
+}
+
+function reincarnateCoordinator() {
+  var ctx = activeContext();
+  var payload = { spawn: true, reincarnate: true, force: true, wake: true, reason: "ui-reincarnate" };
+  if (ctx.workspaceDir) payload.workspaceDir = ctx.workspaceDir;
+  store.set({ busyId: "__reincarnate__", notice: "" });
+  postJson(withContextQuery(URLS.bind), payload).then(function (res) {
+    if (res && res.sessionId) {
+      handleCoordinatorReincarnated(res);
+    } else {
+      store.set({ busyId: null, notice: "主控转生返回异常" });
+    }
+  }).catch(function (err) {
+    store.set({ busyId: null, notice: "主控转生失败：" + String((err && err.message) || err) });
+  });
+}

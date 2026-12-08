@@ -9,6 +9,7 @@ export type ParsedCommand =
   | { kind: "restart" }
   | { kind: "ticket"; text: string }
   | { kind: "reply"; questionRef?: string; index?: number; answer: string; explicit: boolean }
+  | { kind: "reincarnate"; note?: string }
   | { kind: "wish"; text: string };
 
 const HELP_SET = new Set(["/help", "help", "/wb", "wb", "帮助", "菜单", "指令", "怎么用", "命令", "快捷指令"]);
@@ -16,6 +17,7 @@ const STATUS_SET = new Set(["/status", "status", "/s", "进度", "状态", "看�
 const PAUSE_SET = new Set(["/pause", "pause", "暂停", "先停一下", "暂停派单", "别派单了", "停一下"]);
 const RESUME_SET = new Set(["/resume", "resume", "继续", "恢复", "开闸", "恢复派单", "继续干活"]);
 const RESTART_SET = new Set(["/restart", "restart", "重启", "重启一下", "静默重启"]);
+const REINCARNATE_SET = new Set(["/reincarnate", "reincarnate", "/rebirth", "转生", "主控转生", "换主控", "换新主控", "新开主控", "重置主控"]);
 const YES_WORDS = new Set(["同意", "好", "好的", "通过", "可以", "行", "确定", "批准", "采用", "就这个", "ok", "yes", "y"]);
 const NO_WORDS = new Set(["拒绝", "不同意", "否", "取消", "算了", "不行", "跳过", "no", "n"]);
 
@@ -38,6 +40,12 @@ export function parseRemoteCommand(
   if (PAUSE_SET.has(lower)) return { kind: "pause" };
   if (RESUME_SET.has(lower)) return { kind: "resume" };
   if (RESTART_SET.has(lower)) return { kind: "restart" };
+  if (REINCARNATE_SET.has(lower)) return { kind: "reincarnate" };
+
+  const reincarnateMatch = /^(?:\/reincarnate|\/rebirth|主控转生|转生|换新主控|重置主控)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (reincarnateMatch && reincarnateMatch[1].trim()) {
+    return { kind: "reincarnate", note: reincarnateMatch[1].trim() };
+  }
 
   const ticketMatch = /^(?:\/ticket|\/todo|新建|待办|许愿|加个任务|加任务)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
   if (ticketMatch) {

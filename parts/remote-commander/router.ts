@@ -16,6 +16,7 @@ import { clipText, formatHelpCard, formatStatusCard, formatTestCard } from "./fo
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
 import { parseRemoteCommand, resolveOptionAnswer } from "./parser.ts";
+import { deliverOrAutoSpawnWish, runReincarnateCommand } from "./reincarnate.ts";
 import { maskToken, setWorkspacePaused } from "./store.ts";
 import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
 
@@ -139,21 +140,10 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
         };
       }
     }
+  } else if (parsed.kind === "reincarnate") {
+    result = await runReincarnateCommand(parsed.note, actor, deps);
   } else {
-    const sid = deps.getCoordinatorSessionId().trim();
-    if (!sid) {
-      result = {
-        ok: false,
-        mode: "unhandled",
-        action: "wish",
-        reply: `目前还没有开启工作台总控对话。想记为待办可以直接发「新建：${clipText(parsed.text, 24)}」，或在电脑端先开启工作台。`,
-      };
-    } else {
-      const forwarded = await deps.sendToCoordinator(sid, `[来自手机远程消息 · ${actor}] ${parsed.text}`);
-      result = forwarded.ok
-        ? { ok: true, mode: "coordinator", action: "wish", reply: "💬 已把你的话转达给总控 AI，有结果会第一时间通知你。" }
-        : { ok: false, mode: "unhandled", action: "wish", reply: `暂时联系不上总控 AI（${forwarded.error || "会话忙"}）。你也可以发「新建：xxx」直接排进任务队列。` };
-    }
+    result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
   }
 
   if (idKey && result.ok) deps.store.rememberCommand(idKey, result);

@@ -45,7 +45,7 @@ function readEndpoint(apiOverride, endpointFile) {
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
 }
 
-const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor", "dry-run"]);
+const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor", "dry-run", "spawn", "no-wake"]);
 
 function parseCli(argv) {
   const positional = [];
@@ -420,7 +420,7 @@ async function main() {
   const { positional, flags } = parseCli(process.argv.slice(2));
   const cmd = positional[0] || "help";
   if (cmd === "help" || cmd === "--help") {
-    console.log("Usage: node scripts/wb.mjs <bind|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|reload|doctor> [args] [--workspace dir] [--json]");
+    console.log("Usage: node scripts/wb.mjs <bind|reincarnate|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|reload|doctor> [args] [--workspace dir] [--json]");
     console.log("");
     console.log("  doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]");
     console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、15 零件清单、");
@@ -455,8 +455,24 @@ async function main() {
   );
 
   if (cmd === "bind") {
-    const out = await reqJson(apiBase, "/bind", ws, "POST", { external: true, sessionId: actor, workspaceDir: ws });
-    await registerJumpClient(apiBase, ws, flags, actor);
+    const body = flags.spawn
+      ? { spawn: true, force: true, workspaceDir: ws, ...(flags["no-wake"] ? {} : { wake: true }) }
+      : { external: true, sessionId: actor, workspaceDir: ws };
+    const out = await reqJson(apiBase, "/bind", ws, "POST", body);
+    if (!flags.spawn) await registerJumpClient(apiBase, ws, flags, actor);
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (cmd === "reincarnate") {
+    const out = await reqJson(apiBase, "/bind", ws, "POST", {
+      spawn: true,
+      reincarnate: true,
+      force: true,
+      workspaceDir: ws,
+      wake: !flags["no-wake"],
+      ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+      ...(typeof flags.prompt === "string" ? { prompt: flags.prompt } : {}),
+    });
     console.log(JSON.stringify(out, null, 2));
     return;
   }

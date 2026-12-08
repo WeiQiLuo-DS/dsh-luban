@@ -27,6 +27,7 @@ export * from "./types.ts";
 export * from "./store.ts";
 export * from "./formatter.ts";
 export * from "./parser.ts";
+export * from "./reincarnate.ts";
 export * from "./delivery.ts";
 export * from "./feishu-intake.ts";
 export * from "./events.ts";
@@ -39,7 +40,7 @@ const PARAMETERS: Record<string, ToolParamSpec> = {
   action: {
     type: "string",
     description:
-      "操作类型：guide（优先调用：读取本机探测与小白引导剧本）| seed_adapter（生成单文件教具样板到全局槽）| status（查配置与状态）| discover（查可选 dsh-im 机器人）| configure（开启/暂停或勾选目标/Webhook）| test（发测试消息）| bind_chat（绑定聊天到主控）| pause | resume | command | rotate_token",
+      "操作类型：guide（优先调用：读取本机探测与小白引导剧本）| seed_adapter（生成单文件教具样板到全局槽）| status（查配置与状态）| discover（查可选 dsh-im 机器人）| configure（开启/暂停或勾选目标/Webhook）| test（发测试消息）| bind_chat（绑定聊天到主控）| pause | resume | command | reincarnate（主控转生换新会话）| rotate_token",
     required: true,
   },
   enabled: { type: "boolean", description: "开启或关闭手机消息提醒（configure 时使用）" },
@@ -163,6 +164,11 @@ export const remoteCommanderPart: PartDefinition = {
       },
     });
 
+    const spawnCoordinator = typeof config.spawnCoordinator === "function"
+      ? (opts?: { reason?: string; wake?: boolean; prompt?: string; title?: string }) =>
+          (config.spawnCoordinator as (o?: Record<string, unknown>) => Promise<Record<string, unknown>>)(opts)
+      : undefined;
+
     const routerDeps: RouterDeps = {
       chassis,
       workspaceDir: env.workspaceDir,
@@ -173,6 +179,7 @@ export const remoteCommanderPart: PartDefinition = {
       getDshIm,
       getCoordinatorSessionId,
       sendToCoordinator,
+      spawnCoordinator,
       getApiBase,
     };
 
@@ -287,6 +294,13 @@ export const remoteCommanderPart: PartDefinition = {
           const text = typeof args.text === "string" ? args.text : "帮助";
           return executeRemoteCommand(
             { channel: "tool", senderId: callCtx.actor || "local", text },
+            routerDeps,
+          );
+        }
+        if (action === "reincarnate") {
+          const text = typeof args.text === "string" && args.text.trim() ? `主控转生：${args.text.trim()}` : "主控转生";
+          return executeRemoteCommand(
+            { channel: "tool", senderId: callCtx.actor || "human", text },
             routerDeps,
           );
         }

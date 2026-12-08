@@ -6764,7 +6764,8 @@ var ALL_SSE_EVENTS = [
   "reload.status",
   "reload.recovered",
   "remote.updated",
-  "remote.notify"
+  "remote.notify",
+  "coordinator.reincarnated"
 ];
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var json = (value) => {
@@ -10487,6 +10488,7 @@ function formatHelpCard() {
     "\u2022 \u65B0\u5EFA\uFF1A\u628A\u6309\u94AE\u8C03\u5927 \u2014\u2014 \u8BB0\u4E00\u4E2A\u65B0\u9700\u6C42\u6216\u5F85\u529E",
     "\u2022 \u6682\u505C / \u7EE7\u7EED \u2014\u2014 \u6682\u505C\u6216\u6062\u590D\u81EA\u52A8\u5F80\u4E0B\u6D3E\u5355",
     "\u2022 \u91CD\u542F \u2014\u2014 \u7B49\u5927\u5BB6\u624B\u5934\u7A7A\u95F2\u540E\u65E0\u6253\u6270\u91CD\u542F",
+    "\u2022 \u4E3B\u63A7\u8F6C\u751F \u2014\u2014 \u6362\u5168\u65B0\u5E72\u51C0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u81EA\u52A8\u4ECE\u78C1\u76D8\u7EE7\u627F\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF09",
     "\u2022 \u5176\u4ED6\u4EFB\u4F55\u8BDD \u2014\u2014 \u76F4\u63A5\u8F6C\u8FBE\u7ED9\u4E3B\u63A7 AI\uFF0C\u50CF\u5E73\u65F6\u8BB8\u613F\u4E00\u6837\u5B89\u6392\u4EFB\u52A1"
   ].join("\n");
 }
@@ -11845,6 +11847,7 @@ var STATUS_SET = /* @__PURE__ */ new Set(["/status", "status", "/s", "\u8FDB\u5E
 var PAUSE_SET = /* @__PURE__ */ new Set(["/pause", "pause", "\u6682\u505C", "\u5148\u505C\u4E00\u4E0B", "\u6682\u505C\u6D3E\u5355", "\u522B\u6D3E\u5355\u4E86", "\u505C\u4E00\u4E0B"]);
 var RESUME_SET = /* @__PURE__ */ new Set(["/resume", "resume", "\u7EE7\u7EED", "\u6062\u590D", "\u5F00\u95F8", "\u6062\u590D\u6D3E\u5355", "\u7EE7\u7EED\u5E72\u6D3B"]);
 var RESTART_SET = /* @__PURE__ */ new Set(["/restart", "restart", "\u91CD\u542F", "\u91CD\u542F\u4E00\u4E0B", "\u9759\u9ED8\u91CD\u542F"]);
+var REINCARNATE_SET = /* @__PURE__ */ new Set(["/reincarnate", "reincarnate", "/rebirth", "\u8F6C\u751F", "\u4E3B\u63A7\u8F6C\u751F", "\u6362\u4E3B\u63A7", "\u6362\u65B0\u4E3B\u63A7", "\u65B0\u5F00\u4E3B\u63A7", "\u91CD\u7F6E\u4E3B\u63A7"]);
 var YES_WORDS = /* @__PURE__ */ new Set(["\u540C\u610F", "\u597D", "\u597D\u7684", "\u901A\u8FC7", "\u53EF\u4EE5", "\u884C", "\u786E\u5B9A", "\u6279\u51C6", "\u91C7\u7528", "\u5C31\u8FD9\u4E2A", "ok", "yes", "y"]);
 var NO_WORDS = /* @__PURE__ */ new Set(["\u62D2\u7EDD", "\u4E0D\u540C\u610F", "\u5426", "\u53D6\u6D88", "\u7B97\u4E86", "\u4E0D\u884C", "\u8DF3\u8FC7", "no", "n"]);
 function stripTrailingPunct(text3) {
@@ -11860,6 +11863,11 @@ function parseRemoteCommand(rawText, openQuestions = []) {
   if (PAUSE_SET.has(lower)) return { kind: "pause" };
   if (RESUME_SET.has(lower)) return { kind: "resume" };
   if (RESTART_SET.has(lower)) return { kind: "restart" };
+  if (REINCARNATE_SET.has(lower)) return { kind: "reincarnate" };
+  const reincarnateMatch = /^(?:\/reincarnate|\/rebirth|主控转生|转生|换新主控|重置主控)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (reincarnateMatch && reincarnateMatch[1].trim()) {
+    return { kind: "reincarnate", note: reincarnateMatch[1].trim() };
+  }
   const ticketMatch = /^(?:\/ticket|\/todo|新建|待办|许愿|加个任务|加任务)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
   if (ticketMatch) {
     const body = ticketMatch[1].trim();
@@ -11927,6 +11935,93 @@ function resolveOptionAnswer(question, rawAnswer) {
     }
   }
   return clean2;
+}
+
+// parts/remote-commander/reincarnate.ts
+async function runReincarnateCommand(note, actor, deps) {
+  if (typeof deps.spawnCoordinator !== "function") {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7ED1\u5B9A\u3002"
+    };
+  }
+  let sp;
+  try {
+    sp = await deps.spawnCoordinator({ reason: "remote-reincarnate", wake: false });
+  } catch (err) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+    };
+  }
+  if (!sp || sp.ok === false || typeof sp.sessionId !== "string" || !sp.sessionId.trim()) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${sp?.error || "\u672A\u80FD\u521B\u5EFA\u65B0\u4F1A\u8BDD"}`
+    };
+  }
+  const sid = sp.sessionId.trim();
+  const rec = sp.recoverySummary?.trim() || "\u7A7A\u767D\u5F00\u5C40";
+  const prompt = note ? `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002
+\u7528\u6237\u6700\u65B0\u4EA4\u4EE3\uFF1A${note}` : `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u4E0A\u4E0B\u6587\u5168\u65B0\u5E72\u51C0\uFF09\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002\u8BF7\u7B80\u77ED\u62A5\u5230\u5E76\u7EE7\u7EED\u8DDF\u8FDB\u53F0\u9762\u4E8B\u9879\u3002`;
+  await deps.sendToCoordinator(sid, prompt);
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "reincarnate",
+    reply: "\u267B\uFE0F \u5DF2\u5B8C\u6210\u4E3B\u63A7\u8F6C\u751F\uFF01\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5DF2\u63A5\u7BA1\u53F0\u9762\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF0C\u684C\u9762\u7A97\u53E3\u5DF2\u81EA\u52A8\u5207\u5165\u65B0\u5BF9\u8BDD\u3002",
+    data: {
+      sessionId: sid,
+      previousSessionId: sp.previousSessionId ?? null,
+      recoverySummary: rec
+    }
+  };
+}
+async function deliverOrAutoSpawnWish(wishText, actor, deps) {
+  let sid = deps.getCoordinatorSessionId().trim();
+  let autoSpawned = false;
+  let recovery = "";
+  if (!sid && typeof deps.spawnCoordinator === "function") {
+    try {
+      const sp = await deps.spawnCoordinator({ reason: "remote-auto-start", wake: false });
+      if (sp && sp.ok !== false && typeof sp.sessionId === "string" && sp.sessionId.trim()) {
+        sid = sp.sessionId.trim();
+        autoSpawned = true;
+        recovery = typeof sp.recoverySummary === "string" ? sp.recoverySummary : "";
+      }
+    } catch {
+    }
+  }
+  if (!sid) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${wishText.slice(0, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
+    };
+  }
+  const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${wishText}`);
+  if (!forwarded.ok) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002`
+    };
+  }
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "wish",
+    reply: autoSpawned ? "\u{1F680} \u5F53\u524D\u5DE5\u7A0B\u5C1A\u672A\u5F00\u542F\u4E3B\u63A7\uFF0C\u5DF2\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5E76\u8F6C\u8FBE\u4F60\u7684\u9700\u6C42\uFF01" : "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002",
+    ...autoSpawned ? { data: { sessionId: sid, autoSpawned: true, recoverySummary: recovery } } : {}
+  };
 }
 
 // parts/remote-commander/router.ts
@@ -12033,19 +12128,10 @@ ${list2}`
         };
       }
     }
+  } else if (parsed.kind === "reincarnate") {
+    result = await runReincarnateCommand(parsed.note, actor, deps);
   } else {
-    const sid = deps.getCoordinatorSessionId().trim();
-    if (!sid) {
-      result = {
-        ok: false,
-        mode: "unhandled",
-        action: "wish",
-        reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${clipText(parsed.text, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
-      };
-    } else {
-      const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${parsed.text}`);
-      result = forwarded.ok ? { ok: true, mode: "coordinator", action: "wish", reply: "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002" } : { ok: false, mode: "unhandled", action: "wish", reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002` };
-    }
+    result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
   }
   if (idKey && result.ok) deps.store.rememberCommand(idKey, result);
   return result;
@@ -12210,7 +12296,7 @@ var PANEL_ID2 = "remote-commander";
 var PARAMETERS2 = {
   action: {
     type: "string",
-    description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Aguide\uFF08\u4F18\u5148\u8C03\u7528\uFF1A\u8BFB\u53D6\u672C\u673A\u63A2\u6D4B\u4E0E\u5C0F\u767D\u5F15\u5BFC\u5267\u672C\uFF09| seed_adapter\uFF08\u751F\u6210\u5355\u6587\u4EF6\u6559\u5177\u6837\u677F\u5230\u5168\u5C40\u69FD\uFF09| status\uFF08\u67E5\u914D\u7F6E\u4E0E\u72B6\u6001\uFF09| discover\uFF08\u67E5\u53EF\u9009 dsh-im \u673A\u5668\u4EBA\uFF09| configure\uFF08\u5F00\u542F/\u6682\u505C\u6216\u52FE\u9009\u76EE\u6807/Webhook\uFF09| test\uFF08\u53D1\u6D4B\u8BD5\u6D88\u606F\uFF09| bind_chat\uFF08\u7ED1\u5B9A\u804A\u5929\u5230\u4E3B\u63A7\uFF09| pause | resume | command | rotate_token",
+    description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Aguide\uFF08\u4F18\u5148\u8C03\u7528\uFF1A\u8BFB\u53D6\u672C\u673A\u63A2\u6D4B\u4E0E\u5C0F\u767D\u5F15\u5BFC\u5267\u672C\uFF09| seed_adapter\uFF08\u751F\u6210\u5355\u6587\u4EF6\u6559\u5177\u6837\u677F\u5230\u5168\u5C40\u69FD\uFF09| status\uFF08\u67E5\u914D\u7F6E\u4E0E\u72B6\u6001\uFF09| discover\uFF08\u67E5\u53EF\u9009 dsh-im \u673A\u5668\u4EBA\uFF09| configure\uFF08\u5F00\u542F/\u6682\u505C\u6216\u52FE\u9009\u76EE\u6807/Webhook\uFF09| test\uFF08\u53D1\u6D4B\u8BD5\u6D88\u606F\uFF09| bind_chat\uFF08\u7ED1\u5B9A\u804A\u5929\u5230\u4E3B\u63A7\uFF09| pause | resume | command | reincarnate\uFF08\u4E3B\u63A7\u8F6C\u751F\u6362\u65B0\u4F1A\u8BDD\uFF09| rotate_token",
     required: true
   },
   enabled: { type: "boolean", description: "\u5F00\u542F\u6216\u5173\u95ED\u624B\u673A\u6D88\u606F\u63D0\u9192\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
@@ -12323,6 +12409,7 @@ var remoteCommanderPart = {
         chassis.emit("remote.notify", { event: "remote.notify", ...ev });
       }
     });
+    const spawnCoordinator = typeof config.spawnCoordinator === "function" ? (opts) => config.spawnCoordinator(opts) : void 0;
     const routerDeps = {
       chassis,
       workspaceDir: env.workspaceDir,
@@ -12333,6 +12420,7 @@ var remoteCommanderPart = {
       getDshIm,
       getCoordinatorSessionId,
       sendToCoordinator,
+      spawnCoordinator,
       getApiBase
     };
     registerRemoteRoutes(routerDeps);
@@ -12435,6 +12523,13 @@ var remoteCommanderPart = {
           const text3 = typeof args.text === "string" ? args.text : "\u5E2E\u52A9";
           return executeRemoteCommand(
             { channel: "tool", senderId: callCtx.actor || "local", text: text3 },
+            routerDeps
+          );
+        }
+        if (action === "reincarnate") {
+          const text3 = typeof args.text === "string" && args.text.trim() ? `\u4E3B\u63A7\u8F6C\u751F\uFF1A${args.text.trim()}` : "\u4E3B\u63A7\u8F6C\u751F";
+          return executeRemoteCommand(
+            { channel: "tool", senderId: callCtx.actor || "human", text: text3 },
             routerDeps
           );
         }

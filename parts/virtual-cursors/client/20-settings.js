@@ -134,6 +134,12 @@ function controlsBody(state, expandedByDefault) {
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.text } }, "默认整装就绪 · 已启用 " + activeCount + " / " + parts.length + " 个零件"),
       h("span", { className: "wb-muted", "data-bind-status": "true" }, bindStatusText(state)),
       coordinatorSwitchBack(state),
+      h("button", {
+        type: "button", className: "wb-btn", "data-reincarnate-coordinator": "true",
+        disabled: state.busyId === "__reincarnate__",
+        title: "拉起全新干净的主控对话，自动从磁盘继承蓝图、草稿与工单状态",
+        onClick: reincarnateCoordinator,
+      }, state.busyId === "__reincarnate__" ? "转生中…" : "♻️ 主控转生"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
       h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,

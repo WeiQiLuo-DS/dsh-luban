@@ -243,7 +243,25 @@ export function apply(ctx, config = {}) {
       getShellDirty: readShellDirty,
       getBusySnapshot: readBusySnapshot,
       getTicketBusy: readTicketBusy,
-      getCoordinatorSessionId: () => lastHostSessionId,
+      getCoordinatorSessionId: () => {
+        const targetWs = isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir;
+        const bound = pool?.resolveEntry?.({ workspaceDir: targetWs })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.()?.hostSessionId;
+        if (typeof bound === "string" && bound.trim()) return bound.trim();
+        if (lastHostSessionId && pool?.hasSessionBinding?.(lastHostSessionId)) {
+          const mapped = pool.workspaceForSession(lastHostSessionId);
+          if (mapped && normalizeWorkspaceKey(mapped) === normalizeWorkspaceKey(targetWs)) return lastHostSessionId;
+        }
+        return "";
+      },
+      spawnCoordinator: (opts = {}) =>
+        webServerHandlers.bindProject({
+          ...(opts && typeof opts === "object" ? opts : {}),
+          workspaceDir: (opts && typeof opts.workspaceDir === "string" && opts.workspaceDir.trim())
+            ? opts.workspaceDir.trim()
+            : wsDir,
+          spawn: true,
+          force: true,
+        }),
       getDshIm: () => {
         try { return ctx?.root?.get?.("dshIm") ?? ctx?.get?.("dshIm") ?? null; } catch { return null; }
       },

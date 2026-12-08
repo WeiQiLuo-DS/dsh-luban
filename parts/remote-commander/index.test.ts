@@ -575,4 +575,74 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
     expect(els.wishInput.value).toBe("别吞掉我写的长任务");
     expect(els.replyBox.textContent).toContain("输入内容已保留");
   });
+
+  it("auto-spawns an unbound coordinator on remote wish and supports remote reincarnate", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const spawnedCalls: Array<Record<string, unknown>> = [];
+    const sentToCoord: Array<{ sid: string; text: string }> = [];
+    let currentSid = "";
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        getCoordinatorSessionId: () => currentSid,
+        spawnCoordinator: async (opts: Record<string, unknown>) => {
+          spawnedCalls.push(opts);
+          currentSid = `coord-${spawnedCalls.length}`;
+          return {
+            ok: true,
+            sessionId: currentSid,
+            previousSessionId: spawnedCalls.length > 1 ? `coord-${spawnedCalls.length - 1}` : null,
+            recoverySummary: "蓝图 2 节点 · 看板 0 进行中",
+          };
+        },
+        sessionRuntime: {
+          send: async (sid: string, text: string) => {
+            sentToCoord.push({ sid, text });
+            return { accepted: true };
+          },
+        },
+      },
+    });
+
+    try {
+      // 1. Sending a wish when no coordinator is bound auto-spawns one and delivers the wish
+      const wishRes = (await kernel.handleTool(
+        "wb_remote",
+        { action: "command", text: "帮我整理多态手边本蓝图" },
+        { actor: "phone:alice", role: "coordinator" },
+      )) as any;
+      expect(wishRes.ok).toBe(true);
+      expect(wishRes.mode).toBe("coordinator");
+      expect(wishRes.data).toMatchObject({ sessionId: "coord-1", autoSpawned: true });
+      expect(spawnedCalls).toHaveLength(1);
+      expect(spawnedCalls[0]).toMatchObject({ reason: "remote-auto-start", wake: false });
+      expect(sentToCoord[0]).toMatchObject({ sid: "coord-1" });
+      expect(sentToCoord[0].text).toContain("帮我整理多态手边本蓝图");
+
+      // 2. Sending "主控转生" creates coord-2 and passes handoff prompt + optional note
+      const rebirthRes = (await kernel.handleTool(
+        "wb_remote",
+        { action: "command", text: "主控转生：继续推进验收" },
+        { actor: "phone:alice", role: "coordinator" },
+      )) as any;
+      expect(rebirthRes.ok).toBe(true);
+      expect(rebirthRes.action).toBe("reincarnate");
+      expect(rebirthRes.data).toMatchObject({
+        sessionId: "coord-2",
+        previousSessionId: "coord-1",
+        recoverySummary: "蓝图 2 节点 · 看板 0 进行中",
+      });
+      expect(spawnedCalls).toHaveLength(2);
+      expect(spawnedCalls[1]).toMatchObject({ reason: "remote-reincarnate", wake: false });
+      expect(sentToCoord[1]).toMatchObject({ sid: "coord-2" });
+      expect(sentToCoord[1].text).toContain("主控转生交接");
+      expect(sentToCoord[1].text).toContain("继续推进验收");
+    } finally {
+      await kernel.dispose();
+    }
+  });
 });

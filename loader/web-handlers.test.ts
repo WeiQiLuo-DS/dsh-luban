@@ -445,3 +445,91 @@ describe("multi-workspace session affinity & zero-build fallback (B03 / U01)", (
     expect(spawned).toEqual({ sessionId: "sess-fallback-1", driverId: "dsh.session", roleId: "worker.dev" });
   });
 });
+
+describe("coordinator spawn & reincarnation (POST /bind spawn=true)", () => {
+  it("spawns a fresh coordinator with configured roleModels.coordinator, binds it, broadcasts coordinator.reincarnated, and sends wakeup handoff", async () => {
+    const wsDir = makeTemp();
+    mkdirSync(join(wsDir, ".workbench"), { recursive: true });
+    writeFileSync(
+      join(wsDir, ".workbench", "sessions.json"),
+      JSON.stringify({ schemaVersion: 1, hostSessionId: "old-coord-1", hostAttached: true, sessions: {} }),
+      "utf8",
+    );
+    const configPath = join(makeTemp(), "config.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        roleModels: { coordinator: { provider: "external-agy", model: "gemini-4-neon-xhigh" } },
+      }),
+      "utf8",
+    );
+
+    const spawnCalls: Array<Record<string, unknown>> = [];
+    const sendCalls: Array<{ sid: string; text: string; mode?: string }> = [];
+    const ensureCalls: Array<Record<string, unknown>> = [];
+    const emits: Array<{ event: string; payload: unknown }> = [];
+    let lastSid = "";
+
+    const kernel = {
+      getChassis: () => ({ registerRuntime: () => {} }),
+      getOrchestrator: () => ({
+        ensure: async (input: Record<string, unknown>) => {
+          ensureCalls.push(input);
+          return { ok: true, recoverySummary: "蓝图 3 节点 · 看板 1 进行中" };
+        },
+      }),
+    };
+    const entry = { workspaceDir: wsDir, loader: { getKernel: () => kernel }, startPromise: Promise.resolve() };
+    const state = { activeWs: wsDir, setActive: [] as string[], bind: [] as Array<[string, string]>, emits };
+    const handlers = handlersFor(poolStub(entry, state), {
+      configPath,
+      resolveSessionRuntime: () => ({
+        spawn: async (opts: Record<string, unknown>) => {
+          spawnCalls.push(opts);
+          return { sessionId: "new-coord-2" };
+        },
+        send: async (sid: string, text: string, mode?: string) => {
+          sendCalls.push({ sid, text, mode });
+          return { accepted: true };
+        },
+      }),
+      hostBridge: {
+        ...hostBridgeStub(),
+        findLiveAgent: (sid?: string) => (sid === "new-coord-2" ? { session: { id: "new-coord-2", cwd: wsDir } } : null),
+        applyConfinementOnce: () => ({ applied: true, alreadyConfined: false, denied: ["bash"], skipped: [] }),
+      },
+      setLastHostSessionId: (sid: string) => { lastSid = sid; },
+    });
+
+    const out = await handlers.bindProject({ spawn: true, wake: true, workspaceDir: wsDir });
+    expect(out).toMatchObject({
+      ok: true,
+      sessionId: "new-coord-2",
+      spawned: true,
+      reincarnated: true,
+      previousSessionId: "old-coord-1",
+      recoverySummary: "蓝图 3 节点 · 看板 1 进行中",
+    });
+    expect(lastSid).toBe("new-coord-2");
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]).toMatchObject({
+      roleId: "coordinator",
+      cwd: wsDir,
+      model: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
+    });
+    expect(ensureCalls).toEqual([
+      { sessionId: "new-coord-2", model: { provider: "external-agy", model: "gemini-4-neon-xhigh" } },
+    ]);
+    expect(emits.map((e) => e.event)).toEqual(["coordinator.reincarnated"]);
+    expect(emits[0].payload).toMatchObject({
+      event: "coordinator.reincarnated",
+      sessionId: "new-coord-2",
+      previousSessionId: "old-coord-1",
+      workspaceDir: wsDir,
+      recoverySummary: "蓝图 3 节点 · 看板 1 进行中",
+    });
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0].sid).toBe("new-coord-2");
+    expect(sendCalls[0].text).toContain("主控转生交接");
+  });
+});

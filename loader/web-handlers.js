@@ -286,27 +286,68 @@ export function createWebServerHandlers({
       const counts = (await kernel?.refreshExternalModels?.(profileId)) ?? {};
       return { ok: true, counts };
     },
-    async bindProject(body) {
+    async bindProject(body, _req, url) {
       const rt = resolveSessionRuntime();
+      const wantSpawn = body?.spawn === true || body?.reincarnate === true;
       const rawSid = typeof body?.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : "";
-      const isExternal = body?.external === true || rawSid.startsWith("external:");
-      const liveAgent = isExternal ? null : hostBridge.findLiveAgent(rawSid || undefined);
+      const urlWs = url?.searchParams?.get?.("workspaceDir")?.trim() || "";
+      const explicitWs = typeof body?.workspaceDir === "string" && body.workspaceDir.trim()
+        ? body.workspaceDir.trim()
+        : urlWs;
+      let isExternal = !wantSpawn && (body?.external === true || rawSid.startsWith("external:"));
+      let liveAgent = !wantSpawn && !isExternal ? hostBridge.findLiveAgent(rawSid || undefined) : null;
       const liveSid = typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() ? liveAgent.session.id.trim() : "";
       const liveCwd = resolveMainWorkspace(liveAgent?.session?.cwd ?? liveAgent?.session?.header?.cwd);
       // findLiveAgent may fall back to another live session; only trust its cwd when it is truly ours.
       const liveAgentMatches = !rawSid || (typeof liveAgent?.session?.id === "string" && liveAgent.session.id.trim() === rawSid);
-      const explicitWs = typeof body?.workspaceDir === "string" && body.workspaceDir.trim() ? body.workspaceDir.trim() : "";
       // Without an explicit workspaceDir the bind may only re-target the currently active
       // project; a session whose liveCwd points elsewhere must not silently hijack another one.
       const requestedWs = explicitWs ? resolveMainWorkspace(explicitWs) : pool.getActiveWorkspaceDir();
-      const sid = isExternal
-        ? (rawSid || "external:client")
-        : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
-      const force = body?.force === true;
+
+      let sid = "";
+      let force = body?.force === true;
+      let coordModel;
+      let previousSessionId = null;
+
+      if (wantSpawn) {
+        if (!rt || typeof rt.spawn !== "function") {
+          throw new Error("宿主会话控制器（sessionController）尚未就绪，无法自动拉起主控会话");
+        }
+        previousSessionId = readBoundHostSessionId(requestedWs) || null;
+        const diskCfg = configPath ? readUserConfig(configPath) : null;
+        const rawModel = diskCfg?.roleModels?.coordinator ?? config?.roleModels?.coordinator;
+        if (rawModel && typeof rawModel.model === "string" && rawModel.model.trim()) {
+          coordModel = {
+            ...(typeof rawModel.provider === "string" && rawModel.provider.trim() ? { provider: rawModel.provider.trim() } : {}),
+            model: rawModel.model.trim(),
+          };
+        }
+        const wsName = requestedWs.split(/[\\/]+/).filter(Boolean).pop() || "工作区";
+        const title = typeof body?.title === "string" && body.title.trim()
+          ? body.title.trim()
+          : (previousSessionId ? `[主控转生] ${wsName}` : `[主控] ${wsName}`);
+        const spawned = await rt.spawn({
+          roleId: "coordinator",
+          cwd: requestedWs,
+          title,
+          ...(coordModel ? { model: coordModel } : {}),
+        });
+        const spawnedSid = typeof spawned?.sessionId === "string" ? spawned.sessionId.trim() : "";
+        if (!spawnedSid) throw new Error("自动创建主控会话未返回有效 sessionId");
+        sid = spawnedSid;
+        isExternal = false;
+        force = true;
+        liveAgent = hostBridge.findLiveAgent(sid);
+      } else {
+        sid = isExternal
+          ? (rawSid || "external:client")
+          : (rawSid || liveSid || getLastHostSessionId() || `dsh-human-${Date.now()}`);
+      }
+
       // Read-only protection: a plain /bind must never steal an existing coordinator or silently
       // cross project boundaries. Takeover requires an explicit force:true.
       const boundHost = readBoundHostSessionId(requestedWs);
-      const crossProject = !explicitWs && liveAgentMatches && Boolean(liveCwd) &&
+      const crossProject = !wantSpawn && !explicitWs && liveAgentMatches && Boolean(liveCwd) &&
         normalizeWorkspaceKey(liveCwd) !== normalizeWorkspaceKey(requestedWs);
       if (!force && ((boundHost && boundHost !== sid) || crossProject)) {
         return {
@@ -326,10 +367,38 @@ export function createWebServerHandlers({
       pool.bindSessionWorkspace(sid, wsDir);
       const orch = kernel?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
-      const res = await orch.ensure({ sessionId: sid });
+      const res = await orch.ensure({ sessionId: sid, ...(coordModel ? { model: coordModel } : {}) });
+      if (!liveAgent && !isExternal) liveAgent = hostBridge.findLiveAgent(sid);
       const confinement = liveAgent
         ? hostBridge.applyConfinementOnce(kernel, liveAgent, "coordinator")
         : { applied: false, alreadyConfined: false, denied: [], skipped: [] };
+
+      const recoverySummary = typeof res?.recoverySummary === "string" ? res.recoverySummary : "";
+      if (wantSpawn) {
+        try {
+          pool.emitAll?.("coordinator.reincarnated", {
+            event: "coordinator.reincarnated",
+            sessionId: sid,
+            previousSessionId,
+            workspaceDir: wsDir,
+            recoverySummary,
+            reason: typeof body?.reason === "string" && body.reason.trim()
+              ? body.reason.trim()
+              : (previousSessionId ? "reincarnate" : "spawn"),
+            at: new Date().toISOString(),
+          });
+        } catch { /* best-effort broadcast */ }
+
+        const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+        if (typeof rt.send === "function" && (customPrompt || body?.wake === true)) {
+          const wsName = wsDir.split(/[\\/]+/).filter(Boolean).pop() || "工作区";
+          const wakeText = customPrompt || (previousSessionId
+            ? `[主控转生交接] 你是刚转生接棒的新主控会话（上下文全新干净，旧会话已归档）。当前台面磁盘恢复摘要：${recoverySummary || "空白开局"}。请用两三句话向用户报到并确认当前台面进度。`
+            : `[主控就位] 已为工程 ${wsName} 自动开启主控会话（台面状态：${recoverySummary || "空白开局"}）。请简短报到。`);
+          try { await rt.send(sid, wakeText, "queue"); } catch { /* best-effort */ }
+        }
+      }
+
       return {
         ok: res.ok,
         external: isExternal,
@@ -341,6 +410,12 @@ export function createWebServerHandlers({
           alreadyConfined: Boolean(confinement.alreadyConfined),
           deniedCount: Array.isArray(confinement.denied) ? confinement.denied.length : 0,
         },
+        ...(wantSpawn ? {
+          spawned: true,
+          reincarnated: Boolean(previousSessionId),
+          previousSessionId,
+          recoverySummary,
+        } : {}),
         result: res,
       };
     },
