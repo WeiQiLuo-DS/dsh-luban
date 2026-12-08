@@ -18,7 +18,9 @@ export const CURSOR_BACKGROUND_TOOLS = new Set([
 const CURSOR_PHASE_BY_TOOL: Record<string, string> = {
   wb_plan: "intent", wb_ticket: "intent", wb_submit: "execution", wb_review: "review",
   wb_role: "presence", wb_bridge: "presence", wb_surface: "presence", wb_sync: "execution",
+  wb_python: "execution",
   write: "execution", edit: "execution",
+  write_file: "execution", edit_file: "execution", replace_in_file: "execution", multi_edit: "execution", apply_patch: "execution",
 };
 
 const PLAN_INTENTS: Record<string, string> = {
@@ -36,7 +38,10 @@ const TOOL_INTENTS: Record<string, string> = {
   wb_submit: "正在交卷，等待黑盒 QA 验收", wb_review: "正在以住户视角黑盒验收",
   wb_role: "正在调整角色分工与工作流", wb_bridge: "正在探测外部客户端的可用能力",
   wb_surface: "正在把面板摆到桌面上", wb_sync: "正在向主控同步进展",
+  wb_python: "正在常驻 Python 中运算与验真",
   write: "正在改开工单对应的文件", edit: "正在修订工单对应的文件",
+  write_file: "正在编写工单对应的文件", edit_file: "正在修订工单对应的文件",
+  replace_in_file: "正在修订工单对应的文件", multi_edit: "正在批量修订工单文件", apply_patch: "正在应用代码补丁",
 };
 
 /** Every synthetic tool-result message must carry a producer-owned source.kind (never "plugin"). */
@@ -69,7 +74,18 @@ export function cursorAnchorFor(toolName: string, args: Record<string, unknown> 
   if (toolName === "wb_bridge") return "panel:client-bridge";
   if (toolName === "wb_surface") return str(args.panelId) ? `panel:${str(args.panelId)}` : "";
   if (toolName === "wb_sync") return "panel:activity-stream";
-  if (toolName === "write" || toolName === "edit") return ticketId ? `ticket:${ticketId}` : "";
+  if (
+    toolName === "write" ||
+    toolName === "edit" ||
+    toolName === "write_file" ||
+    toolName === "edit_file" ||
+    toolName === "replace_in_file" ||
+    toolName === "multi_edit" ||
+    toolName === "apply_patch" ||
+    toolName === "wb_python"
+  ) {
+    return ticketId ? `ticket:${ticketId}` : "";
+  }
   return "";
 }
 

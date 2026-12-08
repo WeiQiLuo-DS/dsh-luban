@@ -12583,8 +12583,14 @@ var CURSOR_PHASE_BY_TOOL = {
   wb_bridge: "presence",
   wb_surface: "presence",
   wb_sync: "execution",
+  wb_python: "execution",
   write: "execution",
-  edit: "execution"
+  edit: "execution",
+  write_file: "execution",
+  edit_file: "execution",
+  replace_in_file: "execution",
+  multi_edit: "execution",
+  apply_patch: "execution"
 };
 var PLAN_INTENTS = {
   annotate: "\u6B63\u5728\u628A\u6279\u6CE8\u5199\u5230\u84DD\u56FE\u7AE0\u8282\u4E0A",
@@ -12610,8 +12616,14 @@ var TOOL_INTENTS = {
   wb_bridge: "\u6B63\u5728\u63A2\u6D4B\u5916\u90E8\u5BA2\u6237\u7AEF\u7684\u53EF\u7528\u80FD\u529B",
   wb_surface: "\u6B63\u5728\u628A\u9762\u677F\u6446\u5230\u684C\u9762\u4E0A",
   wb_sync: "\u6B63\u5728\u5411\u4E3B\u63A7\u540C\u6B65\u8FDB\u5C55",
+  wb_python: "\u6B63\u5728\u5E38\u9A7B Python \u4E2D\u8FD0\u7B97\u4E0E\u9A8C\u771F",
   write: "\u6B63\u5728\u6539\u5F00\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  edit: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6"
+  edit: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  write_file: "\u6B63\u5728\u7F16\u5199\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  edit_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  replace_in_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  multi_edit: "\u6B63\u5728\u6279\u91CF\u4FEE\u8BA2\u5DE5\u5355\u6587\u4EF6",
+  apply_patch: "\u6B63\u5728\u5E94\u7528\u4EE3\u7801\u8865\u4E01"
 };
 var SYNC_PULSE_SOURCE = { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" };
 var str = (value) => typeof value === "string" ? value.trim() : "";
@@ -12626,7 +12638,9 @@ function cursorAnchorFor(toolName, args = {}) {
   if (toolName === "wb_bridge") return "panel:client-bridge";
   if (toolName === "wb_surface") return str(args.panelId) ? `panel:${str(args.panelId)}` : "";
   if (toolName === "wb_sync") return "panel:activity-stream";
-  if (toolName === "write" || toolName === "edit") return ticketId ? `ticket:${ticketId}` : "";
+  if (toolName === "write" || toolName === "edit" || toolName === "write_file" || toolName === "edit_file" || toolName === "replace_in_file" || toolName === "multi_edit" || toolName === "apply_patch" || toolName === "wb_python") {
+    return ticketId ? `ticket:${ticketId}` : "";
+  }
   return "";
 }
 function cursorIntentFor(toolName, args = {}) {
@@ -12738,7 +12752,8 @@ var BRIDGE_EVENTS = [
   "reload.status",
   "reload.recovered",
   "remote.updated",
-  "remote.notify"
+  "remote.notify",
+  "coordinator.reincarnated"
 ];
 async function bootKernel(opts) {
   const { parts, sessionId, model, runtimes, sessionRuntime, ...createOptions } = opts;
@@ -12856,8 +12871,35 @@ async function bootKernel(opts) {
   };
   const getRoutes = () => chassis.getRoutes?.() ?? [];
   const pkgRoot = typeof config.pkgRoot === "string" ? config.pkgRoot.trim() : "";
+  const lastExternalCursorAt = /* @__PURE__ */ new Map();
+  const handleToolWithCursor = async (name, args, callCtx) => {
+    const sid = typeof callCtx?.sessionId === "string" ? callCtx.sessionId.trim() : "";
+    const isNativeBound = Boolean(sid && orchestrator?.snapshot().sessions[sid]);
+    if (!isNativeBound) {
+      const rawRole = typeof callCtx?.role === "string" ? callCtx.role.trim() : "";
+      const roles = chassis.getRoles();
+      const matchedRole = roles.find((r) => r.id === rawRole) ?? roles.find((r) => r.category === rawRole) ?? (rawRole ? void 0 : roles.find((r) => r.id === "coordinator"));
+      if (matchedRole) {
+        const cursor = cursorEventFor(
+          name,
+          args && typeof args === "object" ? args : {},
+          { id: matchedRole.id, name: matchedRole.name }
+        );
+        if (cursor) {
+          const agentKey = typeof callCtx?.actor === "string" && callCtx.actor.trim() || matchedRole.id;
+          const nowMs = Date.now();
+          if (nowMs - (lastExternalCursorAt.get(agentKey) ?? 0) >= 400) {
+            lastExternalCursorAt.set(agentKey, nowMs);
+            chassis.emit("agent.cursor", { ...cursor, agent: agentKey, at: (/* @__PURE__ */ new Date()).toISOString() });
+          }
+        }
+      }
+    }
+    return kernel.handleTool(name, args, callCtx);
+  };
   return {
     ...kernel,
+    handleTool: handleToolWithCursor,
     workspaceDir: opts.workspaceDir,
     listParts: listAllParts,
     getState,
@@ -12868,7 +12910,7 @@ async function bootKernel(opts) {
       setActiveSurfaceClients(chassis, 0);
       return mountWebServerBridge(webServer, {
         getState: extra.getState ?? (() => getState()),
-        handleSurface: extra.handleSurface ?? ((body) => kernel.handleTool("wb_surface", body, { actor: "ui", role: "coordinator" })),
+        handleSurface: extra.handleSurface ?? ((body) => handleToolWithCursor("wb_surface", body, { actor: "ui", role: "coordinator" })),
         listParts: extra.listParts ?? listAllParts,
         onClientsChanged: extra.onClientsChanged ?? ((count) => setActiveSurfaceClients(chassis, count)),
         onEvent: extra.onEvent ?? subscribeBridgeEvents,
@@ -12879,7 +12921,7 @@ async function bootKernel(opts) {
           const args = body.args && typeof body.args === "object" ? body.args : {};
           const actor = typeof body.actor === "string" ? body.actor : "external";
           const role = typeof body.role === "string" ? body.role : void 0;
-          return { ok: true, data: await kernel.handleTool(name, args, { actor, role }) };
+          return { ok: true, data: await handleToolWithCursor(name, args, { actor, role }) };
         }),
         togglePart: extra.togglePart,
         getConfig: extra.getConfig,

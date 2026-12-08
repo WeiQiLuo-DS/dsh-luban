@@ -45,6 +45,24 @@ describe("kernel-side pre/post-execute hooks", () => {
     expect(cursorEventFor("read", { filePath: "x" }, { id: "worker.dev", name: "执行代理" })).toBeNull();
   });
 
+  it("anchors file-edit aliases and wb_python to the active ticket card only when ticketId is present", () => {
+    for (const toolName of ["write_file", "edit_file", "wb_python"]) {
+      const anchored = buildPreExecuteCursor({
+        toolName,
+        args: {},
+        role: { id: "qa.blackbox", name: "黑盒 QA 验收" },
+        ticketId: "T-0099",
+      })!;
+      expect(anchored.cursor).toMatchObject({
+        anchorId: "ticket:T-0099",
+        target: "ticket:T-0099",
+        phase: "execution",
+        ticketId: "T-0099",
+      });
+      expect(cursorEventFor(toolName, {}, { id: "qa.blackbox", name: "黑盒 QA 验收" })).toBeNull();
+    }
+  });
+
   it("wraps tool-result contexts into v4 synthetic messages and drops blanks", () => {
     expect(wrapToolResultContexts([]).additionalContexts).toEqual([]);
     expect(wrapToolResultContexts(["   ", ""]).additionalContexts).toEqual([]);

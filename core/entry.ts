@@ -31,7 +31,7 @@ import type { RegisteredLlmAdapterEntry } from "../parts/external-router/index.t
 import { clientBridgePart } from "../parts/client-bridge/index.ts";
 import { hostReloaderPart } from "../parts/host-reloader/index.ts";
 import { remoteCommanderPart } from "../parts/remote-commander/index.ts";
-import { buildPreExecuteCursor, wrapToolResultContexts } from "./pulse-hooks.ts";
+import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 
@@ -87,6 +87,7 @@ const BRIDGE_EVENTS = [
   "reload.recovered",
   "remote.updated",
   "remote.notify",
+  "coordinator.reincarnated",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -260,9 +261,42 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
 
   const getRoutes = (): RegisteredRoute[] => chassis.getRoutes?.() ?? [];
   const pkgRoot = typeof config.pkgRoot === "string" ? config.pkgRoot.trim() : "";
+  const lastExternalCursorAt = new Map<string, number>();
+
+  const handleToolWithCursor: KernelRuntime["handleTool"] = async (name, args, callCtx) => {
+    // Native DSH sessions emit cursors via loader tools/pre-execute (which carries a bound sessionId).
+    // External / ACP MCP / CLI calls arrive without a native bound sessionId and emit their cursor here.
+    const sid = typeof callCtx?.sessionId === "string" ? callCtx.sessionId.trim() : "";
+    const isNativeBound = Boolean(sid && orchestrator?.snapshot().sessions[sid]);
+    if (!isNativeBound) {
+      const rawRole = typeof callCtx?.role === "string" ? callCtx.role.trim() : "";
+      const roles = chassis.getRoles();
+      const matchedRole =
+        roles.find((r) => r.id === rawRole) ??
+        roles.find((r) => r.category === rawRole) ??
+        (rawRole ? undefined : roles.find((r) => r.id === "coordinator"));
+      if (matchedRole) {
+        const cursor = cursorEventFor(
+          name,
+          args && typeof args === "object" ? (args as Record<string, unknown>) : {},
+          { id: matchedRole.id, name: matchedRole.name },
+        );
+        if (cursor) {
+          const agentKey = (typeof callCtx?.actor === "string" && callCtx.actor.trim()) || matchedRole.id;
+          const nowMs = Date.now();
+          if (nowMs - (lastExternalCursorAt.get(agentKey) ?? 0) >= 400) {
+            lastExternalCursorAt.set(agentKey, nowMs);
+            chassis.emit("agent.cursor", { ...cursor, agent: agentKey, at: new Date().toISOString() });
+          }
+        }
+      }
+    }
+    return kernel.handleTool(name, args, callCtx);
+  };
 
   return {
     ...kernel,
+    handleTool: handleToolWithCursor,
     workspaceDir: opts.workspaceDir,
     listParts: listAllParts,
     getState,
@@ -273,7 +307,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       setActiveSurfaceClients(chassis, 0);
       return mountWebServerBridge(webServer, {
         getState: extra.getState ?? (() => getState()),
-        handleSurface: extra.handleSurface ?? ((body) => kernel.handleTool("wb_surface", body, { actor: "ui", role: "coordinator" })),
+        handleSurface: extra.handleSurface ?? ((body) => handleToolWithCursor("wb_surface", body, { actor: "ui", role: "coordinator" })),
         listParts: extra.listParts ?? listAllParts,
         onClientsChanged: extra.onClientsChanged ?? ((count) => setActiveSurfaceClients(chassis, count)),
         onEvent: extra.onEvent ?? subscribeBridgeEvents,
@@ -284,7 +318,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
           const args = body.args && typeof body.args === "object" ? (body.args as Record<string, unknown>) : {};
           const actor = typeof body.actor === "string" ? body.actor : "external";
           const role = typeof body.role === "string" ? body.role : undefined;
-          return { ok: true, data: await kernel.handleTool(name, args, { actor, role }) };
+          return { ok: true, data: await handleToolWithCursor(name, args, { actor, role }) };
         }),
         togglePart: extra.togglePart,
         getConfig: extra.getConfig,
