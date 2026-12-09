@@ -2,37 +2,13 @@
 import { isAbsolute, resolve } from "node:path";
 import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
-import { type SpawnContext } from "./spawn.ts";
-import {
-  wakeCoordinatorOnConflict,
-  wakeCoordinatorOnHumanSync,
-  wakeCoordinatorOnQuestionResolved,
-  wakeCoordinatorOnReview,
-  wakeCoordinatorOnSessionFailure,
-  type WakeContext,
-} from "./coordinator-wake.ts";
-import {
-  buildDiskRecoveryContext,
-  scanBacklogTickets,
-} from "./tickets.ts";
+import { notifyTickets, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
+import { wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, wakeCoordinatorOnSessionFailure, type WakeContext } from "./coordinator-wake.ts";
+import { buildDiskRecoveryContext, moveTicketToBacklog, scanBacklogTickets, updateTicketMeta } from "./tickets.ts";
 import { messageOf, readNumber, readString } from "./util.ts";
 import { dispatchBacklogTicket, type DispatchContext } from "./worker-dispatch.ts";
-import {
-  completeReviewedTicket,
-  handleTicketRework,
-  releaseWorkerSlotForTicket,
-  syncQaReviewTickets,
-  type QaSyncState,
-} from "./worker-lifecycle.ts";
-import type {
-  EnsureInput,
-  EnsureResult,
-  OrchestratorSnapshot,
-  SessionFailure,
-  SessionOrchestratorOptions,
-  SessionRecord,
-  SyncResult,
-} from "./types.ts";
+import { completeReviewedTicket, handleTicketRework, releaseWorkerSlotForTicket, syncQaReviewTickets, type QaSyncState } from "./worker-lifecycle.ts";
+import type { EnsureInput, EnsureResult, OffPeakGateHook, OrchestratorSnapshot, SessionFailure, SessionOrchestratorOptions, SessionRecord, SyncResult } from "./types.ts";
 
 export class SessionOrchestrator {
   private readonly options: SessionOrchestratorOptions;
@@ -47,11 +23,13 @@ export class SessionOrchestrator {
   private hostModel: RoleModel | undefined;
   private hostAttached = false;
   private disposed = false;
+  private offpeakGate: OffPeakGateHook | undefined;
   private readonly wokenKeys = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(options: SessionOrchestratorOptions) {
     this.options = options;
+    this.offpeakGate = options.offpeakGate;
     this.store = new SessionStateStore(options.workspaceDir);
     const config = options.config ?? {};
     this.coordinatorRoleId = readString(config, "coordinatorRoleId") ?? "coordinator";
@@ -252,24 +230,49 @@ export class SessionOrchestrator {
     return result;
   }
 
+  setOffPeakGate(gate: OffPeakGateHook | undefined): void { this.offpeakGate = gate; }
+  getHostModel(): RoleModel | undefined { return this.hostModel; }
+
+  listActiveWorkers(): Array<{ sessionId: string; roleId: string; ticketId: string; model: RoleModel | null }> {
+    return this.store.busyWorkers()
+      .filter(({ binding }) => Boolean(binding.activeTicketId))
+      .map(({ sessionId, binding }) => ({
+        sessionId, roleId: binding.roleId, ticketId: binding.activeTicketId!, model: binding.model,
+      }));
+  }
+
+  async steerWorkerSession(sessionId: string, roleId: string, message: string): Promise<void> {
+    const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
+    if ("failure" in target) return;
+    await notifyTickets(target.driver, target.driverId, roleId, sessionId, [], this.spawnTimeoutMs, "steer", "worker", message);
+  }
+
+  async pauseWorkerTicketForOffPeak(sessionId: string, roleId: string, ticketId: string): Promise<void> {
+    await this.serialized(() => this.store.withLock(async () => {
+      const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
+      if (!("failure" in target)) await target.driver.stop(sessionId).catch(() => {});
+      const binding = this.store.getSession(sessionId);
+      if (binding) {
+        const completed = [...(binding.completedTickets ?? [])];
+        if (!completed.includes(ticketId)) completed.push(ticketId);
+        this.store.updateSession(sessionId, { status: "idle", activeTicketId: undefined, completedTickets: completed });
+        this.save();
+      }
+      moveTicketToBacklog(this.ticketsRoot, this.options.workspaceDir, ticketId);
+      updateTicketMeta(this.ticketsRoot, this.options.workspaceDir, ticketId, { reuseFrom: ticketId, offpeakPaused: true });
+      this.record("session.bound", { sessionId, roleId, ticketId, offpeakPaused: true }, `峰时安全暂停 ${ticketId}，下个谷时将从原槽位热续跑`);
+    }));
+  }
+
   private dispatchContext(): DispatchContext {
     return {
-      workspaceDir: this.options.workspaceDir,
-      ticketsRoot: this.ticketsRoot,
-      cwd: this.cwd,
-      workerRoleId: this.workerRoleId,
-      maxConcurrentWorkers: this.maxConcurrentWorkers,
-      spawnTimeoutMs: this.spawnTimeoutMs,
-      store: this.store,
-      timeline: this.options.timeline,
-      getRoles: this.options.getRoles,
-      getRuntimes: () => this.options.getRuntimes?.() ?? [],
-      getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
-      readHumanMessages: this.options.readHumanMessages,
-      spawnContext: () => this.spawnContext(),
-      save: () => this.save(),
-      announceSpawn: (record, source) => this.announceSpawn(record, source),
-      recordFailure: (failure) => this.recordFailure(failure),
+      workspaceDir: this.options.workspaceDir, ticketsRoot: this.ticketsRoot, cwd: this.cwd,
+      workerRoleId: this.workerRoleId, maxConcurrentWorkers: this.maxConcurrentWorkers, spawnTimeoutMs: this.spawnTimeoutMs,
+      store: this.store, timeline: this.options.timeline, getRoles: this.options.getRoles,
+      getRuntimes: () => this.options.getRuntimes?.() ?? [], getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
+      readHumanMessages: this.options.readHumanMessages, spawnContext: () => this.spawnContext(),
+      hostModel: () => this.hostModel, offpeakGate: this.offpeakGate, save: () => this.save(),
+      announceSpawn: (record, source) => this.announceSpawn(record, source), recordFailure: (failure) => this.recordFailure(failure),
     };
   }
 
@@ -283,14 +286,9 @@ export class SessionOrchestrator {
 
   private spawnContext(): SpawnContext {
     return {
-      getRoles: this.options.getRoles,
-      getRuntimes: () => this.options.getRuntimes?.() ?? [],
-      hostModel: () => this.hostModel,
-      cwd: this.cwd,
-      timeoutMs: this.spawnTimeoutMs,
-      getBootMemory: this.options.getBootMemory,
-      bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra),
-      save: () => this.save(),
+      getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [],
+      hostModel: () => this.hostModel, cwd: this.cwd, timeoutMs: this.spawnTimeoutMs, getBootMemory: this.options.getBootMemory,
+      bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra), save: () => this.save(),
     };
   }
 

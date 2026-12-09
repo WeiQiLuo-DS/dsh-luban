@@ -124,6 +124,7 @@ var store = (function () {
     compareRightId: null,
     miniTicket: null,
     coordinatorOnline: false,
+    offpeak: null,
     previewFeedbackOpen: false,
     previewFeedbackText: "",
     openDraftPopoverId: null,

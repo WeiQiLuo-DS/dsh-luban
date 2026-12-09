@@ -35,16 +35,21 @@
 帮我把 https://github.com/WeiQiLuo-DS/dsh-luban 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。
 ```
 
-### 方式 2 · 手动 2 行命令安装（免编译、开箱即用）
+### 方式 2 · 安装到电脑端 DSH（桌面版直粘 / Web CLI 两行）
 
-仓库已随附稳定的预编译内核与前端包（`dist/kernel.mjs`、`client/index.js`），无需安装构建依赖即可直接挂载：
+仓库已随附稳定的预编译内核与前端包（`dist/kernel.mjs`、`client/index.js`），无需安装构建依赖即可开箱使用：
+
+- **DSH 桌面端（无需命令行，推荐）**：打开 DSH 侧栏 **「插件 → 添加插件」**，直接粘贴 `https://github.com/WeiQiLuo-DS/dsh-luban` 并点击 **安装**（或已在内置市场刷新后搜 `WeiQiLuo-DS/dsh-luban` 一键安装）。*注：`desktop` profile 由桌面端独占，请勿在命令行跑 `dsh plugin --profile desktop`。*
+- **DSH Web 端 / CLI**：
 
 ```bash
+dsh plugin --profile web install WeiQiLuo-DS/dsh-luban
+# 或先克隆本地再挂载：
 git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
-dsh plugin --profile <你的Profile名称> add <本仓库本地路径>
+dsh plugin --profile web add <本仓库本地路径>
 ```
 
-> **装好后一键配齐模型**：在 DSH 中打开 **设置 → 工作台 → 角色模型分工**，所有已就绪渠道（DSH 原生账号、DeepSeek API、外部 ACP 客户端）都会自动聚合成按渠道分组的下拉选项，不必手敲模型代号；如果想让 AI 帮你扫描本机可用的外部模型与环境变量，点右上角 **「📋 复制 AI 检索引导词」** 发给当前对话即可。
+> **装好后一键配齐模型与谷价守卫**：在 DSH 中打开 **设置 → 工作台 → 角色模型分工**，所有已就绪渠道（DSH 原生账号、DeepSeek API、外部 ACP 客户端）都会自动聚合成按渠道分组的下拉选项，不必手敲模型代号；同页下方还可开启 **「🌙 角色级实时峰谷工单闸门」**（只拦分时计价 Worker，主控/QA 不受阻，支持跨峰谷无损续跑与看板急单豁免）。如果想让 AI 帮你扫描本机可用的外部模型与环境变量，点右上角 **「📋 复制 AI 检索引导词」** 发给当前对话即可。
 
 ### 先看界面再决定
 

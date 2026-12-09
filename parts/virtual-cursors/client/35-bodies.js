@@ -154,6 +154,7 @@ function renderTicketCard(state, t) {
       h("span", { className: "wb-ticket-code" }, t.ticketId),
       roleTag ? h("span", { className: "wb-ticket-role" }, roleTag) : null),
     h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } },
+      typeof offpeakUrgentBtn === "function" ? offpeakUrgentBtn(state, t) : null,
       t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
       Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
       t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null)),
@@ -226,6 +227,7 @@ function boardBody(state) {
         tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
         tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
       h("div", { className: "wb-row" },
+        typeof offpeakBoardChip === "function" ? offpeakBoardChip(state) : null,
         questions.length > 0 ? h("button", {
           type: "button", className: "wb-btn",
           onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); },

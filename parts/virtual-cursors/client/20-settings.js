@@ -187,6 +187,7 @@ function controlsBody(state, expandedByDefault) {
       })),
       h("div", null, h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-save-config": "true", disabled: state.busyId === "__models__", onClick: saveRoleModels }, "保存配置"))),
     roleWorkshopCard(state),
+    typeof offpeakSettingsCard === "function" ? offpeakSettingsCard(state) : null,
     clientBridgeBody(state, true),
     remoteCommanderBody(state, true),
     h("div", null,

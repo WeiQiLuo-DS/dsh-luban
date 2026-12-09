@@ -81,6 +81,16 @@ export function moveTicketToInProgress(ticketsRoot: string, workspaceDir: string
   return true;
 }
 
+export function moveTicketToBacklog(ticketsRoot: string, workspaceDir: string, ticketId: string): boolean {
+  const src = join(ticketsRoot, "in-progress", ticketId);
+  const dst = join(ticketsRoot, "backlog", ticketId);
+  if (!existsSync(src) || existsSync(dst)) return false;
+  mkdirSync(dirname(dst), { recursive: true });
+  renameSync(src, dst);
+  updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
+  return true;
+}
+
 function scanColumn(
   ticketsRoot: string,
   workspaceDir: string,
@@ -116,6 +126,7 @@ function scanColumn(
     const slotId = strField(meta, "slotId");
     const isolationDriver = strField(meta, "isolationDriver");
     const held = meta.held === true;
+    const urgent = meta.urgent === true;
     const dependsOn = Array.isArray(meta.dependsOn)
       ? meta.dependsOn.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim())
       : undefined;
@@ -127,6 +138,7 @@ function scanColumn(
       ...(title ? { title } : {}),
       ...(reuseFrom ? { reuseFrom } : {}),
       ...(held ? { held: true } : {}),
+      ...(urgent ? { urgent: true } : {}),
       ...(dependsOn?.length ? { dependsOn } : {}),
       ...(branch ? { branch } : {}),
       ...(slotId ? { slotId } : {}),
@@ -136,7 +148,7 @@ function scanColumn(
         ? { reviewFresh: true }
         : {}),
       stamp: column === "backlog"
-        ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${dependsOn?.join(",") ?? ""}`
+        ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${urgent ? "1" : "0"}:${dependsOn?.join(",") ?? ""}`
         : `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`,
     });
   }

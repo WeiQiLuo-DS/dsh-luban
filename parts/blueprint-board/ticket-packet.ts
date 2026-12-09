@@ -6,8 +6,8 @@ import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts
 /** A prototype preview reference embedded verbatim into a worker packet. */
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
 export interface CompilePacketInput { node: BlueprintNode; roleId: string; title?: string; task?: string; principles?: string[]; previewRef?: string | PreviewRef; extraNote?: string; }
-export interface DispatchInput { nodeId: string; roleId: string; title?: string; task?: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
-export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; dependsOn?: string[]; }
+export interface DispatchInput { nodeId: string; roleId: string; title?: string; task?: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; }
+export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; }
 export interface TicketMeta {
   ticketId: string;
   nodeId: string;
@@ -20,6 +20,7 @@ export interface TicketMeta {
   reuseFrom?: string;
   hold?: boolean;
   held?: boolean;
+  urgent?: boolean;
   dependsOn?: string[];
   reworkCount?: number;
   workDir?: string;
@@ -36,6 +37,7 @@ export interface TicketCard {
   createdAt: string;
   ticketPath: string;
   held?: boolean;
+  urgent?: boolean;
   dependsOn?: string[];
   unmetDeps?: string[];
   workerSessionId?: string;

@@ -2,6 +2,10 @@
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
 import type { RoleModel, SessionBinding } from "./state.ts";
 
+export interface OffPeakGateHook {
+  checkTicket: (ticket: ReviewTicket, roleModel?: RoleModel) => { deferred: boolean; reason?: string; nextSwitchAt?: number };
+}
+
 export interface SessionOrchestratorOptions {
   workspaceDir: string;
   config?: Record<string, unknown>;
@@ -13,6 +17,7 @@ export interface SessionOrchestratorOptions {
   getBootMemory?: () => Promise<string>;
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   emit?: (event: string, payload: unknown) => void;
+  offpeakGate?: OffPeakGateHook;
   signal?: AbortSignal;
 }
 
@@ -65,6 +70,7 @@ export interface SyncResult {
   queued?: string[];
   held?: string[];
   waiting?: string[];
+  deferredOffpeak?: string[];
   failed: SessionFailure[];
 }
 
@@ -76,6 +82,7 @@ export interface ReviewTicket {
   title?: string;
   reuseFrom?: string;
   held?: boolean;
+  urgent?: boolean;
   dependsOn?: string[];
   slotId?: string;
   branch?: string;

@@ -204,11 +204,14 @@
     </div>
     <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-DS/dsh-luban 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。</div>
     <div class="copy-row">
-      <b>方式 2 · 手动 2 行命令安装（免编译）</b>
-      <button type="button" class="demo-btn" data-copy-target="cli-copy">复制命令</button>
+      <b>方式 2 · 桌面端直粘 / Web CLI 安装（免编译）</b>
+      <button type="button" class="demo-btn" data-copy-target="cli-copy">复制链接</button>
     </div>
-    <div class="code-box" id="cli-copy">git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
-dsh plugin --profile default add ./dsh-luban</div>
+    <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-DS/dsh-luban</div>
+    <p style="margin:4px 0 8px;color:#475569;font-size:12px;">
+      • <b>DSH 桌面端</b>：左侧栏「插件 → 添加插件」直接粘贴上方仓库地址点安装（桌面端不要在命令行跑 <code>--profile desktop</code>）。<br/>
+      • <b>DSH Web / CLI</b>：终端执行 <code>dsh plugin --profile web install WeiQiLuo-DS/dsh-luban</code>。
+    </p>
     <div class="qa-item">
       <b>手机下载的 DeepSeek App 能用吗？</b>
       不能。手机 DeepSeek App 仅支持纯聊天，不支持插件与读写本机代码目录。它需要装在电脑端的 DSH 上；装好后可通过内置「手机遥控与远程通知」页面从手机浏览器远程监工、拍板。

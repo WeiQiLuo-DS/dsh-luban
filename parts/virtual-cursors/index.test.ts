@@ -2784,7 +2784,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(cursorEl).toBeDefined();
     expect(cursorEl?.props?.["data-flip"]).toBe("true");
 
-    for (const fileName of ["06-style-dock.js", "07-style-fleet.js", "26-dock.js", "39-fleet-graph.js", "41-fleet-demo.js", "52-neural-links.js", "70-hotswap.js"]) {
+    for (const fileName of ["06-style-dock.js", "07-style-fleet.js", "22-offpeak.js", "26-dock.js", "39-fleet-graph.js", "41-fleet-demo.js", "52-neural-links.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment).not.toMatch(/=>/);
       expect(fragment).not.toMatch(/\bconst\b/);
@@ -2882,5 +2882,39 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(dockModel.wide).toBe(false);
     expect(dockModel.cw).toBeLessThan(388);
     expect(dockModel.ch).toBeLessThanOrEqual(270);
+
+    // Role-aware off-peak UI: Settings mode selector + refresh, Task Board status chip + backlog urgent bypass (no setInterval)
+    internals.store.set({
+      offpeak: {
+        mode: "new-only",
+        status: "peak",
+        msUntilSwitch: 5400000,
+        deferredCount: 1,
+        holidayYear: 2026,
+        holidayCount: 28,
+        schedule: { windows: [{ label: "09:00-12:00" }, { label: "14:00-18:00" }] },
+        errors: [],
+      },
+      tickets: [{ ticketId: "T-0099", nodeId: "sec-1", title: "峰值待派工单", roleId: "worker.dev", column: "backlog" }],
+      ticketsSnapshot: {
+        columns: {
+          backlog: [{ ticketId: "T-0099", nodeId: "sec-1", title: "峰值待派工单", roleId: "worker.dev" }],
+          inProgress: [], inReview: [], done: [],
+        },
+        nodeProgress: {},
+      },
+    });
+    internals.openPanel("workbench.settings", { pinned: true });
+    const settingsTree = tree();
+    expect(find(settingsTree, (n) => n.props?.["data-offpeak-mode"] === "true")?.props?.value).toBe("new-only");
+    expect(find(settingsTree, (n) => n.props?.["data-offpeak-refresh"] === "true")).toBeDefined();
+    expect(textOf(settingsTree)).toContain("09:00-12:00");
+
+    internals.openPanel("task-board", { pinned: true });
+    const boardTree = tree();
+    expect(find(boardTree, (n) => n.props?.["data-offpeak-board-chip"] === "true")).toBeDefined();
+    expect(find(boardTree, (n) => n.props?.["data-urgent-exempt"] === "T-0099")).toBeDefined();
+    expect(textOf(boardTree)).toContain("等谷价×1");
+    expect(setIntervalCalls).toEqual([]);
   });
 });

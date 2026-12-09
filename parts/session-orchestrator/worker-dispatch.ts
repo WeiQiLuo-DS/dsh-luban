@@ -3,11 +3,11 @@ import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
-import type { SessionStateStore } from "./state.ts";
+import { normalizeModel, type RoleModel, type SessionStateStore } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
 import { moveTicketToInProgress, updateTicketMeta } from "./tickets.ts";
 import { messageOf } from "./util.ts";
-import type { ReviewTicket, SessionFailure, SessionRecord, SyncResult } from "./types.ts";
+import type { OffPeakGateHook, ReviewTicket, SessionFailure, SessionRecord, SyncResult } from "./types.ts";
 
 export interface DispatchContext {
   workspaceDir: string;
@@ -23,6 +23,8 @@ export interface DispatchContext {
   getWorkerPrepHooks: () => WorkerPrepHook[];
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   spawnContext: () => SpawnContext;
+  hostModel?: () => RoleModel | undefined;
+  offpeakGate?: OffPeakGateHook;
   save: () => string | undefined;
   announceSpawn: (record: SessionRecord, source: string) => void;
   recordFailure: (failure: SessionFailure) => void;
@@ -146,6 +148,12 @@ export async function dispatchBacklogTicket(
     return;
   }
   const { role, driver, driverId } = target;
+  const effectiveModel = normalizeModel(role.runtime.model) ?? ctx.hostModel?.();
+  const gateCheck = ctx.offpeakGate?.checkTicket(ticket, effectiveModel);
+  if (gateCheck?.deferred) {
+    (result.deferredOffpeak ??= []).push(ticket.ticketId);
+    return;
+  }
   const reuseFrom = ticket.reuseFrom?.trim();
   if (reuseFrom) {
     const prior = reuseFrom === "last"

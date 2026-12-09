@@ -3362,6 +3362,7 @@ var TicketBoard = class {
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : void 0;
     const dependsOn = validateDependsOn(ticketId, input.dependsOn);
     const held = input.hold === true ? true : void 0;
+    const urgent = input.urgent === true ? true : void 0;
     const dir = join12(this.ticketsRoot, "backlog", ticketId);
     const ticketPath = this.rel(join12(dir, "ticket.md"));
     const sliceTitle = typeof input?.title === "string" && input.title.trim() ? input.title.trim() : void 0;
@@ -3386,6 +3387,7 @@ var TicketBoard = class {
       ticketPath,
       ...reuseFrom ? { reuseFrom } : {},
       ...held ? { held } : {},
+      ...urgent ? { urgent } : {},
       ...dependsOn ? { dependsOn } : {}
     };
     mkdirSync7(dir, { recursive: true });
@@ -3409,6 +3411,7 @@ var TicketBoard = class {
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : void 0;
     const dependsOn = validateDependsOn(ticketId, input.dependsOn);
     const held = input.hold === true ? true : void 0;
+    const urgent = input.urgent === true ? true : void 0;
     const dir = join12(this.ticketsRoot, "backlog", ticketId);
     const ticketPath = this.rel(join12(dir, "ticket.md"));
     const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "\u5B8C\u6210\u4FEE\u6539\u540E\u8FD0\u884C\u771F\u5B9E\u6821\u9A8C\u5E76\u8C03 wb_submit \u4EA4\u5377\u3002";
@@ -3439,6 +3442,7 @@ ${note}`] : [],
       quick: true,
       ...reuseFrom ? { reuseFrom } : {},
       ...held ? { held } : {},
+      ...urgent ? { urgent } : {},
       ...dependsOn ? { dependsOn } : {}
     };
     mkdirSync7(dir, { recursive: true });
@@ -3580,6 +3584,7 @@ ${entry}`, "utf8");
           createdAt: meta.createdAt,
           ticketPath: this.rel(join12(itemDir, "ticket.md")),
           ...meta.held ? { held: true } : {},
+          ...meta.urgent ? { urgent: true } : {},
           ...deps?.length ? { dependsOn: deps } : {},
           ...unmet?.length ? { unmetDeps: unmet } : {},
           ...meta.workerSessionId ? { workerSessionId: meta.workerSessionId } : {},
@@ -3679,6 +3684,7 @@ var blueprintBoardMount = (chassis, env) => {
       extraNote: { type: "string", description: "\u53EF\u9009\uFF1A\u9644\u5728\u5DE5\u5355\u672B\u5C3E\u7684\u4E00\u4E24\u53E5\u8865\u5145\u524D\u63D0\u3002" },
       reuseFrom: { type: "string", description: '\u53EF\u9009\uFF1A\u4F20\u524D\u5E8F\u5DE5\u5355\u53F7\uFF08\u5982 T-0001\uFF09\u6216 "last"\uFF0C\u590D\u7528\u70ED\u5907\u6267\u884C\u4EE3\u7406\u539F\u69FD\u4F4D\u4E0E\u4E0A\u4E0B\u6587\u7EED\u8DD1\u65B0\u5206\u652F\u3002' },
       hold: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u6682\u5B58\u8FDB\u5F85\u6D3E\u6C60\uFF0C\u4E0D\u7ACB\u5373\u542F\u52A8\u6267\u884C\u4EE3\u7406\uFF08\u5F85\u4EBA\u7C7B\u5F00\u95F8 release \u540E\u7EDF\u4E00\u542F\u52A8\uFF09\u3002" },
+      urgent: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u6807\u8BB0\u4E3A\u26A1\u6025\u5355\uFF0C\u8C41\u514D\u5CF0\u8C37\u9650\u6D41\u7ACB\u5373\u6D3E\u53D1\u3002" },
       dependsOn: { type: "array", description: "\u53EF\u9009\uFF1A\u524D\u7F6E\u4F9D\u8D56\u5DE5\u5355 ID \u6570\u7EC4\uFF08\u5168\u90E8\u8FDB\u5165 done \u540E\u624D\u81EA\u52A8\u89E3\u9501\u542F\u52A8\uFF09\u3002" },
       ticketId: { type: "string", description: "\u65E2\u6709\u5DE5\u5355\u4E3B\u952E\uFF08release \u53EF\u9009\uFF1Bstart / rework / intervene \u5FC5\u586B\uFF1Bdefer \u53EF\u9009\u5173\u8054\uFF09\u3002" },
       reason: { type: "string", description: "\u9000\u56DE\u8FD4\u5DE5\u539F\u56E0\uFF08rework \u65F6\u5FC5\u586B\uFF09\u3002" },
@@ -3703,6 +3709,7 @@ var blueprintBoardMount = (chassis, env) => {
           extraNote: raw(args, "extraNote") || void 0,
           reuseFrom: optional(args, "reuseFrom"),
           hold: args.hold === true,
+          urgent: args.urgent === true,
           dependsOn: deps,
           actor
         });
@@ -3716,6 +3723,7 @@ var blueprintBoardMount = (chassis, env) => {
           extraNote: raw(args, "extraNote") || void 0,
           reuseFrom: optional(args, "reuseFrom"),
           hold: args.hold === true,
+          urgent: args.urgent === true,
           dependsOn: deps,
           actor
         });
@@ -4441,10 +4449,6 @@ var SessionStateStore = class {
   }
 };
 
-// parts/session-orchestrator/coordinator-wake.ts
-import { existsSync as existsSync16, readdirSync as readdirSync8, statSync as statSync9 } from "node:fs";
-import { join as join16 } from "node:path";
-
 // parts/session-orchestrator/roles.ts
 function uniq3(values) {
   return [...new Set([...values].map((value) => value.trim()).filter(Boolean))];
@@ -4595,6 +4599,15 @@ function moveTicketToInProgress(ticketsRoot, workspaceDir, ticketId) {
   updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
   return true;
 }
+function moveTicketToBacklog(ticketsRoot, workspaceDir, ticketId) {
+  const src = join15(ticketsRoot, "in-progress", ticketId);
+  const dst = join15(ticketsRoot, "backlog", ticketId);
+  if (!existsSync15(src) || existsSync15(dst)) return false;
+  mkdirSync10(dirname8(dst), { recursive: true });
+  renameSync7(src, dst);
+  updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
+  return true;
+}
 function scanColumn(ticketsRoot, workspaceDir, column) {
   const dir = join15(ticketsRoot, column);
   let names;
@@ -4626,6 +4639,7 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
     const slotId = strField(meta, "slotId");
     const isolationDriver = strField(meta, "isolationDriver");
     const held = meta.held === true;
+    const urgent = meta.urgent === true;
     const dependsOn = Array.isArray(meta.dependsOn) ? meta.dependsOn.filter((d) => typeof d === "string" && d.trim().length > 0).map((d) => d.trim()) : void 0;
     tickets.push({
       ticketId: name,
@@ -4635,13 +4649,14 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
       ...title ? { title } : {},
       ...reuseFrom ? { reuseFrom } : {},
       ...held ? { held: true } : {},
+      ...urgent ? { urgent: true } : {},
       ...dependsOn?.length ? { dependsOn } : {},
       ...branch ? { branch } : {},
       ...slotId ? { slotId } : {},
       ...isolationDriver ? { isolationDriver } : {},
       ...workDir ? { workDir } : {},
       ...reviewMtime !== void 0 && (guideMtime === void 0 || reviewMtime >= guideMtime) ? { reviewFresh: true } : {},
-      stamp: column === "backlog" ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${dependsOn?.join(",") ?? ""}` : `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`
+      stamp: column === "backlog" ? `backlog:${mtimeOf(ticketPath)}:${reuseFrom ?? ""}:${held ? "1" : "0"}:${urgent ? "1" : "0"}:${dependsOn?.join(",") ?? ""}` : `${mtimeOf(ticketPath)}:${mtimeOf(guidePath)}`
     });
   }
   return tickets;
@@ -4863,6 +4878,8 @@ async function spawnRoleSession(roleId, tickets, ctx, overrides = {}) {
 }
 
 // parts/session-orchestrator/coordinator-wake.ts
+import { existsSync as existsSync16, readdirSync as readdirSync8, statSync as statSync9 } from "node:fs";
+import { join as join16 } from "node:path";
 var SAFE_TICKET2 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function clip2(text3, max) {
   const flat = text3.replace(/\s+/g, " ").trim();
@@ -5206,6 +5223,12 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     return;
   }
   const { role, driver, driverId } = target;
+  const effectiveModel = normalizeModel(role.runtime.model) ?? ctx.hostModel?.();
+  const gateCheck = ctx.offpeakGate?.checkTicket(ticket, effectiveModel);
+  if (gateCheck?.deferred) {
+    (result.deferredOffpeak ??= []).push(ticket.ticketId);
+    return;
+  }
   const reuseFrom = ticket.reuseFrom?.trim();
   if (reuseFrom) {
     const prior = reuseFrom === "last" ? ctx.store.findLastCompletedWorker(roleId) ?? ctx.store.findLastCompletedWorker() : ctx.store.findWorkerByTicket(reuseFrom);
@@ -5555,10 +5578,12 @@ var SessionOrchestrator = class {
   hostModel;
   hostAttached = false;
   disposed = false;
+  offpeakGate;
   wokenKeys = /* @__PURE__ */ new Set();
   chain = Promise.resolve();
   constructor(options) {
     this.options = options;
+    this.offpeakGate = options.offpeakGate;
     this.store = new SessionStateStore(options.workspaceDir);
     const config = options.config ?? {};
     this.coordinatorRoleId = readString(config, "coordinatorRoleId") ?? "coordinator";
@@ -5747,6 +5772,42 @@ var SessionOrchestrator = class {
     await syncQaReviewTickets(dctx, this.qaState, result);
     return result;
   }
+  setOffPeakGate(gate) {
+    this.offpeakGate = gate;
+  }
+  getHostModel() {
+    return this.hostModel;
+  }
+  listActiveWorkers() {
+    return this.store.busyWorkers().filter(({ binding }) => Boolean(binding.activeTicketId)).map(({ sessionId, binding }) => ({
+      sessionId,
+      roleId: binding.roleId,
+      ticketId: binding.activeTicketId,
+      model: binding.model
+    }));
+  }
+  async steerWorkerSession(sessionId, roleId, message) {
+    const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
+    if ("failure" in target) return;
+    await notifyTickets(target.driver, target.driverId, roleId, sessionId, [], this.spawnTimeoutMs, "steer", "worker", message);
+  }
+  async pauseWorkerTicketForOffPeak(sessionId, roleId, ticketId) {
+    await this.serialized(() => this.store.withLock(async () => {
+      const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
+      if (!("failure" in target)) await target.driver.stop(sessionId).catch(() => {
+      });
+      const binding = this.store.getSession(sessionId);
+      if (binding) {
+        const completed = [...binding.completedTickets ?? []];
+        if (!completed.includes(ticketId)) completed.push(ticketId);
+        this.store.updateSession(sessionId, { status: "idle", activeTicketId: void 0, completedTickets: completed });
+        this.save();
+      }
+      moveTicketToBacklog(this.ticketsRoot, this.options.workspaceDir, ticketId);
+      updateTicketMeta(this.ticketsRoot, this.options.workspaceDir, ticketId, { reuseFrom: ticketId, offpeakPaused: true });
+      this.record("session.bound", { sessionId, roleId, ticketId, offpeakPaused: true }, `\u5CF0\u65F6\u5B89\u5168\u6682\u505C ${ticketId}\uFF0C\u4E0B\u4E2A\u8C37\u65F6\u5C06\u4ECE\u539F\u69FD\u4F4D\u70ED\u7EED\u8DD1`);
+    }));
+  }
   dispatchContext() {
     return {
       workspaceDir: this.options.workspaceDir,
@@ -5762,6 +5823,8 @@ var SessionOrchestrator = class {
       getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
       readHumanMessages: this.options.readHumanMessages,
       spawnContext: () => this.spawnContext(),
+      hostModel: () => this.hostModel,
+      offpeakGate: this.offpeakGate,
       save: () => this.save(),
       announceSpawn: (record, source) => this.announceSpawn(record, source),
       recordFailure: (failure2) => this.recordFailure(failure2)
@@ -5996,6 +6059,646 @@ function createJumpCoordinatorHandler(deps) {
   };
 }
 
+// parts/session-orchestrator/offpeak-gate.ts
+import { existsSync as existsSync21 } from "node:fs";
+import { join as join21 } from "node:path";
+
+// parts/session-orchestrator/offpeak-eval.ts
+var MINUTE_MS = 6e4;
+var DAY_MS = 24 * 60 * MINUTE_MS;
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+function calendarParts(atMs, utcOffsetMin) {
+  const shifted = new Date(atMs + utcOffsetMin * MINUTE_MS);
+  const rawDay = shifted.getUTCDay();
+  const weekday = rawDay === 0 ? 7 : rawDay;
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  return {
+    year,
+    month,
+    day,
+    weekday,
+    minuteOfDay: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
+    dateKey: `${year}-${pad2(month)}-${pad2(day)}`
+  };
+}
+function matchLiveSchedule(model, schedules) {
+  const provider = String(model?.provider || "").trim().toLowerCase();
+  const modelId = String(model?.model || "").trim().toLowerCase();
+  const target = provider || modelId;
+  if (!target || !schedules?.length) return void 0;
+  return schedules.find((s) => {
+    try {
+      return new RegExp(s.providerPattern, "i").test(target);
+    } catch {
+      return false;
+    }
+  });
+}
+function isPeakEligibleModel(model, schedules) {
+  if (matchLiveSchedule(model, schedules)) return true;
+  const provider = String(model?.provider || "").trim().toLowerCase();
+  const modelId = String(model?.model || "").trim().toLowerCase();
+  const target = provider || modelId;
+  return /^deepseek(?:$|[-_])/.test(target);
+}
+function isPeakInstant(atMs, schedule, calendar) {
+  const parts = calendarParts(atMs, schedule.utcOffsetMin);
+  if (schedule.holidaysOffPeak && calendar?.holidays.includes(parts.dateKey)) return false;
+  const isAdjustedWorkday = Boolean(calendar?.adjustedWorkdays.includes(parts.dateKey));
+  const isWeekend = parts.weekday === 6 || parts.weekday === 7;
+  if (isWeekend && schedule.weekendsOffPeak && !isAdjustedWorkday) return false;
+  if (!isAdjustedWorkday && !schedule.peakWeekdays.includes(parts.weekday)) return false;
+  const min = parts.minuteOfDay;
+  return schedule.windows.some(
+    (w) => w.startMin <= w.endMin ? min >= w.startMin && min < w.endMin : min >= w.startMin || min < w.endMin
+  );
+}
+function findNextPhaseChange(atMs, schedule, holidaysByYear) {
+  const nowParts = calendarParts(atMs, schedule.utcOffsetMin);
+  const calNow = holidaysByYear[String(nowParts.year)];
+  const currentPeak = isPeakInstant(atMs, schedule, calNow);
+  const offsetMs = schedule.utcOffsetMin * MINUTE_MS;
+  const midnight = Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day) - offsetMs;
+  const candidates = /* @__PURE__ */ new Set();
+  for (let d = -1; d <= 14; d += 1) {
+    const base = midnight + d * DAY_MS;
+    candidates.add(base);
+    for (const w of schedule.windows) {
+      candidates.add(base + w.startMin * MINUTE_MS);
+      candidates.add(base + w.endMin * MINUTE_MS);
+    }
+  }
+  const sorted = [...candidates].sort((a, b) => a - b);
+  for (const ts of sorted) {
+    if (ts <= atMs + 500) continue;
+    const p = calendarParts(ts, schedule.utcOffsetMin);
+    if (isPeakInstant(ts, schedule, holidaysByYear[String(p.year)]) !== currentPeak) {
+      return { nextSwitchAt: ts, msUntilSwitch: Math.max(0, ts - atMs) };
+    }
+  }
+  return { nextSwitchAt: atMs + 12 * 60 * MINUTE_MS, msUntilSwitch: 12 * 60 * MINUTE_MS };
+}
+function evaluateRoleGate(nowMs, model, cache, config) {
+  if (config.mode === "off") return { status: "off", canDispatch: true };
+  if (!isPeakEligibleModel(model, cache?.schedules)) {
+    return { status: "flat", canDispatch: true };
+  }
+  const schedule = matchLiveSchedule(model, cache?.schedules);
+  if (!schedule || !schedule.windows.length) {
+    return {
+      status: "unavailable",
+      canDispatch: false,
+      reason: "\u5B9E\u65F6\u5CF0\u8C37\u5B9A\u4EF7\u5C1A\u672A\u62C9\u53D6\u6210\u529F\uFF0C\u5DF2\u5B89\u5168\u6682\u7F13\u5CF0\u8C37\u8BA1\u4EF7\u89D2\u8272\u6D3E\u5355\uFF08\u8BF7\u70B9\u5237\u65B0\u6216\u4F7F\u7528\u26A1\u6025\u5355\uFF09"
+    };
+  }
+  const nowParts = calendarParts(nowMs, schedule.utcOffsetMin);
+  const holidaysByYear = cache?.holidaysByYear ?? {};
+  const yearCal = holidaysByYear[String(nowParts.year)];
+  if (schedule.holidaysOffPeak && !yearCal) {
+    return {
+      status: "unavailable",
+      canDispatch: false,
+      schedule,
+      reason: `${nowParts.year} \u5E74\u6CD5\u5B9A\u8282\u5047\u65E5\u5C1A\u672A\u62C9\u53D6\u6210\u529F\uFF0C\u5DF2\u5B89\u5168\u6682\u7F13\u6D3E\u5355\u4EE5\u9632\u8BEF\u5224\u8C03\u4F11/\u8282\u5047\u65E5`
+    };
+  }
+  const peakNow = isPeakInstant(nowMs, schedule, yearCal);
+  const next = findNextPhaseChange(nowMs, schedule, holidaysByYear);
+  if (peakNow) {
+    return {
+      status: "peak",
+      canDispatch: false,
+      schedule,
+      nextSwitchAt: next.nextSwitchAt,
+      msUntilSwitch: next.msUntilSwitch,
+      reason: `\u5F53\u524D\u5904\u4E8E ${schedule.label} \u5CF0\u65F6\uFF0C\u7B49\u5F85\u8FDB\u5165\u8C37\u4EF7\u81EA\u52A8\u5F00\u95F8`
+    };
+  }
+  const bufMs = Math.max(0, config.startBufferSec) * 1e3;
+  if (bufMs > 0) {
+    const prevParts = calendarParts(nowMs - bufMs, schedule.utcOffsetMin);
+    if (isPeakInstant(nowMs - bufMs, schedule, holidaysByYear[String(prevParts.year)])) {
+      const prevChange = findNextPhaseChange(nowMs - bufMs, schedule, holidaysByYear);
+      const readyAt = prevChange.nextSwitchAt + bufMs;
+      return {
+        status: "buffer",
+        canDispatch: false,
+        schedule,
+        nextSwitchAt: readyAt,
+        msUntilSwitch: Math.max(0, readyAt - nowMs),
+        reason: `\u521A\u5207\u5165\u8C37\u4EF7\uFF0C\u9632\u65F6\u949F\u6F02\u79FB\u7F13\u51B2 ${config.startBufferSec} \u79D2\u540E\u5F00\u95F8`
+      };
+    }
+  }
+  return {
+    status: "offpeak",
+    canDispatch: true,
+    schedule,
+    nextSwitchAt: next.nextSwitchAt,
+    msUntilSwitch: next.msUntilSwitch
+  };
+}
+
+// parts/session-orchestrator/offpeak-live.ts
+import { existsSync as existsSync20, mkdirSync as mkdirSync11, readFileSync as readFileSync16, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { dirname as dirname9, join as join20 } from "node:path";
+var DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
+function defaultOffPeakConfig() {
+  return { mode: "off", checkpointMinutes: 5, stopMinutes: 1, startBufferSec: 5 };
+}
+function readJsonSafe(path) {
+  try {
+    return existsSync20(path) ? JSON.parse(readFileSync16(path, "utf8")) : null;
+  } catch {
+    return null;
+  }
+}
+function writeJsonAtomic2(path, data) {
+  mkdirSync11(dirname9(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync9(tmp, `${JSON.stringify(data, null, 2)}
+`, "utf8");
+  renameSync8(tmp, path);
+}
+function loadOffPeakConfig(dshRoot) {
+  const saved = readJsonSafe(join20(dshRoot, "workbench-v2", "offpeak-config.json"));
+  const base = defaultOffPeakConfig();
+  if (!saved || typeof saved !== "object") return base;
+  const mode = saved.mode === "new-only" || saved.mode === "checkpoint" ? saved.mode : "off";
+  const num = (v, fb, min, max) => typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fb;
+  return {
+    mode,
+    checkpointMinutes: num(saved.checkpointMinutes, base.checkpointMinutes, 1, 30),
+    stopMinutes: num(saved.stopMinutes, base.stopMinutes, 0, 15),
+    startBufferSec: num(saved.startBufferSec, base.startBufferSec, 0, 60),
+    ...typeof saved.customPricingUrl === "string" && saved.customPricingUrl.trim() ? { customPricingUrl: saved.customPricingUrl.trim() } : {}
+  };
+}
+function saveOffPeakConfig(dshRoot, cfg) {
+  writeJsonAtomic2(join20(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
+}
+function loadLiveCache(dshRoot) {
+  const raw2 = readJsonSafe(join20(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
+  if (!raw2 || typeof raw2 !== "object" || !Array.isArray(raw2.schedules)) return null;
+  return {
+    fetchedAt: typeof raw2.fetchedAt === "string" ? raw2.fetchedAt : "",
+    schedules: raw2.schedules,
+    holidaysByYear: raw2.holidaysByYear && typeof raw2.holidaysByYear === "object" ? raw2.holidaysByYear : {},
+    errors: Array.isArray(raw2.errors) ? raw2.errors : []
+  };
+}
+function saveLiveCache(dshRoot, cache) {
+  writeJsonAtomic2(join20(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
+}
+function pad22(n) {
+  return String(n).padStart(2, "0");
+}
+function toMinutes(hStr, mStr) {
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 24 || m < 0 || m > 59) return -1;
+  return h * 60 + m;
+}
+function parseDeepSeekPricingHtml(html, sourceUrl, fetchedAt) {
+  if (typeof html !== "string" || !html.trim()) return null;
+  const plain = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ");
+  const clauseMatch = /(?:北京时间|UTC\+8|Mon(?:day)?\s*[-–to]+\s*Fri(?:day)?).{0,180}?(?:高峰时段|peak\s*hours?).{0,220}/i.exec(plain) ?? /(?:高峰时段|peak\s*hours?).{0,220}/i.exec(plain);
+  if (!clauseMatch) return null;
+  const clause = clauseMatch[0];
+  const windows = [];
+  const winRe = /(\d{1,2}):(\d{2})\s*[-–—~至到to]+\s*(\d{1,2}):(\d{2})/gi;
+  let m;
+  while ((m = winRe.exec(clause)) !== null) {
+    const startMin = toMinutes(m[1], m[2]);
+    const endMin = toMinutes(m[3], m[4]);
+    if (startMin >= 0 && endMin >= 0 && startMin !== endMin) {
+      windows.push({ startMin, endMin, label: `${pad22(Number(m[1]))}:${m[2]}-${pad22(Number(m[3]))}:${m[4]}` });
+    }
+  }
+  if (!windows.length) return null;
+  const surround = plain.slice(Math.max(0, clauseMatch.index - 120), clauseMatch.index + 320);
+  const peakWeekdays = /(?:周一[至到-]周五|Mon(?:day)?\s*[-–to]+\s*Fri(?:day)?)/i.test(surround) ? [1, 2, 3, 4, 5] : [1, 2, 3, 4, 5];
+  const holidaysOffPeak = /(?:法定节假日|statutory\s*holidays?)/i.test(surround);
+  const weekendsOffPeak = /(?:周末|weekends?)/i.test(surround) || /空闲时段/.test(surround);
+  let offPeakMultiplier = 0.5;
+  const fold = /(\d(?:\.\d)?)\s*折/.exec(surround);
+  if (fold) offPeakMultiplier = Number(fold[1]) / 10;
+  else if (/一半|50%|half/i.test(surround)) offPeakMultiplier = 0.5;
+  return {
+    id: "deepseek-api",
+    providerPattern: "^deepseek(?:$|[-_])",
+    label: "DeepSeek \u5B98\u7F51\u5B9E\u65F6\u5CF0\u8C37\u4EF7",
+    utcOffsetMin: 480,
+    peakWeekdays,
+    windows,
+    weekendsOffPeak,
+    holidaysOffPeak,
+    offPeakMultiplier,
+    sourceUrl,
+    fetchedAt
+  };
+}
+function parseHolidayPayload(raw2, year, sourceUrl, fetchedAt) {
+  if (!raw2 || typeof raw2 !== "object") return null;
+  const obj = raw2;
+  const holidays = [];
+  const adjustedWorkdays = [];
+  if (Array.isArray(obj.days)) {
+    for (const item of obj.days) {
+      if (!item || typeof item !== "object") continue;
+      const d = item;
+      const date = typeof d.date === "string" ? d.date.trim() : "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (d.isOffDay === true) holidays.push(date);
+      else if (d.isOffDay === false) adjustedWorkdays.push(date);
+    }
+  } else if (obj.code === 0 && obj.holiday && typeof obj.holiday === "object") {
+    for (const val of Object.values(obj.holiday)) {
+      if (!val || typeof val !== "object") continue;
+      const d = val;
+      const date = typeof d.date === "string" ? d.date.trim() : "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (d.holiday === true) holidays.push(date);
+      else if (d.holiday === false) adjustedWorkdays.push(date);
+    }
+  } else {
+    return null;
+  }
+  if (!holidays.length && !adjustedWorkdays.length) return null;
+  return {
+    year,
+    holidays: [...new Set(holidays)].sort(),
+    adjustedWorkdays: [...new Set(adjustedWorkdays)].sort(),
+    sourceUrl,
+    fetchedAt
+  };
+}
+function readLocalCustomSchedules(dshRoot) {
+  const custom = readJsonSafe(join20(dshRoot, "workbench-v2", "offpeak-sources.json"));
+  return Array.isArray(custom?.schedules) ? custom.schedules : [];
+}
+async function fetchText(url, fetchFn) {
+  const res = await fetchFn(url, {
+    headers: { "user-agent": "dsh-luban-offpeak/1.0" },
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(8e3) : void 0
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} (${url})`);
+  return await res.text();
+}
+async function fetchLiveOffPeakData(opts) {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const fetchedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const pricingUrl = opts.customPricingUrl || DEFAULT_DEEPSEEK_PRICING_URL;
+  const errors = [];
+  const schedules = [];
+  try {
+    const html = await fetchText(pricingUrl, fetchFn);
+    const parsed = parseDeepSeekPricingHtml(html, pricingUrl, fetchedAt);
+    if (parsed) schedules.push(parsed);
+    else errors.push(`\u672A\u80FD\u4ECE\u5B98\u7F51\u5B9A\u4EF7\u9875\u89E3\u6790\u5CF0\u8C37\u65F6\u6BB5\uFF1A${pricingUrl}`);
+  } catch (err) {
+    errors.push(`\u62C9\u53D6\u5B9A\u4EF7\u9875\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`);
+  }
+  for (const extra of readLocalCustomSchedules(opts.dshRoot)) {
+    if (extra && !schedules.some((s) => s.id === extra.id)) schedules.push(extra);
+  }
+  if (!schedules.length && opts.previous?.schedules?.length) {
+    schedules.push(...opts.previous.schedules);
+  }
+  const holidaysByYear = { ...opts.previous?.holidaysByYear ?? {} };
+  for (const year of [...new Set(opts.years)]) {
+    const candidates = [
+      `https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/${year}.json`,
+      `https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/${year}.json`,
+      `https://timor.tech/api/holiday/year/${year}`
+    ];
+    let loaded = null;
+    const yearErrs = [];
+    for (const url of candidates) {
+      try {
+        const raw2 = JSON.parse(await fetchText(url, fetchFn));
+        const cal = parseHolidayPayload(raw2, year, url, fetchedAt);
+        if (cal) {
+          loaded = cal;
+          break;
+        }
+        yearErrs.push(`${url}: \u683C\u5F0F\u4E0D\u53EF\u8BC6\u522B`);
+      } catch (err) {
+        yearErrs.push(`${url}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (loaded) holidaysByYear[String(year)] = loaded;
+    else errors.push(`${year} \u5E74\u6CD5\u5B9A\u8282\u5047\u65E5\u6293\u53D6\u5931\u8D25\uFF08${yearErrs.join("; ")}\uFF09`);
+  }
+  const next = {
+    fetchedAt: schedules.length ? fetchedAt : opts.previous?.fetchedAt || "",
+    schedules,
+    holidaysByYear,
+    errors
+  };
+  saveLiveCache(opts.dshRoot, next);
+  return next;
+}
+
+// parts/session-orchestrator/offpeak-gate.ts
+var PRICING_TTL_MS = 6 * 36e5;
+var HOLIDAY_TTL_MS = 24 * 36e5;
+var OffPeakGate = class {
+  deps;
+  now;
+  config;
+  liveCache;
+  refreshPromise = null;
+  deferredIds = /* @__PURE__ */ new Set();
+  checkpointed = /* @__PURE__ */ new Set();
+  timer = null;
+  disposed = false;
+  constructor(deps) {
+    this.deps = deps;
+    this.now = deps.nowFn ?? Date.now;
+    this.config = loadOffPeakConfig(deps.dshRoot);
+    this.liveCache = loadLiveCache(deps.dshRoot);
+    if (this.config.mode !== "off") {
+      this.rearmTimer();
+      if (this.isStale()) void this.refresh(false).catch(() => {
+      });
+    }
+  }
+  currentYear(ms = this.now()) {
+    return new Date(ms + 480 * 6e4).getUTCFullYear();
+  }
+  isStale(ms = this.now()) {
+    if (!this.liveCache?.schedules.length || !this.liveCache.fetchedAt) return true;
+    const fetchedMs = Date.parse(this.liveCache.fetchedAt);
+    if (!Number.isFinite(fetchedMs) || ms - fetchedMs > PRICING_TTL_MS) return true;
+    const cal = this.liveCache.holidaysByYear[String(this.currentYear(ms))];
+    if (!cal || !cal.fetchedAt) return true;
+    const calMs = Date.parse(cal.fetchedAt);
+    return !Number.isFinite(calMs) || ms - calMs > HOLIDAY_TTL_MS;
+  }
+  refresh(force = false) {
+    if (this.refreshPromise) return this.refreshPromise;
+    if (!force && !this.isStale() && this.liveCache) return Promise.resolve(this.liveCache);
+    const yr = this.currentYear();
+    this.refreshPromise = fetchLiveOffPeakData({
+      dshRoot: this.deps.dshRoot,
+      years: [yr],
+      fetchFn: this.deps.fetchFn,
+      customPricingUrl: this.config.customPricingUrl,
+      previous: this.liveCache
+    }).then((cache) => {
+      this.liveCache = cache;
+      this.rearmTimer();
+      this.emitState();
+      const evalRes = evaluateRoleGate(this.now(), this.deps.getRoleModel(this.deps.workerRoleId), this.liveCache, this.config);
+      if (evalRes.canDispatch && this.deferredIds.size > 0) void this.deps.onWakeSync().catch(() => {
+      });
+      return cache;
+    }).finally(() => {
+      this.refreshPromise = null;
+    });
+    return this.refreshPromise;
+  }
+  checkTicket(ticket, roleModel) {
+    if (this.config.mode === "off" || ticket.urgent === true) {
+      this.deferredIds.delete(ticket.ticketId);
+      return { deferred: false };
+    }
+    if (this.isStale()) void this.refresh(false).catch(() => {
+    });
+    const evalRes = evaluateRoleGate(this.now(), roleModel, this.liveCache, this.config);
+    if (evalRes.canDispatch) {
+      this.deferredIds.delete(ticket.ticketId);
+      this.rearmTimer();
+      return { deferred: false };
+    }
+    this.deferredIds.add(ticket.ticketId);
+    this.rearmTimer();
+    this.emitState();
+    return { deferred: true, reason: evalRes.reason, nextSwitchAt: evalRes.nextSwitchAt };
+  }
+  emitState() {
+    try {
+      this.deps.emit?.("offpeak.updated", this.getSnapshot());
+    } catch {
+    }
+  }
+  clearTimer() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+  rearmTimer() {
+    this.clearTimer();
+    if (this.disposed || this.config.mode === "off") return;
+    const ms = this.now();
+    const ev = evaluateRoleGate(ms, this.deps.getRoleModel(this.deps.workerRoleId), this.liveCache, this.config);
+    if (!ev.nextSwitchAt) return;
+    if (ev.status === "peak" || ev.status === "buffer") {
+      const targetAt = ev.status === "peak" ? ev.nextSwitchAt + Math.max(0, this.config.startBufferSec) * 1e3 : ev.nextSwitchAt;
+      this.scheduleAt(targetAt, () => {
+        this.checkpointed.clear();
+        this.deferredIds.clear();
+        this.emitState();
+        void this.deps.onWakeSync().catch(() => {
+        });
+        this.rearmTimer();
+      });
+      return;
+    }
+    if (ev.status === "offpeak" && this.config.mode === "checkpoint") {
+      const steerAt = ev.nextSwitchAt - this.config.checkpointMinutes * 6e4;
+      const stopAt = ev.nextSwitchAt - this.config.stopMinutes * 6e4;
+      if (ms < steerAt) {
+        this.scheduleAt(steerAt, () => {
+          void this.runCheckpointSteer().finally(() => this.rearmTimer());
+        });
+      } else if (ms < stopAt) {
+        void this.runCheckpointSteer();
+        this.scheduleAt(stopAt, () => {
+          void this.runPeakStop().finally(() => this.rearmTimer());
+        });
+      } else {
+        void this.runPeakStop();
+        this.scheduleAt(ev.nextSwitchAt + 1e3, () => this.rearmTimer());
+      }
+    }
+  }
+  scheduleAt(targetMs, fn) {
+    const delay = Math.max(50, Math.min(targetMs - this.now(), 24 * 36e5));
+    this.timer = setTimeout(() => {
+      if (!this.disposed) fn();
+    }, delay);
+    this.timer.unref?.();
+  }
+  async runCheckpointSteer() {
+    const steered = [];
+    if (this.config.mode !== "checkpoint") return steered;
+    for (const w of this.deps.getActiveWorkers()) {
+      const located = locateTicketDir(this.deps.ticketsRoot, w.ticketId);
+      if (!located || located.column !== "in-progress") continue;
+      const meta = readTicketMetaRecord(located.dir);
+      if (meta.urgent === true) continue;
+      const effModel = w.model ?? this.deps.getRoleModel(w.roleId);
+      const ev = evaluateRoleGate(this.now(), effModel, this.liveCache, this.config);
+      if (ev.status === "flat") continue;
+      const key = `${w.sessionId}:${w.ticketId}`;
+      if (this.checkpointed.has(key)) continue;
+      this.checkpointed.add(key);
+      const msg = `[\u5CF0\u8C37\u5B88\u536B\xB7\u5CF0\u524D\u5B58\u6863] \u5373\u5C06\u8FDB\u5165\u5CF0\u4EF7\u65F6\u6BB5\uFF0C\u8BF7\u7ACB\u5373\u505C\u6B62\u5F00\u542F\u65B0\u5927\u5757\u6539\u9020\uFF1A\u628A\u5F53\u524D\u5B8C\u6210\u60C5\u51B5\u3001\u5DF2\u6539\u6587\u4EF6\u3001\u963B\u585E\u70B9\u4E0E\u4E0B\u4E00\u6B65\u6E05\u5355\u5199\u5165\u672C\u5DE5\u5355 ticket.md \u5E76\u5728\u5F53\u524D\u9694\u79BB\u5DE5\u4F5C\u533A\u4FDD\u7559\u5DE5\u4F5C\u6811\u6539\u52A8\uFF1B\u7A0D\u540E\u5C06\u6682\u505C\u5E76\u7B49\u4E0B\u6B21\u8C37\u4EF7\u540C\u69FD\u7EED\u8DD1\u3002`;
+      await this.deps.steerWorker(w.sessionId, w.roleId, msg);
+      steered.push(w.ticketId);
+      try {
+        this.deps.timeline.append({
+          kind: "system",
+          topic: w.ticketId,
+          actor: "offpeak-gate",
+          summary: `\u5CF0\u524D\u5B58\u6863\u63D0\u9192\uFF1A\u5DF2\u5411 ${w.roleId} (${w.ticketId}) \u63A8\u9001\u8FDB\u5EA6\u6301\u4E45\u5316\u6307\u4EE4`
+        });
+      } catch {
+      }
+    }
+    return steered;
+  }
+  async runPeakStop() {
+    const paused = [];
+    if (this.config.mode !== "checkpoint") return paused;
+    for (const w of this.deps.getActiveWorkers()) {
+      const located = locateTicketDir(this.deps.ticketsRoot, w.ticketId);
+      if (!located || located.column !== "in-progress") continue;
+      const meta = readTicketMetaRecord(located.dir);
+      if (meta.urgent === true) continue;
+      const effModel = w.model ?? this.deps.getRoleModel(w.roleId);
+      const ev = evaluateRoleGate(this.now(), effModel, this.liveCache, this.config);
+      if (ev.status === "flat") continue;
+      await this.deps.stopWorkerForOffPeak(w.sessionId, w.roleId, w.ticketId);
+      this.deferredIds.add(w.ticketId);
+      paused.push(w.ticketId);
+    }
+    if (paused.length) this.emitState();
+    return paused;
+  }
+  async configure(patch) {
+    const prevMode = this.config.mode;
+    const nextMode = patch.mode === "new-only" || patch.mode === "checkpoint" || patch.mode === "off" ? patch.mode : this.config.mode;
+    const clampInt = (v, fb, min, max) => typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fb;
+    this.config = {
+      mode: nextMode,
+      checkpointMinutes: clampInt(patch.checkpointMinutes, this.config.checkpointMinutes, 1, 30),
+      stopMinutes: clampInt(patch.stopMinutes, this.config.stopMinutes, 0, 15),
+      startBufferSec: clampInt(patch.startBufferSec, this.config.startBufferSec, 0, 60),
+      ...typeof patch.customPricingUrl === "string" && patch.customPricingUrl.trim() ? { customPricingUrl: patch.customPricingUrl.trim() } : this.config.customPricingUrl ? { customPricingUrl: this.config.customPricingUrl } : {}
+    };
+    saveOffPeakConfig(this.deps.dshRoot, this.config);
+    if (this.config.mode !== "off" && this.isStale()) {
+      await this.refresh(false).catch(() => {
+      });
+    }
+    if (this.config.mode === "off") this.deferredIds.clear();
+    this.rearmTimer();
+    this.emitState();
+    if (prevMode !== this.config.mode && this.config.mode === "off" || this.deferredIds.size > 0) {
+      await this.deps.onWakeSync().catch(() => {
+      });
+    }
+    return this.getSnapshot();
+  }
+  getSnapshot() {
+    const ms = this.now();
+    const yr = this.currentYear(ms);
+    const workerModel = this.deps.getRoleModel(this.deps.workerRoleId);
+    const ev = evaluateRoleGate(ms, workerModel, this.liveCache, this.config);
+    const yearCal = this.liveCache?.holidaysByYear[String(yr)];
+    const deferredIds = [...this.deferredIds].filter((id) => existsSync21(join21(this.deps.ticketsRoot, "backlog", id)));
+    return {
+      mode: this.config.mode,
+      status: ev.status,
+      canDispatch: ev.canDispatch,
+      ...ev.reason ? { reason: ev.reason } : {},
+      ...ev.nextSwitchAt ? { nextSwitchAt: ev.nextSwitchAt } : {},
+      ...ev.msUntilSwitch !== void 0 ? { msUntilSwitch: ev.msUntilSwitch } : {},
+      checkpointMinutes: this.config.checkpointMinutes,
+      stopMinutes: this.config.stopMinutes,
+      startBufferSec: this.config.startBufferSec,
+      deferredIds,
+      deferredCount: deferredIds.length,
+      workerModel: workerModel ?? null,
+      schedule: ev.schedule ?? this.liveCache?.schedules[0] ?? null,
+      holidayYear: yr,
+      holidayCount: yearCal ? yearCal.holidays.length : 0,
+      holidaySource: yearCal?.sourceUrl ?? null,
+      fetchedAt: this.liveCache?.fetchedAt || null,
+      errors: this.liveCache?.errors ?? [],
+      refreshing: this.refreshPromise !== null
+    };
+  }
+  createRouteHandler() {
+    return async ({ req, res }) => {
+      const httpReq = req;
+      const httpRes = res;
+      const send = (status, data) => {
+        httpRes.statusCode = status;
+        httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
+        httpRes.setHeader?.("cache-control", "no-store");
+        httpRes.end?.(JSON.stringify(data));
+      };
+      if ((httpReq.method || "GET").toUpperCase() === "GET") {
+        if (this.config.mode !== "off" && this.isStale()) void this.refresh(false).catch(() => {
+        });
+        send(200, this.getSnapshot());
+        return;
+      }
+      let body = {};
+      if (httpReq.body && typeof httpReq.body === "object" && !Array.isArray(httpReq.body)) {
+        body = httpReq.body;
+      } else if (typeof httpReq[Symbol.asyncIterator] === "function") {
+        const chunks = [];
+        for await (const c of httpReq) {
+          chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+        }
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        } catch {
+          send(400, { error: "\u975E\u6CD5 JSON" });
+          return;
+        }
+      }
+      const action = typeof body.action === "string" ? body.action.trim() : "configure";
+      if (action === "refresh") {
+        await this.refresh(true);
+        send(200, { ok: true, offpeak: this.getSnapshot() });
+        return;
+      }
+      if (action === "exempt") {
+        const ticketId = typeof body.ticketId === "string" ? body.ticketId.trim() : "";
+        if (!ticketId) {
+          send(400, { error: "\u7F3A\u5C11 ticketId" });
+          return;
+        }
+        const urgent = body.urgent !== false;
+        updateTicketMeta(this.deps.ticketsRoot, this.deps.workspaceDir, ticketId, { urgent });
+        if (urgent) this.deferredIds.delete(ticketId);
+        this.emitState();
+        await this.deps.onWakeSync().catch(() => {
+        });
+        send(200, { ok: true, ticketId, urgent, offpeak: this.getSnapshot() });
+        return;
+      }
+      const offpeak = await this.configure(body);
+      send(200, { ok: true, offpeak });
+    };
+  }
+  dispose() {
+    this.disposed = true;
+    this.clearTimer();
+  }
+};
+
 // parts/session-orchestrator/index.ts
 var ORCHESTRATOR_KEY = Symbol.for("dsh-workbench-v2.session-orchestrator.engine");
 function injectedSessionId(config) {
@@ -6049,6 +6752,26 @@ var mount = (chassis, env) => {
     { kind: "exact" }
   );
   const workerRoleId = typeof env.config.workerRoleId === "string" && env.config.workerRoleId.trim() ? env.config.workerRoleId.trim() : "worker.dev";
+  const configuredTickets = typeof env.config.ticketsRoot === "string" && env.config.ticketsRoot.trim() ? env.config.ticketsRoot.trim() : resolveTicketsRoot(env.workspaceDir);
+  const gate = new OffPeakGate({
+    workspaceDir: env.workspaceDir,
+    dshRoot: resolveDshRoot(),
+    ticketsRoot: configuredTickets,
+    workerRoleId,
+    getRoleModel: (roleId) => {
+      const resolved = resolveRoleInheritance(roleId, chassis.getRoles());
+      return normalizeModel(resolved?.runtime.model) ?? engine.getHostModel();
+    },
+    getActiveWorkers: () => engine.listActiveWorkers(),
+    steerWorker: (sid, rid, msg) => engine.steerWorkerSession(sid, rid, msg),
+    stopWorkerForOffPeak: (sid, rid, tid) => engine.pauseWorkerTicketForOffPeak(sid, rid, tid),
+    onWakeSync: () => engine.sync(),
+    emit: (event, payload) => chassis.emit(event, payload),
+    timeline: chassis.timeline
+  });
+  engine.setOffPeakGate(gate);
+  chassis.contributeState?.("offpeak", () => gate.getSnapshot());
+  chassis.registerRoute?.("/offpeak", gate.createRouteHandler(), { kind: "exact" });
   const offs = [
     chassis.on("ticket.dispatched", () => {
       void engine.sync().catch(() => {
@@ -6110,6 +6833,7 @@ var mount = (chassis, env) => {
     "abort",
     () => {
       for (const off of offs) off();
+      gate.dispose();
       engine.dispose();
       const carrier = chassis;
       if (carrier[ORCHESTRATOR_KEY] === engine) delete carrier[ORCHESTRATOR_KEY];
@@ -6127,21 +6851,22 @@ var sessionOrchestratorPart = {
     "orchestrator:sessions",
     "driver:dsh-session",
     "orchestrator:lazy-qa",
-    "route:/jump-coordinator"
+    "route:/jump-coordinator",
+    "route:/offpeak"
   ],
   standalone: true,
   mount
 };
 
 // parts/dropin-parts/index.ts
-import { existsSync as existsSync21, readdirSync as readdirSync9, readFileSync as readFileSync16, statSync as statSync10, watch } from "node:fs";
-import { basename as basename6, dirname as dirname9, extname as extname3, join as join21, resolve as resolve10 } from "node:path";
+import { existsSync as existsSync23, readdirSync as readdirSync9, readFileSync as readFileSync17, statSync as statSync10, watch } from "node:fs";
+import { basename as basename6, dirname as dirname10, extname as extname3, join as join23, resolve as resolve10 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // parts/dropin-parts/loader-helpers.ts
 import { spawn as spawn4 } from "node:child_process";
-import { existsSync as existsSync20, mkdirSync as mkdirSync11, writeFileSync as writeFileSync9 } from "node:fs";
-import { basename as basename5, extname as extname2, join as join20 } from "node:path";
+import { existsSync as existsSync22, mkdirSync as mkdirSync12, writeFileSync as writeFileSync10 } from "node:fs";
+import { basename as basename5, extname as extname2, join as join22 } from "node:path";
 var VALID_PARAM_TYPES = /* @__PURE__ */ new Set(["string", "number", "boolean", "object", "array"]);
 var VALID_ROLES = /* @__PURE__ */ new Set(["coordinator", "worker", "qa"]);
 var MAX_PY_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -6184,12 +6909,12 @@ def run(args, ctx):
     return {"expr": expr, "result": eval(expr, {"__builtins__": {}}, {})}
 `;
 function seedDropinExamples(targetDir) {
-  mkdirSync11(targetDir, { recursive: true });
+  mkdirSync12(targetDir, { recursive: true });
   const created = [];
   for (const [file, content] of [["_example.mjs", EXAMPLE_MJS], ["_example.py", EXAMPLE_PY]]) {
-    const dest = join20(targetDir, file);
-    if (!existsSync20(dest)) {
-      writeFileSync9(dest, content, "utf8");
+    const dest = join22(targetDir, file);
+    if (!existsSync22(dest)) {
+      writeFileSync10(dest, content, "utf8");
       created.push(dest);
     }
   }
@@ -6299,7 +7024,7 @@ function resolveDropinDirs(env) {
   if (Array.isArray(configured)) {
     return configured.filter((d) => typeof d === "string" && d.trim().length > 0);
   }
-  return [join21(env.workspaceDir, ".workbench", "parts"), join21(env.homeDir, "parts")];
+  return [join23(env.workspaceDir, ".workbench", "parts"), join23(env.homeDir, "parts")];
 }
 function getDropinRegistry(chassis) {
   return chassis[DROPIN_KEY];
@@ -6307,13 +7032,13 @@ function getDropinRegistry(chassis) {
 function nearestExistingDir(target) {
   let cur = resolve10(target);
   while (true) {
-    if (existsSync21(cur)) {
+    if (existsSync23(cur)) {
       try {
         if (statSync10(cur).isDirectory()) return cur;
       } catch {
       }
     }
-    const parent = dirname9(cur);
+    const parent = dirname10(cur);
     if (parent === cur) return null;
     cur = parent;
   }
@@ -6323,7 +7048,7 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
   const base = basename6(filePath);
   if (base.startsWith("_") || base.startsWith(".") || base.includes(".test.")) return null;
   if (ext === ".py") {
-    const header = parsePythonDropinHeader(filePath, readFileSync16(filePath, "utf8"));
+    const header = parsePythonDropinHeader(filePath, readFileSync17(filePath, "utf8"));
     if (!header) return null;
     const meta = {
       id: header.id,
@@ -6398,7 +7123,7 @@ var dropinPartsPart = {
       let changed = false;
       const seenFiles = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        if (!existsSync21(dir)) continue;
+        if (!existsSync23(dir)) continue;
         let entries;
         try {
           entries = readdirSync9(dir).sort((a, b) => a.localeCompare(b));
@@ -6406,7 +7131,7 @@ var dropinPartsPart = {
           continue;
         }
         for (const name of entries) {
-          const full = join21(dir, name);
+          const full = join23(dir, name);
           try {
             const st = statSync10(full);
             if (!st.isFile()) continue;
@@ -6453,7 +7178,7 @@ var dropinPartsPart = {
       if (chassis.signal.aborted) return;
       const desired = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        const target = existsSync21(dir) ? resolve10(dir) : nearestExistingDir(dir);
+        const target = existsSync23(dir) ? resolve10(dir) : nearestExistingDir(dir);
         if (target) desired.add(target);
       }
       for (const [watched, w] of [...watchersByDir.entries()]) {
@@ -6503,9 +7228,9 @@ var dropinPartsPart = {
 
 // parts/execution-guard/index.ts
 import { execFile as execFile2 } from "node:child_process";
-import { existsSync as existsSync22, mkdtempSync, readFileSync as readFileSync17, realpathSync as realpathSync2, rmSync as rmSync5, writeFileSync as writeFileSync10 } from "node:fs";
+import { existsSync as existsSync24, mkdtempSync, readFileSync as readFileSync18, realpathSync as realpathSync2, rmSync as rmSync5, writeFileSync as writeFileSync11 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
-import { extname as extname4, isAbsolute as isAbsolute7, join as join22, normalize, relative as relative7, resolve as resolve11 } from "node:path";
+import { extname as extname4, isAbsolute as isAbsolute7, join as join24, normalize, relative as relative7, resolve as resolve11 } from "node:path";
 var GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "powershell", "shell", "ops_bash", "run_command", "exec", "exec_command", "terminal"]);
 var WRITE_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "write_file", "edit_file", "create_file", "apply_patch", "multi_edit", "ops_write"]);
@@ -6531,7 +7256,7 @@ function isInside(target, base) {
 function isAllowedQaPath(rawTarget, wsRoot) {
   const tempRoot = resolve11(tmpdir3());
   const candidates = [isAbsolute7(rawTarget) ? resolve11(rawTarget) : resolve11(wsRoot, rawTarget)];
-  if (existsSync22(candidates[0])) {
+  if (existsSync24(candidates[0])) {
     try {
       candidates.push(realpathSync2(candidates[0]));
     } catch {
@@ -6585,7 +7310,7 @@ async function checkSyntaxBeforeWrite(toolName, args) {
   else if (typeof args.Content === "string") content = args.Content;
   else if (typeof args.old_string === "string" && typeof args.new_string === "string") {
     try {
-      const before = readFileSync17(fp, "utf8");
+      const before = readFileSync18(fp, "utf8");
       if (!before.includes(args.old_string)) return null;
       content = args.replace_all === true ? before.split(args.old_string).join(args.new_string) : before.replace(args.old_string, () => args.new_string);
     } catch {
@@ -6601,10 +7326,10 @@ async function checkSyntaxBeforeWrite(toolName, args) {
       return `JSON \u8BED\u6CD5\u9519\u8BEF\uFF1A${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  const dir = mkdtempSync(join22(tmpdir3(), "wb-syntax-"));
-  const file = join22(dir, `check${ext}`);
+  const dir = mkdtempSync(join24(tmpdir3(), "wb-syntax-"));
+  const file = join24(dir, `check${ext}`);
   try {
-    writeFileSync10(file, content, "utf8");
+    writeFileSync11(file, content, "utf8");
     if (ext === ".py") return await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file]);
     return await runCheck(process.execPath, ["--check", file], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
   } finally {
@@ -7549,28 +8274,28 @@ var virtualCursorsPart = {
 };
 
 // parts/external-router/index.ts
-import { existsSync as existsSync27, readFileSync as readFileSync20 } from "node:fs";
-import { join as join26 } from "node:path";
+import { existsSync as existsSync29, readFileSync as readFileSync21 } from "node:fs";
+import { join as join28 } from "node:path";
 
 // parts/external-router/acp-client.ts
 import { spawn as spawn5 } from "node:child_process";
-import { existsSync as existsSync26 } from "node:fs";
-import { join as join25 } from "node:path";
+import { existsSync as existsSync28 } from "node:fs";
+import { join as join27 } from "node:path";
 import { createInterface } from "node:readline";
 
 // parts/external-router/acp-permissions.ts
-import { existsSync as existsSync25, mkdirSync as mkdirSync13, readFileSync as readFileSync19, renameSync as renameSync9, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname11, resolve as resolve12 } from "node:path";
+import { existsSync as existsSync27, mkdirSync as mkdirSync14, readFileSync as readFileSync20, renameSync as renameSync10, writeFileSync as writeFileSync13 } from "node:fs";
+import { dirname as dirname12, resolve as resolve12 } from "node:path";
 
 // parts/external-router/profiles.ts
-import { existsSync as existsSync24 } from "node:fs";
+import { existsSync as existsSync26 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join24 } from "node:path";
+import { join as join26 } from "node:path";
 
 // parts/external-router/model-cache.ts
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync23, mkdirSync as mkdirSync12, readFileSync as readFileSync18, renameSync as renameSync8, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname10, join as join23 } from "node:path";
+import { existsSync as existsSync25, mkdirSync as mkdirSync13, readFileSync as readFileSync19, renameSync as renameSync9, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname11, join as join25 } from "node:path";
 import { promisify } from "node:util";
 
 // parts/external-router/proxy-env.ts
@@ -7728,11 +8453,11 @@ function initModelCache(homeDir) {
   const resolvedHome = resolveWorkbenchHome(homeDir);
   const existing = storesByHome.get(resolvedHome);
   if (existing) return existing;
-  const filePath = join23(resolvedHome, "acp-models.json");
+  const filePath = join25(resolvedHome, "acp-models.json");
   let loaded = {};
-  if (existsSync23(filePath)) {
+  if (existsSync25(filePath)) {
     try {
-      const raw2 = JSON.parse(readFileSync18(filePath, "utf8"));
+      const raw2 = JSON.parse(readFileSync19(filePath, "utf8"));
       if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) loaded = raw2;
     } catch {
     }
@@ -7742,11 +8467,11 @@ function initModelCache(homeDir) {
 }
 function writeModelStore(resolvedHome, store) {
   try {
-    const filePath = join23(resolvedHome, "acp-models.json");
-    mkdirSync12(dirname10(filePath), { recursive: true });
+    const filePath = join25(resolvedHome, "acp-models.json");
+    mkdirSync13(dirname11(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync11(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
-    renameSync8(tmp, filePath);
+    writeFileSync12(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
+    renameSync9(tmp, filePath);
   } catch {
   }
 }
@@ -7842,62 +8567,62 @@ function findOnPath(names) {
     const trimmed = dir.trim();
     if (!trimmed) continue;
     for (const name of names) {
-      const candidate = join24(trimmed, name);
-      if (existsSync24(candidate)) return candidate;
+      const candidate = join26(trimmed, name);
+      if (existsSync26(candidate)) return candidate;
     }
   }
   return null;
 }
 function resolveCliBinary(envVar, pathNames, winCandidates, unixCandidates) {
   const envBin = process.env[envVar]?.trim();
-  if (envBin && existsSync24(envBin)) return envBin;
+  if (envBin && existsSync26(envBin)) return envBin;
   const candidates = process.platform === "win32" ? winCandidates : unixCandidates;
   for (const c of candidates) {
-    if (existsSync24(c)) return c;
+    if (existsSync26(c)) return c;
   }
   return findOnPath(pathNames);
 }
 function resolveAgyBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join24(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join24(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join26(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join26(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_AGY_BIN",
     process.platform === "win32" ? ["agy.exe", "agy.cmd"] : ["agy"],
     [
-      join24(localApp, "agy", "bin", "agy.exe"),
-      join24(localApp, "Programs", "agy", "agy.exe"),
-      join24(home, ".local", "bin", "agy.exe"),
-      join24(appData, "npm", "agy.cmd")
+      join26(localApp, "agy", "bin", "agy.exe"),
+      join26(localApp, "Programs", "agy", "agy.exe"),
+      join26(home, ".local", "bin", "agy.exe"),
+      join26(appData, "npm", "agy.cmd")
     ],
     [
-      join24(home, ".local", "bin", "agy"),
+      join26(home, ".local", "bin", "agy"),
       "/opt/homebrew/bin/agy",
       "/usr/local/bin/agy",
-      join24(home, ".npm-global", "bin", "agy")
+      join26(home, ".npm-global", "bin", "agy")
     ]
   );
 }
 function resolveClaudeBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join24(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join24(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join26(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join26(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_CLAUDE_BIN",
     process.platform === "win32" ? ["claude-agent-acp.cmd", "claude.exe", "claude.cmd"] : ["claude-agent-acp", "claude"],
     [
-      join24(appData, "npm", "claude-agent-acp.cmd"),
-      join24(appData, "npm", "claude.cmd"),
-      join24(appData, "npm", "claude.exe"),
-      join24(home, ".local", "bin", "claude.exe"),
-      join24(localApp, "Programs", "claude", "claude.exe")
+      join26(appData, "npm", "claude-agent-acp.cmd"),
+      join26(appData, "npm", "claude.cmd"),
+      join26(appData, "npm", "claude.exe"),
+      join26(home, ".local", "bin", "claude.exe"),
+      join26(localApp, "Programs", "claude", "claude.exe")
     ],
     [
-      join24(home, ".local", "bin", "claude-agent-acp"),
-      join24(home, ".local", "bin", "claude"),
+      join26(home, ".local", "bin", "claude-agent-acp"),
+      join26(home, ".local", "bin", "claude"),
       "/opt/homebrew/bin/claude",
       "/usr/local/bin/claude",
-      join24(home, ".npm-global", "bin", "claude")
+      join26(home, ".npm-global", "bin", "claude")
     ]
   );
 }
@@ -7980,9 +8705,9 @@ var SAFE_AUTO_TOOLS = /* @__PURE__ */ new Set([
 ]);
 var WRITE_EDIT_TOOL_RE = /^(?:write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|create_file|delete_file|remove_file|write|edit|patch|notebook_edit)$/i;
 function readSessionMap(storePath) {
-  if (!storePath || !existsSync25(storePath)) return {};
+  if (!storePath || !existsSync27(storePath)) return {};
   try {
-    const raw2 = JSON.parse(readFileSync19(storePath, "utf8"));
+    const raw2 = JSON.parse(readFileSync20(storePath, "utf8"));
     return raw2 && typeof raw2 === "object" && !Array.isArray(raw2) ? raw2 : {};
   } catch {
     return {};
@@ -7990,10 +8715,10 @@ function readSessionMap(storePath) {
 }
 function writeSessionMap(storePath, data) {
   try {
-    mkdirSync13(dirname11(storePath), { recursive: true });
+    mkdirSync14(dirname12(storePath), { recursive: true });
     const tmp = `${storePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync12(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-    renameSync9(tmp, storePath);
+    writeFileSync13(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+    renameSync10(tmp, storePath);
   } catch {
   }
 }
@@ -8265,7 +8990,7 @@ var AcpSessionPool = class {
     this.bridgeScriptPath = bridgeScriptPath;
     this.requestApproval = requestApproval;
     this.homeDir = homeDir;
-    this.storePath = join25(this.homeDir, "external-acp-sessions.json");
+    this.storePath = join27(this.homeDir, "external-acp-sessions.json");
     this.savedIds = readSessionMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 6e4);
     this.reaper.unref?.();
@@ -8361,7 +9086,7 @@ ${err.message}`).slice(-1500);
     });
   }
   buildMcpServers(profile, cwd, apiBase) {
-    if (profile.wireWorkbenchMcp === false || !this.bridgeScriptPath || !existsSync26(this.bridgeScriptPath)) return [];
+    if (profile.wireWorkbenchMcp === false || !this.bridgeScriptPath || !existsSync28(this.bridgeScriptPath)) return [];
     const env = [
       { name: "DSH_WORKBENCH_WORKSPACE", value: cwd },
       { name: "DSH_WORKBENCH_HOME", value: this.homeDir }
@@ -8607,8 +9332,8 @@ async function resolveImageBlocks(images, attachments, signal) {
     }
     try {
       const hostPath = typeof attachments.imageHostPath === "function" ? attachments.imageHostPath(ref) : void 0;
-      if (hostPath && existsSync27(hostPath)) {
-        out.push({ type: "image", data: readFileSync20(hostPath).toString("base64"), mimeType });
+      if (hostPath && existsSync29(hostPath)) {
+        out.push({ type: "image", data: readFileSync21(hostPath).toString("base64"), mimeType });
       }
     } catch {
     }
@@ -8693,7 +9418,7 @@ function buildRuntimeDriver(profile, acpPool) {
   return {
     id: `cli.${profile.id}`,
     name: profile.name,
-    isAvailable: () => existsSync27(profile.binary),
+    isAvailable: () => existsSync29(profile.binary),
     async spawn(opts) {
       const sessionId = `ext-${profile.id}-${Date.now()}`;
       const model = opts.model?.model || profile.models?.[0]?.id || "default";
@@ -8747,7 +9472,7 @@ var externalRouterPart = {
     const getCoordinatorPrompt = typeof cfg.getCoordinatorPrompt === "function" ? cfg.getCoordinatorPrompt : void 0;
     const requestApproval = typeof cfg.requestApproval === "function" ? cfg.requestApproval : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
-    const bridgeScript = pkgRoot ? join26(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
+    const bridgeScript = pkgRoot ? join28(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries = [];
     for (const profile of profiles) {
@@ -8776,13 +9501,13 @@ var externalRouterPart = {
 };
 
 // parts/client-bridge/targets.ts
-import { copyFileSync as copyFileSync2, existsSync as existsSync30, mkdirSync as mkdirSync14, rmdirSync as rmdirSync2, rmSync as rmSync6, writeFileSync as writeFileSync13 } from "node:fs";
-import { join as join29, resolve as resolve14 } from "node:path";
+import { copyFileSync as copyFileSync2, existsSync as existsSync32, mkdirSync as mkdirSync15, rmdirSync as rmdirSync2, rmSync as rmSync6, writeFileSync as writeFileSync14 } from "node:fs";
+import { join as join31, resolve as resolve14 } from "node:path";
 
 // parts/client-bridge/paths.ts
-import { existsSync as existsSync28 } from "node:fs";
+import { existsSync as existsSync30 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname12, isAbsolute as isAbsolute8, join as join27, resolve as resolve13, sep as sep2 } from "node:path";
+import { dirname as dirname13, isAbsolute as isAbsolute8, join as join29, resolve as resolve13, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var MAX_ANCESTOR_WALK = 5;
 var homeOf = (opts) => (opts.userHomeDir ?? homedir3()).trim() || homedir3();
@@ -8791,10 +9516,10 @@ function resolvePkgRoot(opts) {
   if (explicit) return resolve13(explicit);
   const configured = opts.config?.pkgRoot;
   if (typeof configured === "string" && configured.trim()) return resolve13(configured.trim());
-  let dir = dirname12(fileURLToPath2(import.meta.url));
+  let dir = dirname13(fileURLToPath2(import.meta.url));
   for (let level = 0; level <= MAX_ANCESTOR_WALK; level += 1) {
-    if (existsSync28(join27(dir, "scripts", "wb.mjs"))) return dir;
-    const parent = dirname12(dir);
+    if (existsSync30(join29(dir, "scripts", "wb.mjs"))) return dir;
+    const parent = dirname13(dir);
     if (parent === dir) break;
     dir = parent;
   }
@@ -8815,8 +9540,8 @@ function assertSafeSkillDir(skillDir, opts) {
 
 // parts/client-bridge/skill.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync29, readdirSync as readdirSync10, readFileSync as readFileSync21, statSync as statSync11 } from "node:fs";
-import { join as join28 } from "node:path";
+import { existsSync as existsSync31, readdirSync as readdirSync10, readFileSync as readFileSync22, statSync as statSync11 } from "node:fs";
+import { join as join30 } from "node:path";
 var MANAGED_VERSION = 1;
 var MANAGED_PREFIX = "dsh-workbench-v2:managed";
 var MARKER_SOURCE = `<!--\\s*${MANAGED_PREFIX}\\s+v=(\\d+)\\s+sha256=([0-9a-f]{64})\\s*-->`;
@@ -8853,8 +9578,8 @@ function renderSkillMarkdown() {
 function skillLineCount() {
   return renderSkillMarkdown().split("\n").length - 1;
 }
-var skillFilePath = (skillDir) => join28(skillDir, "SKILL.md");
-var scriptFilePath = (skillDir) => join28(skillDir, "scripts", "wb.mjs");
+var skillFilePath = (skillDir) => join30(skillDir, "SKILL.md");
+var scriptFilePath = (skillDir) => join30(skillDir, "scripts", "wb.mjs");
 function readMarker(raw2) {
   const lines = normalise(raw2).split("\n");
   const index = lines.findIndex((line) => MARKER_RE.test(line));
@@ -8879,7 +9604,7 @@ function listExtras(skillDir) {
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name;
       if (rel === "SKILL.md" || rel === "scripts/wb.mjs") continue;
-      const full = join28(dir, name);
+      const full = join30(dir, name);
       let isDir = false;
       try {
         isDir = statSync11(full).isDirectory();
@@ -8898,19 +9623,19 @@ function listExtras(skillDir) {
   return out.sort();
 }
 function inspectSkillDir(skillDir) {
-  const files = { skill: existsSync29(skillFilePath(skillDir)), script: existsSync29(scriptFilePath(skillDir)) };
+  const files = { skill: existsSync31(skillFilePath(skillDir)), script: existsSync31(scriptFilePath(skillDir)) };
   if (!files.skill) {
     return {
       status: "unlinked",
       managed: false,
       files,
-      extras: existsSync29(skillDir) ? listExtras(skillDir) : [],
+      extras: existsSync31(skillDir) ? listExtras(skillDir) : [],
       reason: "\u5C1A\u672A\u63A5\u5165\uFF08\u6280\u80FD\u76EE\u5F55\u4E2D\u6CA1\u6709 SKILL.md\uFF09"
     };
   }
   let raw2 = "";
   try {
-    raw2 = readFileSync21(skillFilePath(skillDir), "utf8");
+    raw2 = readFileSync22(skillFilePath(skillDir), "utf8");
   } catch {
     return { status: "modified", managed: false, files, extras: [], reason: "SKILL.md \u5B58\u5728\u4F46\u65E0\u6CD5\u8BFB\u53D6" };
   }
@@ -8994,14 +9719,14 @@ var CUSTOM_TARGET = {
 };
 function skillDirOf(spec, opts) {
   if (spec.custom) return resolveCustomDir(opts);
-  if (spec.workspaceSkillDir) return resolve14(join29(opts.workspaceDir, spec.workspaceSkillDir));
-  if (spec.homeSkillDir) return resolve14(join29(homeOf(opts), spec.homeSkillDir));
+  if (spec.workspaceSkillDir) return resolve14(join31(opts.workspaceDir, spec.workspaceSkillDir));
+  if (spec.homeSkillDir) return resolve14(join31(homeOf(opts), spec.homeSkillDir));
   return resolve14(opts.workspaceDir);
 }
 function isDetected(spec, opts) {
   if (spec.alwaysDetected || spec.custom) return true;
   const home = homeOf(opts);
-  return spec.detect.some((rel) => existsSync30(join29(home, ...rel.split("/"))));
+  return spec.detect.some((rel) => existsSync32(join31(home, ...rel.split("/"))));
 }
 function listTargetSpecs(opts) {
   const specs = [...BRIDGE_TARGETS];
@@ -9049,8 +9774,8 @@ function linkTarget(opts) {
       message: `\u300C${before.name}\u300D\u6280\u80FD\u76EE\u5F55\u91CC\u6709\u975E\u6258\u7BA1\u5185\u5BB9\uFF08${before.reason}\uFF09\uFF1B\u4E3A\u907F\u514D\u8986\u76D6\u4F60\u7684\u5FC3\u8840\u5DF2\u505C\u624B\u3002\u786E\u8BA4\u53EF\u8986\u76D6\u540E\u52A0 force=true \u91CD\u8BD5\u3002\u76EE\u5F55\uFF1A${before.skillDir}`
     };
   }
-  const scriptSource = join29(resolvePkgRoot(opts), "scripts", "wb.mjs");
-  if (!existsSync30(scriptSource)) {
+  const scriptSource = join31(resolvePkgRoot(opts), "scripts", "wb.mjs");
+  if (!existsSync32(scriptSource)) {
     return {
       ok: false,
       action: "link",
@@ -9065,8 +9790,8 @@ function linkTarget(opts) {
   const targetSkillPath = skillFilePath(before.skillDir);
   const targetScriptPath = scriptFilePath(before.skillDir);
   try {
-    mkdirSync14(join29(before.skillDir, "scripts"), { recursive: true });
-    writeFileSync13(targetSkillPath, renderSkillMarkdown(), "utf8");
+    mkdirSync15(join31(before.skillDir, "scripts"), { recursive: true });
+    writeFileSync14(targetSkillPath, renderSkillMarkdown(), "utf8");
     copyFileSync2(scriptSource, targetScriptPath);
   } catch (error) {
     return {
@@ -9123,21 +9848,21 @@ function unlinkTarget(opts) {
   }
   const removed = [];
   for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir)]) {
-    if (!existsSync30(file)) continue;
+    if (!existsSync32(file)) continue;
     try {
       rmSync6(file, { force: true });
       removed.push(file);
     } catch {
     }
   }
-  for (const dir of [join29(before.skillDir, "scripts"), before.skillDir]) {
+  for (const dir of [join31(before.skillDir, "scripts"), before.skillDir]) {
     try {
       rmdirSync2(dir);
     } catch {
     }
   }
   const after = inspectOne(spec, opts);
-  const dirGone = !existsSync30(before.skillDir);
+  const dirGone = !existsSync32(before.skillDir);
   return {
     ok: after.status === "unlinked" && dirGone,
     action: "unlink",
@@ -9468,8 +10193,8 @@ import { spawn as spawn6 } from "node:child_process";
 
 // core/client-bundle.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync31, readdirSync as readdirSync11, readFileSync as readFileSync22 } from "node:fs";
-import { join as join30 } from "node:path";
+import { existsSync as existsSync33, readdirSync as readdirSync11, readFileSync as readFileSync23 } from "node:fs";
+import { join as join32 } from "node:path";
 var HASH_PLACEHOLDER = 'var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";';
 var HASH_LINE_RE = /var CLIENT_BUNDLE_HASH = "[^"]*";/;
 var shortHash = (text3) => createHash4("sha256").update(String(text3), "utf8").digest("hex").slice(0, 12);
@@ -9481,10 +10206,10 @@ function computeClientBundleHash(source) {
 }
 function readClientBundle(pkgRoot) {
   if (typeof pkgRoot !== "string" || !pkgRoot.trim()) return null;
-  const file = join30(pkgRoot, "client", "index.js");
-  if (!existsSync31(file)) return null;
+  const file = join32(pkgRoot, "client", "index.js");
+  if (!existsSync33(file)) return null;
   try {
-    const source = readFileSync22(file, "utf8");
+    const source = readFileSync23(file, "utf8");
     return { source, hash: computeClientBundleHash(source) };
   } catch {
     return null;
@@ -9498,8 +10223,8 @@ function shellIsDirty(bootShellHash, diskShellHash) {
 }
 
 // parts/host-reloader/launch-plan.ts
-import { existsSync as existsSync32, mkdirSync as mkdirSync15, readFileSync as readFileSync23, renameSync as renameSync10, statSync as statSync12, writeFileSync as writeFileSync14 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute9, join as join31, resolve as resolve15 } from "node:path";
+import { existsSync as existsSync34, mkdirSync as mkdirSync16, readFileSync as readFileSync24, renameSync as renameSync11, statSync as statSync12, writeFileSync as writeFileSync15 } from "node:fs";
+import { dirname as dirname14, isAbsolute as isAbsolute9, join as join33, resolve as resolve15 } from "node:path";
 var MAX_ARGS = 64;
 var MAX_ARG_LEN = 4096;
 var UNSAFE_ARG_RE = /[\r\n\0]/;
@@ -9629,7 +10354,7 @@ function validateLaunchPlan(plan) {
   const errors = [];
   if (!plan) return { ok: false, errors: ["unsupported-host: \u65E2\u4E0D\u662F\u5B98\u65B9\u684C\u9762\u7AEF\u4E5F\u4E0D\u662F dsh web \u542F\u52A8"] };
   if (!plan.execPath || !isAbsolute9(plan.execPath)) errors.push("execPath \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync32(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
+  else if (!existsSync34(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
   if (!plan.cwd || !isAbsolute9(plan.cwd)) errors.push("cwd \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else {
     try {
@@ -9662,42 +10387,42 @@ function validateLaunchPlan(plan) {
     errors.push("web \u6A21\u5F0F\u9700\u8981\u5408\u6CD5\u7AEF\u53E3\uFF081-65535\uFF09");
   }
   if (!plan.scriptPath || !isAbsolute9(plan.scriptPath)) errors.push("\u91CD\u542F\u811A\u672C\u8DEF\u5F84\u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync32(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
+  else if (!existsSync34(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
   return { ok: errors.length === 0, errors };
 }
 function writeJsonFile(filePath, value) {
-  mkdirSync15(dirname13(filePath), { recursive: true });
+  mkdirSync16(dirname14(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync14(tmp, `${JSON.stringify(value, null, 2)}
+  writeFileSync15(tmp, `${JSON.stringify(value, null, 2)}
 `, "utf8");
-  renameSync10(tmp, filePath);
+  renameSync11(tmp, filePath);
 }
 function readJsonFile(filePath) {
   try {
-    return JSON.parse(readFileSync23(filePath, "utf8").replace(/^\uFEFF/, ""));
+    return JSON.parse(readFileSync24(filePath, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }
 }
 function resolveRestartScript(config) {
   const root = asString(config.pkgRoot) || process.cwd();
-  return join31(root, "scripts", "silent-restart.ps1");
+  return join33(root, "scripts", "silent-restart.ps1");
 }
 
 // parts/host-reloader/handoff.ts
-import { join as join32 } from "node:path";
+import { join as join34 } from "node:path";
 var HANDOFF_FILE = "restart-handoff.json";
 var DRY_RUN_FILE = "restart-handoff.dryrun.json";
 var LAUNCH_PLAN_FILE = "launch-plan.json";
 var HANDOFF_MAX_AGE_MS = 15 * 60 * 1e3;
 function handoffPath(homeDir) {
-  return join32(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
+  return join34(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
 }
 function dryRunPath(homeDir) {
-  return join32(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
+  return join34(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
 }
 function launchPlanPath(homeDir) {
-  return join32(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
+  return join34(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
 }
 var cleanParts = (value) => Array.isArray(value) ? [...new Set(value.filter((x) => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim()))] : [];
 function writeRestartHandoff(filePath, data) {
@@ -9718,11 +10443,11 @@ function writeRestartHandoff(filePath, data) {
 
 // parts/host-reloader/idle.ts
 import { readdirSync as readdirSync12 } from "node:fs";
-import { join as join33 } from "node:path";
+import { join as join35 } from "node:path";
 function countBusyTickets(workspaceDir) {
   const read = (name) => {
     try {
-      return readdirSync12(join33(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+      return readdirSync12(join35(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
     } catch {
       return 0;
     }
@@ -10409,8 +11134,8 @@ var hostReloaderPart = {
 };
 
 // parts/remote-commander/index.ts
-import { existsSync as existsSync35, readFileSync as readFileSync25 } from "node:fs";
-import { basename as basename9, join as join38 } from "node:path";
+import { existsSync as existsSync37, readFileSync as readFileSync26 } from "node:fs";
+import { basename as basename9, join as join40 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
@@ -10871,12 +11596,12 @@ var RemoteDispatcher = class {
 };
 
 // parts/remote-commander/auth.ts
-import { basename as basename7, join as join35 } from "node:path";
+import { basename as basename7, join as join37 } from "node:path";
 
 // parts/remote-commander/store.ts
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync33, mkdirSync as mkdirSync16, readFileSync as readFileSync24, renameSync as renameSync11, rmSync as rmSync7, writeFileSync as writeFileSync15 } from "node:fs";
-import { dirname as dirname14, join as join34 } from "node:path";
+import { existsSync as existsSync35, mkdirSync as mkdirSync17, readFileSync as readFileSync25, renameSync as renameSync12, rmSync as rmSync7, writeFileSync as writeFileSync16 } from "node:fs";
+import { dirname as dirname15, join as join36 } from "node:path";
 var DEFAULT_NOTIFY = {
   questions: true,
   qaReviews: true,
@@ -10937,11 +11662,11 @@ function normalizeNotify(raw2, fallback) {
   };
 }
 function pauseFilePath(workspaceDir) {
-  return join34(workspaceDir, ".workbench", "paused");
+  return join36(workspaceDir, ".workbench", "paused");
 }
 function isWorkspacePaused(workspaceDir) {
   try {
-    return existsSync33(pauseFilePath(workspaceDir));
+    return existsSync35(pauseFilePath(workspaceDir));
   } catch {
     return false;
   }
@@ -10949,10 +11674,10 @@ function isWorkspacePaused(workspaceDir) {
 function setWorkspacePaused(workspaceDir, paused, reason = "") {
   const file = pauseFilePath(workspaceDir);
   if (paused) {
-    mkdirSync16(dirname14(file), { recursive: true });
+    mkdirSync17(dirname15(file), { recursive: true });
     const line = `${(/* @__PURE__ */ new Date()).toISOString()}${reason ? ` ${reason}` : ""}
 `;
-    writeFileSync15(file, line, "utf8");
+    writeFileSync16(file, line, "utf8");
     return true;
   }
   try {
@@ -10967,15 +11692,15 @@ var RemoteConfigStore = class {
   deliveries = [];
   idempotency = /* @__PURE__ */ new Map();
   constructor(homeDir) {
-    this.filePath = join34(homeDir, "remote-commander.json");
+    this.filePath = join36(homeDir, "remote-commander.json");
     this.config = this.loadOrInit();
   }
   loadOrInit() {
     let parsed = {};
     let loadedFromDisk = false;
-    if (existsSync33(this.filePath)) {
+    if (existsSync35(this.filePath)) {
       try {
-        const raw2 = JSON.parse(readFileSync24(this.filePath, "utf8"));
+        const raw2 = JSON.parse(readFileSync25(this.filePath, "utf8"));
         if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) {
           parsed = raw2;
           loadedFromDisk = true;
@@ -11003,11 +11728,11 @@ var RemoteConfigStore = class {
     return cfg;
   }
   saveConfig(cfg) {
-    mkdirSync16(dirname14(this.filePath), { recursive: true });
+    mkdirSync17(dirname15(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync15(tmp, `${JSON.stringify(cfg, null, 2)}
+    writeFileSync16(tmp, `${JSON.stringify(cfg, null, 2)}
 `, "utf8");
-    renameSync11(tmp, this.filePath);
+    renameSync12(tmp, this.filePath);
   }
   getConfig() {
     return {
@@ -11233,7 +11958,7 @@ function buildPublicState(deps) {
     commandEndpoint: `${apiBase}/remote/command`,
     mobileUiUrl: `${apiBase}/remote/ui`,
     guideEndpoint: `${apiBase}/remote/guide`,
-    globalPartsDir: join35(deps.homeDir, "parts"),
+    globalPartsDir: join37(deps.homeDir, "parts"),
     quickExamples: ["\u8FDB\u5EA6", "1", "\u65B0\u5EFA\uFF1A\u628A\u786E\u8BA4\u6309\u94AE\u6539\u6210\u7EFF\u8272", "\u6682\u505C", "\u7EE7\u7EED", "\u91CD\u542F"],
     updatedAt: cfg.updatedAt
   };
@@ -11391,9 +12116,9 @@ var FeishuIntakeManager = class {
 };
 
 // parts/remote-commander/guide.ts
-import { existsSync as existsSync34, mkdirSync as mkdirSync17, writeFileSync as writeFileSync16 } from "node:fs";
+import { existsSync as existsSync36, mkdirSync as mkdirSync18, writeFileSync as writeFileSync17 } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join as join36 } from "node:path";
+import { join as join38 } from "node:path";
 var PUSH_TEMPLATE = `/**
  * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
  * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-push.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\u5373\u53EF\u96F6\u7F16\u8BD1\u751F\u6548\u3002
@@ -11462,7 +12187,7 @@ function scanPathBinaries(names) {
   const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
   const found = [];
   for (const name of names) {
-    const hit = dirs.some((d) => exts.some((ext) => existsSync34(join36(d, `${name}${ext}`))));
+    const hit = dirs.some((d) => exts.some((ext) => existsSync36(join38(d, `${name}${ext}`))));
     if (hit) found.push(name);
   }
   return found;
@@ -11492,8 +12217,8 @@ function probeLocalEnvironment(opts) {
     apiBase,
     lanAddresses,
     detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
-    globalPartsDir: join36(opts.homeDir, "parts"),
-    workspacePartsDir: join36(opts.workspaceDir, ".workbench", "parts")
+    globalPartsDir: join38(opts.homeDir, "parts"),
+    workspacePartsDir: join38(opts.workspaceDir, ".workbench", "parts")
   };
 }
 function buildRemoteGuide(opts) {
@@ -11579,19 +12304,19 @@ function buildRemoteGuide(opts) {
 function seedRemoteAdapterExample(opts) {
   const mode = opts.template ?? "all";
   const force = opts.force === true;
-  mkdirSync17(opts.targetDir, { recursive: true });
+  mkdirSync18(opts.targetDir, { recursive: true });
   const files = [];
   if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
   if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
   const written = [];
   const skipped = [];
   for (const f of files) {
-    const dest = join36(opts.targetDir, f.name);
-    if (existsSync34(dest) && !force) {
+    const dest = join38(opts.targetDir, f.name);
+    if (existsSync36(dest) && !force) {
       skipped.push(dest);
       continue;
     }
-    writeFileSync16(dest, f.content, "utf8");
+    writeFileSync17(dest, f.content, "utf8");
     written.push(dest);
   }
   return {
@@ -11603,7 +12328,7 @@ function seedRemoteAdapterExample(opts) {
 }
 
 // parts/remote-commander/router.ts
-import { basename as basename8, join as join37 } from "node:path";
+import { basename as basename8, join as join39 } from "node:path";
 
 // parts/remote-commander/mobile-ui.ts
 function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
@@ -12208,7 +12933,7 @@ function registerRemoteRoutes(deps) {
   }));
   register("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
     const template = body.template === "push" || body.template === "bot" ? body.template : "all";
-    const targetDir = body.scope === "workspace" ? join37(deps.workspaceDir, ".workbench", "parts") : join37(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join39(deps.workspaceDir, ".workbench", "parts") : join39(deps.homeDir, "parts");
     const seeded = seedRemoteAdapterExample({ targetDir, template, force: body.force === true });
     sendJson6(ctx.res, 200, { ok: true, ...seeded });
   }));
@@ -12314,7 +13039,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync25(join38(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync26(join40(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -12476,7 +13201,7 @@ var remoteCommanderPart = {
         }
         if (action === "seed_adapter") {
           const template = args.template === "push" || args.template === "bot" ? args.template : "all";
-          const targetDir = args.scope === "workspace" ? join38(env.workspaceDir, ".workbench", "parts") : join38(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join40(env.workspaceDir, ".workbench", "parts") : join40(env.homeDir, "parts");
           return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true }) };
         }
         if (action === "discover") {
@@ -12543,7 +13268,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync35(join38(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync37(join40(env.workspaceDir, ".workbench"))
         };
       }
     });

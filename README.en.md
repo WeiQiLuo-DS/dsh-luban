@@ -35,16 +35,21 @@ Send this prompt to DSH or any desktop AI coding assistant (`Claude Code`, `Anti
 Install https://github.com/WeiQiLuo-DS/dsh-luban as a DeepSeek Harness (DSH) plugin on my machine, then run node scripts/wb.mjs doctor to verify all checks pass.
 ```
 
-### Option 2: Manual 2-Command Install (Zero-Build Out of the Box)
+### Option 2: Install into Desktop or Web DSH (Zero-Build Out of the Box)
 
 Prebuilt kernel and client overlay artifacts (`dist/kernel.mjs`, `client/index.js`) ship directly in the repository:
 
+- **DSH Desktop (zero CLI, recommended)**: Open **Plugins → Add Plugin** in the DSH sidebar, paste `https://github.com/WeiQiLuo-DS/dsh-luban`, and click **Install**. *(Note: the `desktop` profile is exclusively managed by the Electron app, so avoid running `dsh plugin --profile desktop` in a terminal.)*
+- **DSH Web / CLI**:
+
 ```bash
+dsh plugin --profile web install WeiQiLuo-DS/dsh-luban
+# Or clone locally first:
 git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
-dsh plugin --profile <name> add /ABS/PATH/TO/dsh-luban
+dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
 ```
 
-- **Instant cross-model team setup**: Open **Settings → Workbench** in DSH to select Coordinator, Worker, Research, and Black-Box QA models from grouped provider dropdowns (including local ACP CLIs and DeepSeek channels). Click **「📋 复制 AI 检索引导词」** to have your active agent detect local ACP binaries and API key env-var names automatically.
+- **Instant cross-model team & live off-peak gate setup**: Open **Settings → Workbench** in DSH to select Coordinator, Worker, Research, and Black-Box QA models from grouped provider dropdowns, and optionally enable the **Role-Aware Live Off-Peak Gate** (fetches DeepSeek pricing & statutory holidays live at runtime—zero hardcoded calendars—deferring peak-billed workers while letting ACP Coordinator/QA keep flowing, with `⚡ Urgent` per-ticket bypass). Click **「📋 复制 AI 检索引导词」** to have your active agent detect local ACP binaries and API key env-var names automatically.
 
 ### Preview the UI First
 

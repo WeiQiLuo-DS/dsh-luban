@@ -268,10 +268,12 @@ function fleetStreamBody(state, panelRect) {
       h("div", { className: "wb-tabs" },
         tabBtn("🕸️ 编队星图", isGraph, function () { store.set({ fleetView: "graph" }); }),
         tabBtn("⚡ 纯日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
-      h("button", {
-        type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true",
-        onClick: runFleetDemo,
-      }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转")),
+      h("div", { className: "wb-row", style: { gap: 6, alignItems: "center" } },
+        typeof offpeakFleetBadge === "function" ? offpeakFleetBadge(state) : null,
+        h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true",
+          onClick: runFleetDemo,
+        }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转"))),
     isGraph ? h("div", { className: "wb-fleet-kpis" }, model.kpis.map(function (k) {
       return h("div", { key: k.lbl, className: "wb-fleet-kpi" },
         h("span", { className: "wb-fleet-kpi-val", style: { color: k.color } }, k.val),

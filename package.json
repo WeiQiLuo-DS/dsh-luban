@@ -12,6 +12,10 @@
     "worktree"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WeiQiLuo-DS/dsh-luban.git"
+  },
   "main": "loader/index.js",
   "exports": {
     ".": "./loader/index.js",

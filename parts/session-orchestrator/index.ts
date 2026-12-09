@@ -2,16 +2,22 @@
  * session-orchestrator: turns one host-injected sessionId into an event-driven
  * coordinator / slot-pinned parallel worker / lazy QA team via AgentRuntimeDriver.
  */
-import type { AgentRuntimeDriver, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
+import { resolveDshRoot, resolveTicketsRoot, type AgentRuntimeDriver, type PartDefinition, type PartEnv, type WorkbenchChassis } from "../../core/contracts.ts";
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
 import { SessionOrchestrator } from "./engine.ts";
 import { steerTicketIntervention } from "./intervene.ts";
 import { createJumpCoordinatorHandler } from "./jump-coordinator.ts";
+import { OffPeakGate } from "./offpeak-gate.ts";
+import { resolveRoleInheritance } from "./roles.ts";
+import { normalizeModel } from "./state.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
 export * from "./driver.ts";
 export * from "./engine.ts";
 export * from "./jump-coordinator.ts";
+export * from "./offpeak-live.ts";
+export * from "./offpeak-eval.ts";
+export * from "./offpeak-gate.ts";
 export * from "./roles.ts";
 export * from "./spawn.ts";
 export * from "./state.ts";
@@ -93,6 +99,29 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     ? env.config.workerRoleId.trim()
     : "worker.dev";
 
+  const configuredTickets = typeof env.config.ticketsRoot === "string" && env.config.ticketsRoot.trim()
+    ? env.config.ticketsRoot.trim()
+    : resolveTicketsRoot(env.workspaceDir);
+  const gate = new OffPeakGate({
+    workspaceDir: env.workspaceDir,
+    dshRoot: resolveDshRoot(),
+    ticketsRoot: configuredTickets,
+    workerRoleId,
+    getRoleModel: (roleId) => {
+      const resolved = resolveRoleInheritance(roleId, chassis.getRoles());
+      return normalizeModel(resolved?.runtime.model) ?? engine.getHostModel();
+    },
+    getActiveWorkers: () => engine.listActiveWorkers(),
+    steerWorker: (sid, rid, msg) => engine.steerWorkerSession(sid, rid, msg),
+    stopWorkerForOffPeak: (sid, rid, tid) => engine.pauseWorkerTicketForOffPeak(sid, rid, tid),
+    onWakeSync: () => engine.sync(),
+    emit: (event, payload) => chassis.emit(event, payload),
+    timeline: chassis.timeline,
+  });
+  engine.setOffPeakGate(gate);
+  chassis.contributeState?.("offpeak", () => gate.getSnapshot());
+  chassis.registerRoute?.("/offpeak", gate.createRouteHandler(), { kind: "exact" });
+
   const offs = [
     chassis.on("ticket.dispatched", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.released", () => { void engine.sync().catch(() => {}); }),
@@ -128,6 +157,7 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     "abort",
     () => {
       for (const off of offs) off();
+      gate.dispose();
       engine.dispose();
       const carrier = chassis as unknown as Carrier;
       if (carrier[ORCHESTRATOR_KEY] === engine) delete carrier[ORCHESTRATOR_KEY];
@@ -148,6 +178,7 @@ export const sessionOrchestratorPart: PartDefinition = {
     "driver:dsh-session",
     "orchestrator:lazy-qa",
     "route:/jump-coordinator",
+    "route:/offpeak",
   ],
   standalone: true,
   mount,

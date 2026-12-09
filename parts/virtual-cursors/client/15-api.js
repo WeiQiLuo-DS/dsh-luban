@@ -11,14 +11,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated",
+  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated",
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated", "remote.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated", "remote.updated", "offpeak.updated",
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -207,6 +207,7 @@ function loadState() {
     if (b.remoteCommander && typeof b.remoteCommander === "object") {
       patch.remoteCommander = b.remoteCommander;
     }
+    if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
       if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }

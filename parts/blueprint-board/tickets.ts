@@ -133,6 +133,7 @@ export class TicketBoard {
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
     const dependsOn = validateDependsOn(ticketId, input.dependsOn);
     const held = input.hold === true ? true : undefined;
+    const urgent = input.urgent === true ? true : undefined;
     const dir = join(this.ticketsRoot, "backlog", ticketId);
     const ticketPath = this.rel(join(dir, "ticket.md"));
     const sliceTitle = typeof input?.title === "string" && input.title.trim() ? input.title.trim() : undefined;
@@ -144,7 +145,7 @@ export class TicketBoard {
     });
     const meta: TicketMeta = {
       ticketId, nodeId, title: displayTitle, roleId, actor, createdAt: new Date().toISOString(), ticketPath,
-      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
+      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(urgent ? { urgent } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "ticket.md"), packet, "utf8");
@@ -170,6 +171,7 @@ export class TicketBoard {
     const reuseFrom = typeof input.reuseFrom === "string" && input.reuseFrom.trim() ? input.reuseFrom.trim() : undefined;
     const dependsOn = validateDependsOn(ticketId, input.dependsOn);
     const held = input.hold === true ? true : undefined;
+    const urgent = input.urgent === true ? true : undefined;
     const dir = join(this.ticketsRoot, "backlog", ticketId);
     const ticketPath = this.rel(join(dir, "ticket.md"));
     const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "完成修改后运行真实校验并调 wb_submit 交卷。";
@@ -185,7 +187,7 @@ export class TicketBoard {
     ];
     const meta: TicketMeta = {
       ticketId, nodeId: "", title, roleId, actor, createdAt: new Date().toISOString(), ticketPath, quick: true,
-      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(dependsOn ? { dependsOn } : {}),
+      ...(reuseFrom ? { reuseFrom } : {}), ...(held ? { held } : {}), ...(urgent ? { urgent } : {}), ...(dependsOn ? { dependsOn } : {}),
     };
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "ticket.md"), lines.join("\n\n"), "utf8");
@@ -320,7 +322,7 @@ export class TicketBoard {
           return {
             ticketId: name, nodeId: meta.nodeId, title: meta.title, roleId: meta.roleId,
             createdAt: meta.createdAt, ticketPath: this.rel(join(itemDir, "ticket.md")),
-            ...(meta.held ? { held: true } : {}),
+            ...(meta.held ? { held: true } : {}), ...(meta.urgent ? { urgent: true } : {}),
             ...(deps?.length ? { dependsOn: deps } : {}),
             ...(unmet?.length ? { unmetDeps: unmet } : {}),
             ...(meta.workerSessionId ? { workerSessionId: meta.workerSessionId } : {}),
