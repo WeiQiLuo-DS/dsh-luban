@@ -2,7 +2,7 @@ import type { PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contr
 import { BlueprintStore } from "./blueprint.ts";
 import { executePlanAction, optional, raw, text } from "./plan-actions.ts";
 import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
-import { deferQuestion, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
+import { deferQuestion, handleSyncQuestionEvent, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
 import { createTicketDetailHandler } from "./ticket-route.ts";
 import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
@@ -75,7 +75,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       topic: { type: "string", description: "草稿关联的蓝图章节 ID 或主题标识（draft 时使用，匹配章节 ID 时会在对应章节旁亮出悬浮草稿钮）。" },
       summary: { type: "string", description: "人话终态描述或草稿正文（draft / commit 时使用，避免塞具体源码实现）。" },
       overview: { type: "string", description: "整套工程的全局简介（overview 时使用）。" },
-      principles: { type: "array", description: "设计哲学与不可妥协的红线列表（overview 时使用）。" },
+      principles: { type: "array", description: "设计哲学与不可妥协的红线列表（overview 时使用）。", items: { type: "string" } },
       node: { type: "object", description: "蓝图章节对象，含 id、title、summary（或 form/scenario/capability）及可选 parentId、previewVersionId、dependsOn。" },
       previewVersionId: { type: "string", description: "可选：关联的沙盘原型版本 ID（overview / commit 时使用）。" },
       draftId: { type: "string", description: "草稿事件 ID（commit / adopt_draft / discard_draft 时使用）。" },
@@ -93,14 +93,23 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     },
   });
 
+  const offSync = chassis.on("agent.sync", (payload) => {
+    try {
+      handleSyncQuestionEvent(chassis.timeline, chassis.emit, payload, env.workspaceDir);
+    } catch {
+      /* isolated */
+    }
+  });
+  chassis.signal.addEventListener("abort", offSync, { once: true });
+
   chassis.registerTool({
     name: "wb_ticket",
-    description: "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
-    roles: ["coordinator"],
+    description: "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并支持提问裁决（open_question/defer/resolve_question）与实时干预。",
+    roles: ["coordinator", "worker", "qa"],
     parameters: {
       action: {
         type: "string",
-        description: "操作类型：dispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
+        description: "操作类型：dispatch | quick | release | start | rework | intervene | defer | open_question | resolve_question | snapshot",
         required: true,
       },
       nodeId: { type: "string", description: "引用的蓝图章节 ID（dispatch 时必填）。" },
@@ -115,14 +124,14 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       urgent: { type: "boolean", description: "可选：设为 true 时标记为⚡急单，豁免峰谷限流立即派发。" },
       skipQa: { type: "boolean", description: "可选：设为 true 时免除黑盒 QA 验收，调 wb_submit 直接进入 done（worker.errand 默认 true）。" },
       tier: { type: "string", description: "可选分层等级：standard | errand_no_qa（外勤轻骑直结层）。" },
-      dependsOn: { type: "array", description: "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。" },
+      dependsOn: { type: "array", description: "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。", items: { type: "string" } },
       ticketId: { type: "string", description: "既有工单主键（release 可选；start / rework / intervene 必填；defer 可选关联）。" },
       reason: { type: "string", description: "退回返工原因（rework 时必填）。" },
       prefix: { type: "string", description: "可选：追加干预前缀标记（intervene 时使用，默认 \"用户追加\"）。" },
       text: { type: "string", description: "用户实时追加的原始干预指令（intervene 时必填）。" },
       topic: { type: "string", description: "待裁决主题标识（defer 时使用）。" },
       question: { type: "string", description: "需要人类拍板裁决的问题描述（defer 时必填）。" },
-      options: { type: "array", description: "可选：供人类参考的候选选项列表（defer 时使用）。" },
+      options: { type: "array", description: "可选：供人类参考的候选选项列表（defer 时使用）。", items: { type: "string" } },
       questionId: { type: "string", description: "待裁决问题主键（resolve_question 时必填）。" },
       answer: { type: "string", description: "人类的裁决答案文本（resolve_question 时必填）。" },
     },
@@ -166,15 +175,15 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       if (action === "start") return board.start(text(args, "ticketId"), actor);
       if (action === "rework") return board.rework(text(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
       if (action === "intervene") return board.intervene(text(args, "ticketId"), raw(args, "text") || raw(args, "note"), optional(args, "prefix"));
-      if (action === "defer") {
+      if (action === "defer" || action === "open_question") {
         return deferQuestion(chassis.timeline, chassis.emit, {
           topic: args.topic, question: raw(args, "question") || raw(args, "text"),
-          options: args.options, ticketId: args.ticketId, actor,
+          options: args.options, ticketId: args.ticketId, actor, workspaceDir: env.workspaceDir,
         });
       }
       if (action === "resolve_question") {
         return resolveQuestion(chassis.timeline, chassis.emit, {
-          questionId: args.questionId, answer: raw(args, "answer") || raw(args, "text"), actor,
+          questionId: args.questionId, answer: raw(args, "answer") || raw(args, "text"), actor, workspaceDir: env.workspaceDir,
         });
       }
       if (action === "snapshot") return board.getSnapshot();

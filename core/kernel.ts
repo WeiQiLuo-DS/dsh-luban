@@ -238,7 +238,8 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
         }
         if (resolved) {
           const policy = resolveEffectiveRoleTools(resolved.id);
-          if (policy.deny?.includes(name) || (policy.allow && !policy.allow.includes(name))) {
+          const isQuestionOpen = name === "wb_ticket" && (args?.action === "open_question" || args?.action === "defer");
+          if (!isQuestionOpen && (policy.deny?.includes(name) || (policy.allow && !policy.allow.includes(name)))) {
             throw new Error(`Tool "${name}" is confined out of role "${resolved.id}"`);
           }
         }

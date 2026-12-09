@@ -108,7 +108,8 @@
         "driver:dsh-session",
         "orchestrator:lazy-qa",
         "route:/jump-coordinator",
-        "route:/offpeak"
+        "route:/offpeak",
+        "route:/dialogue"
       ],
       "standalone": true,
       "path": "parts/session-orchestrator"
@@ -208,13 +209,11 @@
     {
       "id": "remote-commander",
       "name": "手机遥控与远程通知",
-      "summary": "全无线移动伴侣网关与 Joint Contract v2 协同总线（L0-L3 四级分级、双轨防锚定账本、wb_mobile 外勤副屏）+ dsh-im 渠道桥。",
+      "summary": "通用远程指令与通知总线（Webhook、手机网页、dsh-im 渠道桥、结构化快单直派与单文件适配器热插槽）。",
       "requires": [],
       "provides": [
         "tool:wb_remote",
-        "tool:wb_mobile",
         "panel:remote-commander",
-        "route:/remote/ping",
         "route:/remote/state",
         "route:/remote/config",
         "route:/remote/discover",
@@ -222,13 +221,10 @@
         "route:/remote/bind",
         "route:/remote/command",
         "route:/remote/token",
-        "route:/remote/mobile/poll",
-        "route:/remote/mobile/result",
         "route:/remote/ui",
         "route:/remote/guide",
         "route:/remote/seed-adapter",
-        "event:remote.notify",
-        "event:mobile.updated"
+        "event:remote.notify"
       ],
       "standalone": true,
       "path": "parts/remote-commander"
@@ -289,14 +285,17 @@
         },
         "tags": {
           "type": "array",
-          "description": "可选标签字符串数组（action=write 时使用）。"
+          "description": "可选标签字符串数组（action=write 时使用）。",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
     {
       "name": "wb_sync",
       "partId": "temporal-pulse",
-      "description": "向共享时间线发送一条跨代理同步消息（支持定向 @角色 / @会话ID 或全员广播）。",
+      "description": "向共享时间线发送一条跨代理同步消息（支持定向 @角色 / @工单 / @会话ID / @human 或全员广播）。",
       "roles": [
         "coordinator",
         "worker",
@@ -305,7 +304,7 @@
       "parameters": {
         "to": {
           "type": "string",
-          "description": "目标接收者，例如 \"@coordinator\"、\"@qa\"、会话 ID 或 \"broadcast\"（默认 \"broadcast\"）。"
+          "description": "目标接收者，例如 \"@coordinator\"、\"@qa\"、\"@worker.dev\"、\"@T-0001\"、\"@human\"、会话 ID 或 \"broadcast\"（默认 \"broadcast\"）。"
         },
         "topic": {
           "type": "string",
@@ -316,6 +315,29 @@
           "type": "string",
           "description": "发送给目标代理的同步正文内容。",
           "required": true
+        },
+        "ticketId": {
+          "type": "string",
+          "description": "可选：关联工单主键（如 T-0001）。"
+        },
+        "urgent": {
+          "type": "boolean",
+          "description": "可选：设为 true 时对忙碌中的目标代理立即插话唤醒。"
+        },
+        "needDecision": {
+          "type": "boolean",
+          "description": "可选：设为 true 时自动登记为待裁决问题，供主控或人类拍板。"
+        },
+        "options": {
+          "type": "array",
+          "description": "可选：供裁决参考的候选选项列表。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "data": {
+          "type": "object",
+          "description": "可选：附加结构化元数据对象。"
         }
       }
     },
@@ -358,11 +380,17 @@
         },
         "allowTools": {
           "type": "array",
-          "description": "额外工具白名单（可选）"
+          "description": "额外工具白名单（可选）",
+          "items": {
+            "type": "string"
+          }
         },
         "denyTools": {
           "type": "array",
-          "description": "额外禁用工具黑名单（可选）"
+          "description": "额外禁用工具黑名单（可选）",
+          "items": {
+            "type": "string"
+          }
         },
         "isolation": {
           "type": "string",
@@ -374,19 +402,31 @@
         },
         "preCheck": {
           "type": "array",
-          "description": "交付前检查命令列表（可选）"
+          "description": "交付前检查命令列表（可选）",
+          "items": {
+            "type": "string"
+          }
         },
         "knowledgeMounts": {
           "type": "array",
-          "description": "挂载的知识源 ID 列表（可选）"
+          "description": "挂载的知识源 ID 列表（可选）",
+          "items": {
+            "type": "string"
+          }
         },
         "workflowSteps": {
           "type": "array",
-          "description": "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）"
+          "description": "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）",
+          "items": {
+            "type": "string"
+          }
         },
         "rules": {
           "type": "array",
-          "description": "文本规则（可选，硬性上限 8 条，超出自动截断）"
+          "description": "文本规则（可选，硬性上限 8 条，超出自动截断）",
+          "items": {
+            "type": "string"
+          }
         },
         "promptInjection": {
           "type": "string",
@@ -445,7 +485,10 @@
         },
         "principles": {
           "type": "array",
-          "description": "设计哲学与不可妥协的红线列表（overview 时使用）。"
+          "description": "设计哲学与不可妥协的红线列表（overview 时使用）。",
+          "items": {
+            "type": "string"
+          }
         },
         "node": {
           "type": "object",
@@ -496,14 +539,16 @@
     {
       "name": "wb_ticket",
       "partId": "blueprint-board",
-      "description": "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并驱动四目录工单状态与实时干预。",
+      "description": "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并支持提问裁决（open_question/defer/resolve_question）与实时干预。",
       "roles": [
-        "coordinator"
+        "coordinator",
+        "worker",
+        "qa"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：dispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
+          "description": "操作类型：dispatch | quick | release | start | rework | intervene | defer | open_question | resolve_question | snapshot",
           "required": true
         },
         "nodeId": {
@@ -556,7 +601,10 @@
         },
         "dependsOn": {
           "type": "array",
-          "description": "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。"
+          "description": "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。",
+          "items": {
+            "type": "string"
+          }
         },
         "ticketId": {
           "type": "string",
@@ -584,7 +632,10 @@
         },
         "options": {
           "type": "array",
-          "description": "可选：供人类参考的候选选项列表（defer 时使用）。"
+          "description": "可选：供人类参考的候选选项列表（defer 时使用）。",
+          "items": {
+            "type": "string"
+          }
         },
         "questionId": {
           "type": "string",
@@ -636,7 +687,10 @@
         },
         "missingBlocks": {
           "type": "array",
-          "description": "尚未实际跑通的核心路径列表；非空时严禁判 pass。"
+          "description": "尚未实际跑通的核心路径列表；非空时严禁判 pass。",
+          "items": {
+            "type": "string"
+          }
         },
         "report": {
           "type": "string",
@@ -734,7 +788,10 @@
         },
         "enableParts": {
           "type": "array",
-          "description": "重启恢复时要自动重新启用的零件 ID 列表"
+          "description": "重启恢复时要自动重新启用的零件 ID 列表",
+          "items": {
+            "type": "string"
+          }
         },
         "dryRun": {
           "type": "boolean",
@@ -745,7 +802,7 @@
     {
       "name": "wb_remote",
       "partId": "remote-commander",
-      "description": "工作台通用远程指挥插座（支持全无线移动伴侣配对、dsh-im、Webhook 与脚本适配器）。",
+      "description": "工作台通用远程指挥插座（支持 dsh-im、Webhook、手机网页与单文件生态适配器，如 companion 移动伴侣）。",
       "roles": [
         "coordinator"
       ],
@@ -757,7 +814,7 @@
         },
         "enabled": {
           "type": "boolean",
-          "description": "开启或关闭手机遥控与无线伴侣网关（configure 时使用）"
+          "description": "开启或关闭手机遥控与远程通知（configure 时使用）"
         },
         "lanPort": {
           "type": "number",
@@ -769,7 +826,11 @@
         },
         "targets": {
           "type": "array",
-          "description": "推送目标数组 [{ botId, targetId, channel, label, feishuIntake }]（configure 时使用）"
+          "description": "推送目标数组 [{ botId, targetId, channel, label, feishuIntake }]（configure 时使用）",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
         },
         "notify": {
           "type": "object",
@@ -797,7 +858,7 @@
         },
         "template": {
           "type": "string",
-          "description": "教具模板类型 push | bot | all（seed_adapter 时使用）"
+          "description": "教具模板类型 push | bot | companion | all（seed_adapter 时使用）"
         },
         "scope": {
           "type": "string",
@@ -806,49 +867,6 @@
         "force": {
           "type": "boolean",
           "description": "是否覆盖已有样板文件（seed_adapter 时使用）"
-        }
-      }
-    },
-    {
-      "name": "wb_mobile",
-      "partId": "remote-commander",
-      "description": "外勤轻骑（worker.errand）专用手机副屏操纵工具，经无线伴侣网关驱动移动设备离屏副屏执行多步跑腿与比价。",
-      "roles": [
-        "worker"
-      ],
-      "parameters": {
-        "op": {
-          "type": "string",
-          "description": "外勤操作：bg_open | bg_snapshot | bg_act_batch | bg_recipe | bg_handoff_human | bg_close",
-          "required": true
-        },
-        "packageName": {
-          "type": "string",
-          "description": "目标 Android 包名（bg_open 时使用）"
-        },
-        "steps": {
-          "type": "array",
-          "description": "批量 UI 操作步骤数组（bg_act_batch 时使用）"
-        },
-        "recipeId": {
-          "type": "string",
-          "description": "本地经验配方 ID（bg_recipe 时使用）"
-        },
-        "reason": {
-          "type": "string",
-          "description": "请求机主接管的原因说明（bg_handoff_human 时使用）"
-        },
-        "ticketId": {
-          "type": "string",
-          "description": "关联工单号（可选）"
-        },
-        "readOnly": {
-          "type": "boolean",
-          "description": "可选：标记自定义操作为只读，在 payment_blocked 状态下仍允许安全采集"
-        },
-        "timeoutMs": {
-          "type": "number",
-          "description": "等待手机回传超时毫秒（默认 25000，上限 45000）"
         }
       }
     }

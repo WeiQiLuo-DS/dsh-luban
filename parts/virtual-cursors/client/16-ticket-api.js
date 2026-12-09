@@ -23,7 +23,7 @@ function fetchTicketDetail(ticketId) {
   });
 }
 
-function openMiniTicket(ticketId) {
+function openMiniTicket(ticketId, initialTab) {
   var prev = store.get().miniTicket;
   var vp = viewport();
   var size = (prev && prev.size) || {
@@ -34,11 +34,12 @@ function openMiniTicket(ticketId) {
     x: Math.max(16, Math.floor((vp.w - size.w) / 2)),
     y: Math.max(56, Math.floor((vp.h - size.h) / 2)),
   };
+  var nextTab = initialTab || (prev && prev.tab) || "chat";
   store.set({
     selectedTicketId: ticketId,
     miniTicket: {
       ticketId: ticketId,
-      tab: (prev && prev.tab) || "feed",
+      tab: nextTab,
       loading: true,
       data: null,
       error: null,
@@ -53,6 +54,7 @@ function openMiniTicket(ticketId) {
     },
   });
   fetchTicketDetail(ticketId);
+  if (typeof fetchRoleDialogue === "function") fetchRoleDialogue("@" + ticketId, ticketId);
 }
 
 function closeMiniTicket() {

@@ -9,6 +9,7 @@ import { buildDiskRecoveryContext, scanBacklogTickets } from "./tickets.ts";
 import { messageOf, readNumber, readString } from "./util.ts";
 import { dispatchBacklogTicket, type DispatchContext } from "./worker-dispatch.ts";
 import { completeReviewedTicket, handleTicketRework, releaseWorkerSlotForTicket, syncQaReviewTickets, type QaSyncState } from "./worker-lifecycle.ts";
+import { DialogueRouter } from "./dialogue-router.ts";
 import type { EnsureInput, EnsureResult, OffPeakGateHook, OrchestratorSnapshot, SessionFailure, SessionOrchestratorOptions, SessionRecord, SyncResult } from "./types.ts";
 
 export class SessionOrchestrator {
@@ -27,6 +28,7 @@ export class SessionOrchestrator {
   private offpeakGate: OffPeakGateHook | undefined;
   private readonly wokenKeys = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
+  private readonly dialogue: DialogueRouter;
 
   constructor(options: SessionOrchestratorOptions) {
     this.options = options;
@@ -52,6 +54,13 @@ export class SessionOrchestrator {
     this.store.load();
     this.hostAttached = this.store.isHostAttached();
     if (options.signal?.aborted) this.disposed = true;
+    this.dialogue = new DialogueRouter({
+      workspaceDir: options.workspaceDir, ticketsRoot: this.ticketsRoot, workerRoleId: this.workerRoleId,
+      qaRoleId: this.qaState.qaRoleId, spawnTimeoutMs: this.spawnTimeoutMs, store: this.store, timeline: options.timeline,
+      getRoles: options.getRoles, getRuntimes: () => options.getRuntimes?.() ?? [],
+      spawnContext: () => this.spawnContext(), save: () => this.save(),
+      announceSpawn: (record, source) => this.announceSpawn(record, source), emit: options.emit,
+    });
   }
 
   snapshot(): OrchestratorSnapshot {
@@ -76,20 +85,8 @@ export class SessionOrchestrator {
   ensure(input: EnsureInput = {}): Promise<EnsureResult> {
     return this.serialized(() =>
       this.store.withLock(async () => {
-        const result: EnsureResult = {
-          ok: true,
-          degraded: false,
-          hostAttached: this.hostAttached,
-          bound: [],
-          spawned: [],
-          reused: [],
-          failed: [],
-        };
-        if (this.disposed) {
-          result.degraded = true;
-          result.ok = false;
-          return result;
-        }
+        const result: EnsureResult = { ok: true, degraded: false, hostAttached: this.hostAttached, bound: [], spawned: [], reused: [], failed: [] };
+        if (this.disposed) { result.degraded = true; result.ok = false; return result; }
         const model = normalizeModel(input.model);
         if (model) this.hostModel = model;
         const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
@@ -103,10 +100,7 @@ export class SessionOrchestrator {
               this.persist(result);
               result.reused.push(toSessionRecord(existing, sessionId));
             } else {
-              this.addFailure(
-                result,
-                this.failure(this.coordinatorRoleId, "bind", `宿主会话 "${sessionId}" 已绑定到角色 "${existing.roleId}"`, undefined, sessionId),
-              );
+              this.addFailure(result, this.failure(this.coordinatorRoleId, "bind", `宿主会话 "${sessionId}" 已绑定到角色 "${existing.roleId}"`, undefined, sessionId));
             }
           } else {
             try {
@@ -116,11 +110,7 @@ export class SessionOrchestrator {
                 result.recoverySummary = recoverySummary;
                 result.bound.push(toSessionRecord(binding, sessionId));
                 this.persist(result);
-                this.record(
-                  "session.bound",
-                  { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model, recoverySummary },
-                  `已绑定宿主会话 ${sessionId} 为主控（${recoverySummary}）`,
-                );
+                this.record("session.bound", { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model, recoverySummary }, `已绑定宿主会话 ${sessionId} 为主控（${recoverySummary}）`);
               }
             } catch (error) {
               this.addFailure(result, this.failure(this.coordinatorRoleId, "bind", messageOf(error), undefined, sessionId));
@@ -128,11 +118,7 @@ export class SessionOrchestrator {
           }
         }
         result.hostAttached = this.hostAttached;
-        if (!this.hostAttached) {
-          result.degraded = true;
-          result.ok = false;
-          return result;
-        }
+        if (!this.hostAttached) { result.degraded = true; result.ok = false; return result; }
         const sync = await this.syncLocked();
         result.spawned.push(...sync.spawned);
         for (const failure of sync.failed) this.addFailure(result, failure, false);
@@ -204,10 +190,36 @@ export class SessionOrchestrator {
     return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnConflict(payload, this.wakeContext()));
   }
   handleQuestionResolved(payload: unknown): Promise<boolean> {
-    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnQuestionResolved(payload, this.wakeContext()));
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(async () => {
+      const coordOk = await wakeCoordinatorOnQuestionResolved(payload, this.wakeContext());
+      const workerOk = await this.dialogue.pushQuestionResolution(payload);
+      return coordOk || workerOk;
+    });
   }
   handleAgentSync(payload: unknown): Promise<boolean> {
-    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnHumanSync(payload, this.wakeContext()));
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(async () => {
+      const woke = await wakeCoordinatorOnHumanSync(payload, this.wakeContext());
+      if (woke) {
+        const tid = payload && typeof payload === "object" ? (payload as Record<string, unknown>).ticketId : undefined;
+        if (typeof tid === "string") this.dialogue.resetForTicket(tid);
+        return true;
+      }
+      return this.dialogue.routeAgentSync(payload);
+    });
+  }
+  handleTicketIntervene(payload: unknown): Promise<{ delivered: boolean; sessionId?: string; reason?: string }> {
+    return this.disposed || !this.hostAttached
+      ? Promise.resolve({ delivered: false, reason: "no-active-worker" })
+      : this.serialized(() => this.dialogue.deliverTicketIntervene(payload));
+  }
+  resetDialogueForTicket(payload: unknown): void {
+    const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
+    if (typeof rec?.ticketId === "string") this.dialogue.resetForTicket(rec.ticketId);
+    if (Array.isArray(rec?.ticketIds)) {
+      for (const id of rec.ticketIds) if (typeof id === "string") this.dialogue.resetForTicket(id);
+    }
   }
 
   handleTicketStarted(payload: unknown): Promise<SyncResult> {

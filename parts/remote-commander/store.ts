@@ -149,10 +149,9 @@ export class RemoteConfigStore {
     }
     const existingToken = typeof parsed.token === "string" ? parsed.token.trim() : "";
     const token = existingToken || randomBytes(16).toString("hex");
-    const allowPrivateWebhook = parsed.allowPrivateWebhook === true;
     let webhookUrl = "";
     if (typeof parsed.webhookUrl === "string" && parsed.webhookUrl.trim()) {
-      try { webhookUrl = validateWebhookUrl(parsed.webhookUrl, allowPrivateWebhook); } catch { webhookUrl = ""; }
+      try { webhookUrl = validateWebhookUrl(parsed.webhookUrl); } catch { webhookUrl = ""; }
     }
     const feishuAllowedSenders = Array.isArray(parsed.feishuAllowedSenders)
       ? parsed.feishuAllowedSenders.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
@@ -169,7 +168,6 @@ export class RemoteConfigStore {
       notify: normalizeNotify(parsed.notify, DEFAULT_NOTIFY),
       token,
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
-      ...(allowPrivateWebhook ? { allowPrivateWebhook: true } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : new Date().toISOString(),
@@ -211,10 +209,9 @@ export class RemoteConfigStore {
   }): RemoteConfig {
     this.syncFromDisk();
     const cur = this.config;
-    const allowPrivate = typeof patch.allowPrivateWebhook === "boolean" ? patch.allowPrivateWebhook : Boolean(cur.allowPrivateWebhook);
     let webhookUrl = cur.webhookUrl;
     if (typeof patch.webhookUrl === "string") {
-      webhookUrl = validateWebhookUrl(patch.webhookUrl, allowPrivate);
+      webhookUrl = validateWebhookUrl(patch.webhookUrl);
     }
     const feishuAllowedSenders = patch.feishuAllowedSenders !== undefined
       ? (Array.isArray(patch.feishuAllowedSenders)
@@ -234,7 +231,6 @@ export class RemoteConfigStore {
       notify: patch.notify !== undefined ? normalizeNotify(patch.notify, cur.notify) : { ...cur.notify },
       token: cur.token,
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
-      ...(allowPrivate ? { allowPrivateWebhook: true } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
       updatedAt: new Date().toISOString(),

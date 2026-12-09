@@ -1,6 +1,6 @@
 # 宿主焊点与自愈 SOP（HOST-SEAMS）
 
-工作台不是独立宿主，而是焊在 **DeepSeek Harness（DSH）** 上的 7 个接缝。DSH 升级时最先坏的
+工作台不是独立宿主，而是焊在 **DeepSeek Harness（DSH）** 上的 7 个接缝。工作台遵循**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**原则：内核只保留 16 个零耦合通用工程零件、4 大核心角色、纯净 `/preview` 同源沙盘与 3 条真底线。DSH 升级时最先坏的
 永远是接缝，且报错往往长得像业务 bug（例如「工单派不出去」其实是会话控制器没注入）。这份
 文档只记录**接缝**：能力名、我方文件、对宿主的契约假设、官方改版的典型报错、核验命令。
 内部零件业务逻辑不在此抄写；要改某个能力，请直接读对应 `parts/<id>/`。
@@ -15,7 +15,7 @@
 | 1 | `tools/post-execute` 尾部注入 | `loader/index.js`（`parts/temporal-pulse/`） | 注入消息须带合法 `source`：`kind` 为非空字符串且 `!== "plugin"`，即 `{ kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" }` | `SessionFormatError`、`Cannot read properties of undefined (reading 'kind')` | `node scripts/wb.mjs doctor \| grep loader-sync-pulse` |
 | 2 | 会话创建 / 投递 / 取消 | `loader/host-config.js`（`createDshSessionRuntime`） | `ctx.inject(["sessionController"])` 提供 `create`、`selectModel`、`prompt({ requestId, sessionId, mode: "steer"\|"queue", content, clientTimeZone })`、`cancel` | `sessionControllerReady=false`、派单后无会话、`prompt is not a function` | `node scripts/wb.mjs doctor \| grep session-controller` |
 | 3 | 角色物理权限封闭 | `loader/host-bridge.js` + `parts/role-confinement/index.ts` | `ctx.on("agent/created")` 拿得到 live agent；`agent.tools.view()` / `agent.tools.restrict(...)` 可正向白名单 | 执行/QA 代理仍能弹窗提问、`tools.restrict is not a function`、越权工具未注销 | `node scripts/wb.mjs doctor \| grep role-confinement` |
-| 4 | HTTP 路由与端口广播 | `loader/index.js` + `loader/web-handlers.js` + `parts/overlay-drawer/bridge.ts` + `parts/remote-commander/lan-server.ts` | `ctx.inject(["webServer"])` 可挂 `/api/workbench-v2/*`；启动时把 `apiBase` 写进 `~/.dsh/workbench-v2/runtime-endpoint.json`；`/preview` 附带 `CSP: sandbox` 与 `__wbCursorQuery` 探针并拦截敏感路径；`remote-commander` 另起可配置端口（默认 `:8952`）`Joint Contract v2` 无线网关（仅开放 `/remote/*`） | 面板全白、`/state` 404、外部 CLI 报「未检测到运行中的工作台服务端点」、无线伴侣 `/remote/ping` 不可达 | `node scripts/wb.mjs doctor \| grep -E "endpoint-file\|http-"` |
+| 4 | HTTP 路由与端口广播 | `loader/index.js` + `loader/web-handlers.js` + `parts/overlay-drawer/bridge.ts` + `parts/blueprint-board/preview-route.ts` + `parts/session-orchestrator/dialogue-route.ts` | `ctx.inject(["webServer"])` 可挂 `/api/workbench-v2/*`（含 `GET/POST /dialogue` 双向对话端点）；启动时把 `apiBase` 写进 `~/.dsh/workbench-v2/runtime-endpoint.json`；本地桥接取消 `X-Workbench-*` 前置自定义 Header 门槛（保持回环 + 同源校验）；`/preview` 为纯净同源沙盘（仅拦 `.env`/`.git`/`.workbench` 等敏感路径返回 `403`）；可选无线网关（默认 `:8952`）由生态扩展零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 通过 `dropin-parts` 按需热挂载 | 面板全白、`/state` 404、外部 CLI 报「未检测到运行中的工作台服务端点」 | `node scripts/wb.mjs doctor \| grep -E "endpoint-file\|http-"` |
 | 5 | 外部模型桥与审批透传 | `loader/host-bridge.js` + `parts/external-router/` | `ctx.inject(["llm"])` 的 `llm.registerAdapter` 可注册 ACP 适配器；宿主审批请求可转发成原生审批卡片 | 模型下拉框无外部条目、`llmReady=false`、审批卡片不出现 | `node scripts/wb.mjs doctor \| grep llm-adapter` |
 | 6 | 角色提示词冻结注入 | `loader/index.js` | `ctx.inject(["systemPrompt"])` 的 `systemPrompt.section({ name, order, text })` 在会话首次装配时注入且此后不变 | 角色提示词丢失、每轮前缀抖动导致 KV Cache 全 miss | `node scripts/wb.mjs doctor \| grep loader-system-prompt` |
 | 7 | 前端叠层与设置页 | `client/index.js`（经 `scripts/build.mjs` 打包，源在 `parts/virtual-cursors/`） | `shell.overlay` 挂右下角胶囊浮窗；`settings.section` 挂人类可点的零件开关 | 右下角无胶囊、设置页「工作台」分区消失、`client/index.js` 未重建 | `node scripts/wb.mjs doctor \| grep -E "client-overlay\|active-kernel"` |
@@ -23,9 +23,12 @@
 **静态外壳 vs 热更内核**（焊点 4 的附带纪律，最容易被误解）：
 
 - 改 `loader/*`（以及宿主声明 `package.json` / `cordis.patch.yml`）：属于**静态外壳**，必须**重启一次 DSH** 才生效；
-- 改 `parts/*`、`core/*` 或前端叠层（`parts/virtual-cursors/client/*` 构建出的 `client/index.js`）：属于**热更内核与热更前端包**，构建后通过 `POST /config` / `client.reload` 在原地原子换新（已正式移除 `candidate-<id>` 双内核共驻机制与 `ticket.draft.field` 假打字动画），工具句柄与页面草稿不断链。
+- 改 `parts/*`、`core/*` 或前端叠层（`parts/virtual-cursors/client/*` 构建出的 `client/index.js`）：属于**热更内核与热更前端包**，构建后通过 `POST /config` / `wb_reload(hot)` / `client.reload` 在原地原子换新（已正式移除 `candidate-<id>` 双内核共驻机制与 `ticket.draft.field` 假打字动画），工具句柄与页面草稿不断链。
+- **`toDshParameters` 数组 `items` 强类型接缝契约**（`loader/host-config.js`）：向 DSH `defineTool` / OpenAI / Gemini 兼容层注册工具 Schema 时，所有 `type: "array"` 参数必须通过 `normalizeArrayItems` 规范化为非空强类型 `items`（缺失、`{}` 或非标准 `type: "json"` 统一回退 `{ type: "string" }`；`type: "object"` 补齐 `additionalProperties: true`；嵌套数组与 `oneOf` 递归规范化），严禁向宿主吐出空 `{}` 或 `{ type: "json" }` 导致模型工具 Schema 校验失败。
+- **`wb_reload` 非自锁热切契约**（`loader/bootloader.js`）：`callTool(toolName, ...)` 执行期间仅对非 `wb_reload` 工具递增 `inFlight` 并在 `finally` 唤醒 `drainWaiters`，确保 `wb_reload(hot)` 内部调用 `reload() -> swapTo() -> drainInFlight()` 时不会等待自己退出而产生死锁（仅等待其他真实在途工具排空）。
+- **双向对话与裁决桥接契约**（`parts/session-orchestrator/dialogue-router.ts` + `parts/blueprint-board/ticket-questions.ts`）：`wb_sync` 与 `POST /dialogue` 经 `DialogueRouter` 按 `@coordinator`/`@qa`/`@worker.<role>`/`@T-xxxx` 通过 `sessionController` 唤醒空闲目标并捕获回复（忙碌时转 `<sync-pulse>`，`urgent: true` 立即 `steer`），连续跨代理互醒内置 `<= 4` 轮熔断；`needDecision: true` 自动写入 `questions.json`，`resolve_question` 后自动推回原工单 Worker。
 - 外部 MCP 与角色权限发现：`scripts/mcp-bridge.mjs` 通过 `/state` 动态读取 `state.tools` 与 `state.roles`（含自定义 `extends` 与 `.workbench/parts/*` 热插拔工具），无需硬编码或修改宿主静态清单；`RoleProvider.skipQa` 支持数据驱动免 QA 快速结单。
-- 需要重启时**不要手工强杀进程**：`parts/host-reloader` 会在全宿主双空闲且用户静默后拉起独立脚本静默自启（保留前台窗口与最小化状态、不抢焦点），新进程就绪后自动恢复零件开关、重绑工程与主控。诊断入口是 `doctor` 的 `shell-freshness` 检查。
+- 需要重启时**不要手工强杀进程**：`parts/host-reloader` 会在全宿主双空闲且用户静默后拉起独立脚本静默自启（保留前台窗口与最小化状态、不抢焦点，且先关闭外层 Electron 根壳再终止子进程以防误弹崩溃框），新进程就绪后自动恢复零件开关、重绑工程与主控。诊断入口是 `doctor` 的 `shell-freshness` 检查。
 
 ## 三步自愈 SOP
 

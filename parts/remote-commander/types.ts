@@ -139,19 +139,8 @@ export interface RemoteCommandResult {
   action?: string;
   contractVersion?: number;
   effectiveTier?: "l1_web" | "errand_no_qa" | "l3_main";
-  strippedL1Draft?: boolean;
-  downgradedRefused?: boolean;
   ticketId?: string;
   data?: unknown;
-}
-
-export interface MobileDevicePresence {
-  online: boolean;
-  deviceId?: string;
-  deviceName?: string;
-  capabilities?: string[];
-  guardState: "normal" | "captcha_or_login" | "payment_blocked";
-  lastSeenAt?: string;
 }
 
 export interface RemotePublicState {
@@ -165,14 +154,14 @@ export interface RemotePublicState {
   notify: RemoteNotifyPrefs;
   hasToken: boolean;
   tokenHint: string;
-  lanPort: number;
-  lanListening: boolean;
+  lanPort?: number;
+  lanListening?: boolean;
   lanError?: string;
   errandRoleId: string;
-  candidateUrls: string[];
+  candidateUrls?: string[];
   latestSeq: number;
-  mobileDevice: MobileDevicePresence;
-  pendingMobileActions: Array<Record<string, unknown>>;
+  mobileDevice?: Record<string, unknown>;
+  pendingMobileActions?: Array<Record<string, unknown>>;
   recentDeliveries: DeliveryLogItem[];
   feishuActiveBots: string[];
   commandEndpoint: string;

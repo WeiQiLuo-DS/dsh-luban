@@ -180,7 +180,7 @@ export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: W
 export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeContext): Promise<boolean> {
   if (!payload || typeof payload !== "object") return false;
   const rec = payload as Record<string, unknown>;
-  const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+  const summary = (typeof rec.summary === "string" ? rec.summary : typeof rec.message === "string" ? rec.message : "").trim();
   if (!summary) return false;
   const actorRaw = typeof rec.actor === "string" ? rec.actor.trim() : "";
   const actor = actorRaw.toLowerCase();
@@ -190,6 +190,7 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
   const to = typeof rec.to === "string" ? rec.to.trim().replace(/^@+/, "").toLowerCase() : "";
   if (to !== "coordinator" && to !== sessionId.toLowerCase()) return false;
   const topic = typeof rec.topic === "string" && rec.topic.trim() ? rec.topic.trim() : "feedback";
+  if (topic === "dialogue.chat") return false;
   const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip(summary, 40)}`;
   if (ctx.wokenKeys.has(key)) return false;
   const msg = `[DSH 工作台 · 人类反馈 | ${topic}]\n${clip(summary, 500)}`;

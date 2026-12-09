@@ -145,6 +145,7 @@ var store = (function () {
     bridgeBusy: "",
     bridgeCardOpen: false,
     remoteCommander: null,
+    mobileCompanion: null,
     remoteDiscovery: null,
     remoteLoading: false,
     remoteBusy: "",
@@ -159,6 +160,7 @@ var store = (function () {
     reloadClock: 0,
     fleetView: "graph",
     fleetRehearsing: false,
+    roleChatTarget: null,
   };
   var subs = [];
   function set(patch) {
@@ -232,22 +234,20 @@ var store = (function () {
     if (type === "coordinator.presence") {
       next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
     }
-    if (
-      type !== "agent.cursor" &&
-      type !== "ticket.draft.field" &&
-      type !== "surface.changed" &&
-      type !== "surface.cursor" &&
-      type !== "surface.draft" &&
-      type !== "coordinator.presence"
-    ) {
-      var summary = raw.summary || raw.text || raw.line || raw.topic || type || "系统事件";
+    if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed" &&
+        type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence") {
+      var summary = raw.summary || raw.message || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");
+      var d = raw.data && typeof raw.data === "object" ? Object.assign({}, raw.data) : {};
+      if (raw.ticketId && !d.ticketId) d.ticketId = raw.ticketId;
+      if ((raw.fromRole || raw.roleId) && !d.roleId) d.roleId = raw.fromRole || raw.roleId;
+      if (raw.needDecision === true) d.needDecision = true;
+      if (Array.isArray(raw.options) && !d.options) d.options = raw.options;
+      if (raw.questionId && !d.questionId) d.questionId = raw.questionId;
       events = [{
         id: raw.id || String(now) + "-" + String(events.length),
-        event: type || raw.kind || "system",
-        kind: raw.kind || type,
-        actor: actor,
-        summary: summary,
+        event: type || raw.kind || "system", kind: raw.kind || (type === "agent.sync" ? "sync" : type),
+        topic: raw.topic || "", to: raw.to || "", actor: actor, summary: summary, data: d,
         at: raw.at || raw.recordedAt || new Date().toISOString(),
       }].concat(state.events).slice(0, 100);
     }

@@ -316,7 +316,8 @@ async function createKernel(opts) {
         }
         if (resolved) {
           const policy = resolveEffectiveRoleTools(resolved.id);
-          if (policy.deny?.includes(name) || policy.allow && !policy.allow.includes(name)) {
+          const isQuestionOpen = name === "wb_ticket" && (args?.action === "open_question" || args?.action === "defer");
+          if (!isQuestionOpen && (policy.deny?.includes(name) || policy.allow && !policy.allow.includes(name))) {
             throw new Error(`Tool "${name}" is confined out of role "${resolved.id}"`);
           }
         }
@@ -1177,7 +1178,7 @@ function detectPythonExecutable() {
   return null;
 }
 function writeFrame(child, frame) {
-  return new Promise((resolve17, reject) => {
+  return new Promise((resolve18, reject) => {
     const onError = (error) => {
       child.stdin.off("error", onError);
       reject(error);
@@ -1186,7 +1187,7 @@ function writeFrame(child, frame) {
     child.stdin.write(frame, (error) => {
       child.stdin.off("error", onError);
       if (error) reject(error);
-      else resolve17();
+      else resolve18();
     });
   });
 }
@@ -1267,10 +1268,10 @@ var PersistentPythonSession = class {
     const force = setTimeout(() => killProcessTree(child, true), 1e3);
     force.unref();
     let hardStop;
-    const exited = new Promise((resolve17) => {
-      hardStop = setTimeout(resolve17, 4e3);
+    const exited = new Promise((resolve18) => {
+      hardStop = setTimeout(resolve18, 4e3);
       hardStop.unref();
-      child.once("exit", resolve17);
+      child.once("exit", resolve18);
     });
     try {
       child.stdin.end();
@@ -1406,8 +1407,8 @@ var PersistentPythonSession = class {
   readExact(size) {
     if (this.deadError) return Promise.reject(this.deadError);
     if (this.pending) return Promise.reject(new Error("\u4E0D\u5141\u8BB8\u5E76\u53D1\u8BFB\u53D6 Python \u534F\u8BAE\u5E27"));
-    return new Promise((resolve17, reject) => {
-      this.pending = { size, resolve: resolve17, reject };
+    return new Promise((resolve18, reject) => {
+      this.pending = { size, resolve: resolve18, reject };
       this.pumpRead();
     });
   }
@@ -1640,7 +1641,7 @@ function registerVaultTool(chassis, vault) {
       sourceGroup: { type: "string", description: "\u6309\u77E5\u8BC6\u6E90 ID \u8FC7\u6EE4\uFF08action=search \u65F6\u53EF\u9009\uFF09\u3002" },
       topic: { type: "string", description: "\u65E5\u5FD7\u7B80\u77ED\u4E3B\u9898\uFF08action=write \u65F6\u5FC5\u586B\uFF09\u3002" },
       summary: { type: "string", description: "\u7EAF\u6587\u672C\u7ECF\u9A8C\u6559\u8BAD\u6216\u51B3\u7B56\u6458\u8981\uFF08action=write \u65F6\u5FC5\u586B\uFF09\u3002" },
-      tags: { type: "array", description: "\u53EF\u9009\u6807\u7B7E\u5B57\u7B26\u4E32\u6570\u7EC4\uFF08action=write \u65F6\u4F7F\u7528\uFF09\u3002" }
+      tags: { type: "array", description: "\u53EF\u9009\u6807\u7B7E\u5B57\u7B26\u4E32\u6570\u7EC4\uFF08action=write \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } }
     },
     async execute(args) {
       const action = typeof args.action === "string" ? args.action.trim() : "";
@@ -1964,44 +1965,255 @@ ${parts.join("\n\n")}`, 4800);
 // parts/temporal-pulse/index.ts
 import { existsSync as existsSync8, mkdirSync as mkdirSync5, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname4, join as join9 } from "node:path";
+
+// core/pulse-hooks.ts
+import { randomUUID } from "node:crypto";
+var CURSOR_BACKGROUND_TOOLS = /* @__PURE__ */ new Set([
+  "job_output",
+  "job_list",
+  "job_kill",
+  "read",
+  "read_file",
+  "grep",
+  "glob",
+  "pwsh",
+  "bash",
+  "shell",
+  "exec",
+  "web_fetch",
+  "web_search",
+  "web_call",
+  "todo_write",
+  "list_agents",
+  "wait_agent",
+  "session_list",
+  "session_search",
+  "session_event_read",
+  "session_event_search",
+  "session_trace"
+]);
+var CURSOR_PHASE_BY_TOOL = {
+  wb_plan: "intent",
+  wb_ticket: "intent",
+  wb_submit: "execution",
+  wb_review: "review",
+  wb_role: "presence",
+  wb_bridge: "presence",
+  wb_surface: "presence",
+  wb_sync: "execution",
+  wb_python: "execution",
+  write: "execution",
+  edit: "execution",
+  write_file: "execution",
+  edit_file: "execution",
+  replace_in_file: "execution",
+  multi_edit: "execution",
+  apply_patch: "execution"
+};
+var PLAN_INTENTS = {
+  annotate: "\u6B63\u5728\u628A\u6279\u6CE8\u5199\u5230\u84DD\u56FE\u7AE0\u8282\u4E0A",
+  commit: "\u6B63\u5728\u66F4\u65B0\u84DD\u56FE\u6B63\u6587",
+  overview: "\u6B63\u5728\u67E5\u770B\u84DD\u56FE\u603B\u7EB2\u4E0E\u7EA2\u7EBF",
+  draft: "\u6B63\u5728\u8D77\u8349\u84DD\u56FE\u8349\u7A3F"
+};
+var TICKET_INTENTS = {
+  dispatch: "\u6B63\u5728\u628A\u65BD\u5DE5\u5207\u7247\u6D3E\u7ED9\u6267\u884C\u4EE3\u7406",
+  quick: "\u6B63\u5728\u76F4\u6D3E\u4E00\u6B65\u5FEB\u5355",
+  release: "\u6B63\u5728\u5F00\u95F8\u653E\u884C\u5F85\u6D3E\u5DE5\u5355",
+  start: "\u6B63\u5728\u542F\u52A8\u6267\u884C\u4EE3\u7406",
+  rework: "\u6B63\u5728\u628A\u5DE5\u5355\u9000\u56DE\u8FD4\u5DE5",
+  intervene: "\u6B63\u5728\u628A\u4EBA\u7C7B\u7EA0\u504F\u63A8\u8FDB\u5DE5\u5355",
+  defer: "\u6B63\u5728\u628A\u5F85\u88C1\u51B3\u95EE\u9898\u6446\u5230\u4EBA\u7C7B\u9762\u524D",
+  resolve_question: "\u6B63\u5728\u8BB0\u5F55\u4EBA\u7C7B\u88C1\u51B3",
+  snapshot: "\u6B63\u5728\u5237\u65B0\u4EFB\u52A1\u770B\u677F\u5FEB\u7167"
+};
+var TOOL_INTENTS = {
+  wb_submit: "\u6B63\u5728\u4EA4\u5377\uFF0C\u7B49\u5F85\u9ED1\u76D2 QA \u9A8C\u6536",
+  wb_review: "\u6B63\u5728\u4EE5\u4F4F\u6237\u89C6\u89D2\u9ED1\u76D2\u9A8C\u6536",
+  wb_role: "\u6B63\u5728\u8C03\u6574\u89D2\u8272\u5206\u5DE5\u4E0E\u5DE5\u4F5C\u6D41",
+  wb_bridge: "\u6B63\u5728\u63A2\u6D4B\u5916\u90E8\u5BA2\u6237\u7AEF\u7684\u53EF\u7528\u80FD\u529B",
+  wb_surface: "\u6B63\u5728\u628A\u9762\u677F\u6446\u5230\u684C\u9762\u4E0A",
+  wb_sync: "\u6B63\u5728\u5411\u4E3B\u63A7\u540C\u6B65\u8FDB\u5C55",
+  wb_python: "\u6B63\u5728\u5E38\u9A7B Python \u4E2D\u8FD0\u7B97\u4E0E\u9A8C\u771F",
+  write: "\u6B63\u5728\u6539\u5F00\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  edit: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  write_file: "\u6B63\u5728\u7F16\u5199\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  edit_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  replace_in_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
+  multi_edit: "\u6B63\u5728\u6279\u91CF\u4FEE\u8BA2\u5DE5\u5355\u6587\u4EF6",
+  apply_patch: "\u6B63\u5728\u5E94\u7528\u4EE3\u7801\u8865\u4E01"
+};
+var SYNC_PULSE_SOURCE = { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" };
+var str = (value) => typeof value === "string" ? value.trim() : "";
+function cursorAnchorFor(toolName, args = {}) {
+  const ticketId = str(args.ticketId);
+  const nodeId = str(args.nodeId);
+  if (toolName === "wb_plan") return nodeId ? `node:${nodeId}` : "panel:blueprint";
+  if (toolName === "wb_ticket" || toolName === "wb_submit" || toolName === "wb_review") {
+    return ticketId ? `ticket:${ticketId}` : "panel:task-board";
+  }
+  if (toolName === "wb_role") return "panel:workbench.settings";
+  if (toolName === "wb_bridge") return "panel:client-bridge";
+  if (toolName === "wb_surface") return str(args.panelId) ? `panel:${str(args.panelId)}` : "";
+  if (toolName === "wb_sync") return "panel:activity-stream";
+  if (toolName === "write" || toolName === "edit" || toolName === "write_file" || toolName === "edit_file" || toolName === "replace_in_file" || toolName === "multi_edit" || toolName === "apply_patch" || toolName === "wb_python") {
+    return ticketId ? `ticket:${ticketId}` : "";
+  }
+  return "";
+}
+function cursorIntentFor(toolName, args = {}) {
+  const verb = str(args.action);
+  if (toolName === "wb_plan") return PLAN_INTENTS[verb] || "\u6B63\u5728\u6574\u7406\u84DD\u56FE\u4E0E\u8349\u7A3F";
+  if (toolName === "wb_ticket") return TICKET_INTENTS[verb] || "\u6B63\u5728\u66F4\u65B0\u4EFB\u52A1\u770B\u677F";
+  return TOOL_INTENTS[toolName] || "\u6B63\u5728\u63A8\u8FDB\u5DE5\u4F5C\u53F0\u4EFB\u52A1";
+}
+function cursorEventFor(toolName, args = {}, role = {}, ticketId = "") {
+  const name = str(toolName);
+  if (!name || CURSOR_BACKGROUND_TOOLS.has(name)) return null;
+  const mergedArgs = ticketId && !str(args.ticketId) ? { ...args, ticketId } : args;
+  const anchorId = cursorAnchorFor(name, mergedArgs);
+  if (!anchorId) return null;
+  const phase = CURSOR_PHASE_BY_TOOL[name] || "presence";
+  const verb = str(args.action);
+  const roleId = str(role.id);
+  const payload = {
+    roleId,
+    roleName: str(role.name) || roleId,
+    slotId: roleId,
+    phase,
+    intent: cursorIntentFor(name, args),
+    action: verb ? `${name} \xB7 ${verb}` : name,
+    anchorId,
+    target: anchorId
+  };
+  if (ticketId) payload.ticketId = ticketId;
+  if (str(args.nodeId)) payload.nodeId = str(args.nodeId);
+  return payload;
+}
+function buildPreExecuteCursor(input) {
+  const toolName = str(input?.toolName);
+  const role = input?.role ?? null;
+  if (!toolName || !role) return null;
+  const args = input.args && typeof input.args === "object" ? input.args : {};
+  const ticketId = str(input.ticketId);
+  const at = typeof input.at === "string" && input.at.trim() ? input.at.trim() : (/* @__PURE__ */ new Date()).toISOString();
+  const detail = str(args.filePath) || str(args.path) || str(args.action);
+  const activity = {
+    at,
+    tool: toolName,
+    phase: "start",
+    summary: `${str(role.name) || str(role.id) || "\u4EE3\u7406"} \u6B63\u5728\u6267\u884C ${toolName}${detail ? ` (${detail})` : ""}`,
+    ...ticketId ? { ticketId } : {}
+  };
+  const cursor = cursorEventFor(toolName, args, { id: role.id, name: role.name }, ticketId);
+  return { activity, cursor };
+}
+var TICKET_ADDR_RE = /^t-\d+$/i;
+var HUMAN_ADDR_TOKENS = /* @__PURE__ */ new Set(["human", "ui", "user"]);
+function stripAtPrefix(value) {
+  return typeof value === "string" ? value.trim().replace(/^@+/, "") : "";
+}
+function normalizeAddressToken(value) {
+  return stripAtPrefix(value).toLowerCase();
+}
+function isHumanAddress(value) {
+  return HUMAN_ADDR_TOKENS.has(normalizeAddressToken(value));
+}
+function isBroadcastAddress(value) {
+  const token = normalizeAddressToken(value);
+  return !token || token === "broadcast" || token === "all";
+}
+function matchRecipient(to, recipient) {
+  const rawNoAt = stripAtPrefix(to);
+  const token = rawNoAt.toLowerCase();
+  if (!token || token === "broadcast" || token === "all") return true;
+  const sessionId = recipient.sessionId?.trim() || "";
+  const actor = normalizeAddressToken(recipient.actor);
+  const role = normalizeAddressToken(recipient.role);
+  const roleId = normalizeAddressToken(recipient.roleId);
+  const ticketId = normalizeAddressToken(recipient.ticketId);
+  if (sessionId && rawNoAt === sessionId) return true;
+  if (HUMAN_ADDR_TOKENS.has(token)) {
+    return HUMAN_ADDR_TOKENS.has(actor) || HUMAN_ADDR_TOKENS.has(role) || HUMAN_ADDR_TOKENS.has(roleId) || HUMAN_ADDR_TOKENS.has(sessionId.toLowerCase());
+  }
+  if (token === "coordinator") {
+    return role === "coordinator" || roleId === "coordinator" || roleId.startsWith("coordinator.") || actor === "coordinator";
+  }
+  if (token === "qa") {
+    return role === "qa" || roleId === "qa" || roleId.startsWith("qa.") || actor === "qa" || actor.startsWith("qa.");
+  }
+  if (token.startsWith("qa.")) {
+    return roleId === token || actor === token || role === "qa" && !roleId && actor === token;
+  }
+  if (token === "worker") {
+    return role === "worker" || roleId === "worker" || roleId.startsWith("worker.") || actor === "worker";
+  }
+  if (token.startsWith("worker.")) {
+    return roleId === token || role === token || actor === token;
+  }
+  if (TICKET_ADDR_RE.test(token)) {
+    return ticketId === token || actor === token || sessionId.toLowerCase() === token;
+  }
+  return Boolean(actor && actor === token || roleId && roleId === token || role && role === token);
+}
+function wrapToolResultContexts(extras) {
+  const cleaned = (Array.isArray(extras) ? extras : []).filter((text3) => typeof text3 === "string" && text3.trim().length > 0).map((text3) => text3.trim());
+  if (!cleaned.length) return { additionalContexts: [] };
+  return {
+    additionalContexts: cleaned.map((text3) => ({
+      id: randomUUID(),
+      role: "user",
+      source: { ...SYNC_PULSE_SOURCE },
+      content: [{ type: "text", text: text3 }]
+    }))
+  };
+}
+
+// parts/temporal-pulse/addressing.ts
 function escapeXml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
-}
-function stripAt(value) {
-  return value.trim().replace(/^@+/, "").toLowerCase();
 }
 function normalizeRecipient(target) {
   if (typeof target === "string") {
     const clean2 = target.trim();
-    const token = clean2 ? [stripAt(clean2)] : [];
-    return { cursorKey: clean2 || "default", selfTokens: token, matchTokens: token };
+    return {
+      cursorKey: clean2 || "default",
+      identity: clean2 ? { sessionId: clean2, actor: clean2 } : {}
+    };
   }
   const sessionId = target.sessionId?.trim() || "";
   const actor = target.actor?.trim() || "";
   const role = target.role?.trim() || "";
   const roleId = target.roleId?.trim() || "";
-  const cursorKey = sessionId || actor || roleId || role || "default";
-  const selfTokens = [sessionId, actor].filter(Boolean).map(stripAt);
-  const matchTokens = [sessionId, actor, roleId, role].filter(Boolean).map(stripAt);
-  return { cursorKey, selfTokens, matchTokens };
+  const ticketId = target.ticketId?.trim() || "";
+  const cursorKey = sessionId || actor || roleId || role || ticketId || "default";
+  return {
+    cursorKey,
+    identity: { sessionId, actor, role, roleId, ...ticketId ? { ticketId } : {} }
+  };
 }
-function isRelevantSync(event, selfTokens, matchTokens) {
+function isRelevantSync(event, recipient) {
   if (event.kind !== "sync") return false;
-  const sender = stripAt(event.actor);
+  const senderSid = typeof event.data?.fromSessionId === "string" ? event.data.fromSessionId.trim() : "";
+  if (senderSid && recipient.sessionId && senderSid === recipient.sessionId.trim()) return false;
+  const sender = normalizeAddressToken(event.actor);
+  const selfTokens = [recipient.sessionId, recipient.actor].filter(Boolean).map(normalizeAddressToken);
   if (sender && selfTokens.includes(sender)) return false;
-  if (!event.to) return true;
-  const to = stripAt(event.to);
-  if (!to || to === "broadcast" || to === "all") return true;
-  return matchTokens.includes(to);
+  return matchRecipient(event.to, recipient);
 }
+function renderSyncEvent(event) {
+  const to = event.to ? ` to="${escapeXml(event.to)}"` : "";
+  const ticketId = typeof event.data?.ticketId === "string" && event.data.ticketId.trim() ? ` ticketId="${escapeXml(event.data.ticketId.trim())}"` : "";
+  const urgent = event.data?.urgent === true ? ' urgent="true"' : "";
+  const needDecision = event.data?.needDecision === true ? ' needDecision="true"' : "";
+  return `<event seq="${event.seq}" kind="${event.kind}" actor="${escapeXml(event.actor)}"${to} topic="${escapeXml(event.topic)}"${ticketId}${urgent}${needDecision}>${escapeXml(event.summary)}</event>`;
+}
+
+// parts/temporal-pulse/index.ts
 function maxSeq(events) {
   let max = 0;
   for (const event of events) if (event.seq > max) max = event.seq;
   return max;
-}
-function renderEvent(event) {
-  const to = event.to ? ` to="${escapeXml(event.to)}"` : "";
-  return `<event seq="${event.seq}" kind="${event.kind}" actor="${escapeXml(event.actor)}"${to} topic="${escapeXml(event.topic)}">${escapeXml(event.summary)}</event>`;
 }
 var TemporalPulseTracker = class {
   timeline;
@@ -2029,16 +2241,16 @@ var TemporalPulseTracker = class {
     }
   }
   buildSyncDelta(target) {
-    const { cursorKey, selfTokens, matchTokens } = normalizeRecipient(target);
+    const { cursorKey, identity } = normalizeRecipient(target);
     const hasCursor = this.cursors.has(cursorKey);
     const all = this.timeline.readAll();
     const latestSeq = maxSeq(all);
     const lastSeenSeq = hasCursor ? this.cursors.get(cursorKey) ?? 0 : 0;
-    const unread = this.timeline.readSince(lastSeenSeq).filter((ev) => isRelevantSync(ev, selfTokens, matchTokens)).sort((a, b) => a.seq - b.seq);
+    const unread = this.timeline.readSince(lastSeenSeq).filter((ev) => isRelevantSync(ev, identity)).sort((a, b) => a.seq - b.seq);
     this.cursors.set(cursorKey, Math.max(lastSeenSeq, latestSeq));
     this.persistCursors();
     if (unread.length === 0) return "";
-    return ["<sync-pulse>", ...unread.map(renderEvent), "</sync-pulse>"].join("\n");
+    return ["<sync-pulse>", ...unread.map(renderSyncEvent), "</sync-pulse>"].join("\n");
   }
   buildPulse(target) {
     return this.buildSyncDelta(target);
@@ -2057,15 +2269,24 @@ var temporalPulsePart = {
     chassis.onToolResult?.((ctx) => tracker.buildSyncDelta(ctx));
     chassis.registerTool({
       name: "wb_sync",
-      description: "\u5411\u5171\u4EAB\u65F6\u95F4\u7EBF\u53D1\u9001\u4E00\u6761\u8DE8\u4EE3\u7406\u540C\u6B65\u6D88\u606F\uFF08\u652F\u6301\u5B9A\u5411 @\u89D2\u8272 / @\u4F1A\u8BDDID \u6216\u5168\u5458\u5E7F\u64AD\uFF09\u3002",
+      description: "\u5411\u5171\u4EAB\u65F6\u95F4\u7EBF\u53D1\u9001\u4E00\u6761\u8DE8\u4EE3\u7406\u540C\u6B65\u6D88\u606F\uFF08\u652F\u6301\u5B9A\u5411 @\u89D2\u8272 / @\u5DE5\u5355 / @\u4F1A\u8BDDID / @human \u6216\u5168\u5458\u5E7F\u64AD\uFF09\u3002",
       roles: ["coordinator", "worker", "qa"],
       parameters: {
         to: {
           type: "string",
-          description: '\u76EE\u6807\u63A5\u6536\u8005\uFF0C\u4F8B\u5982 "@coordinator"\u3001"@qa"\u3001\u4F1A\u8BDD ID \u6216 "broadcast"\uFF08\u9ED8\u8BA4 "broadcast"\uFF09\u3002'
+          description: '\u76EE\u6807\u63A5\u6536\u8005\uFF0C\u4F8B\u5982 "@coordinator"\u3001"@qa"\u3001"@worker.dev"\u3001"@T-0001"\u3001"@human"\u3001\u4F1A\u8BDD ID \u6216 "broadcast"\uFF08\u9ED8\u8BA4 "broadcast"\uFF09\u3002'
         },
         topic: { type: "string", description: "\u540C\u6B65\u6D88\u606F\u7684\u7B80\u77ED\u4E3B\u9898\u952E\u3002", required: true },
-        message: { type: "string", description: "\u53D1\u9001\u7ED9\u76EE\u6807\u4EE3\u7406\u7684\u540C\u6B65\u6B63\u6587\u5185\u5BB9\u3002", required: true }
+        message: { type: "string", description: "\u53D1\u9001\u7ED9\u76EE\u6807\u4EE3\u7406\u7684\u540C\u6B65\u6B63\u6587\u5185\u5BB9\u3002", required: true },
+        ticketId: { type: "string", description: "\u53EF\u9009\uFF1A\u5173\u8054\u5DE5\u5355\u4E3B\u952E\uFF08\u5982 T-0001\uFF09\u3002" },
+        urgent: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u5BF9\u5FD9\u788C\u4E2D\u7684\u76EE\u6807\u4EE3\u7406\u7ACB\u5373\u63D2\u8BDD\u5524\u9192\u3002" },
+        needDecision: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u81EA\u52A8\u767B\u8BB0\u4E3A\u5F85\u88C1\u51B3\u95EE\u9898\uFF0C\u4F9B\u4E3B\u63A7\u6216\u4EBA\u7C7B\u62CD\u677F\u3002" },
+        options: {
+          type: "array",
+          description: "\u53EF\u9009\uFF1A\u4F9B\u88C1\u51B3\u53C2\u8003\u7684\u5019\u9009\u9009\u9879\u5217\u8868\u3002",
+          items: { type: "string" }
+        },
+        data: { type: "object", description: "\u53EF\u9009\uFF1A\u9644\u52A0\u7ED3\u6784\u5316\u5143\u6570\u636E\u5BF9\u8C61\u3002" }
       },
       async execute(args, callCtx) {
         const topic = typeof args.topic === "string" ? args.topic : "";
@@ -2074,16 +2295,47 @@ var temporalPulsePart = {
           throw new Error("wb_sync \u9700\u8981\u975E\u7A7A\u7684 topic \u4E0E message");
         }
         const actor = callCtx.actor?.trim() || callCtx.sessionId?.trim() || "system";
+        const fromSessionId = callCtx.sessionId?.trim() || void 0;
+        const fromRole = callCtx.roleId?.trim() || callCtx.role?.trim() || void 0;
         const requestedTo = typeof args.to === "string" ? args.to.trim() : "";
         const to = requestedTo || "broadcast";
+        const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : void 0;
+        const urgent = typeof args.urgent === "boolean" ? args.urgent : void 0;
+        const needDecision = typeof args.needDecision === "boolean" ? args.needDecision : void 0;
+        const options = Array.isArray(args.options) ? args.options.filter((item) => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()) : void 0;
+        const rawData = args.data && typeof args.data === "object" && !Array.isArray(args.data) ? { ...args.data } : {};
+        const data = {
+          ...rawData,
+          ...ticketId ? { ticketId } : {},
+          ...urgent !== void 0 ? { urgent } : {},
+          ...needDecision !== void 0 ? { needDecision } : {},
+          ...options && options.length > 0 ? { options } : {},
+          ...fromSessionId ? { fromSessionId } : {},
+          ...fromRole ? { fromRole } : {}
+        };
         const event = chassis.timeline.append({
           kind: "sync",
           actor,
           to,
           topic,
-          summary: message
+          summary: message,
+          ...Object.keys(data).length > 0 ? { data } : {}
         });
-        chassis.emit("agent.sync", event);
+        chassis.emit("agent.sync", {
+          ...event,
+          actor,
+          fromSessionId,
+          fromRole,
+          to,
+          topic,
+          message,
+          ticketId,
+          urgent,
+          needDecision,
+          options,
+          data: event.data ?? {},
+          ts: event.recordedAt
+        });
         return event;
       }
     });
@@ -2102,7 +2354,7 @@ var BUILTIN_ROLES = [
     name: "\u4E3B\u63A7\u7F16\u6392",
     icon: "\u{1F9ED}",
     color: "#3b66f5",
-    promptInjection: '\u4F60\u8D1F\u8D23\u9700\u6C42\u5BF9\u9F50\u3001\u6C99\u76D8\u6F14\u793A\u3001\u4EBA\u8BDD\u84DD\u56FE\u7EF4\u62A4\u4E0E\u6D3E\u5355\u8C03\u5EA6\u3002\u6E05\u6670\u5C0F\u4E8B\u7528 wb_ticket(action="quick") \u4E00\u6B65\u76F4\u6D3E\uFF1B\u590D\u6742\u5DE5\u7A0B\u7528 wb_plan \u6309\u603B\u7EB2\u4E0E\u5206\u8282\u7EF4\u62A4\u84DD\u56FE\u540E\uFF0C\u6309\u6A21\u5757\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u8C03 wb_ticket(action="dispatch")\uFF1B\u5916\u52E4\u8F7B\u6D3B\u53EF\u76F4\u6D3E worker.errand\uFF1B\u5173\u8054\u7EED\u8DD1\u65F6\u4F20\u5165 reuseFrom\u3002\u4E3B\u63A7\u53EA\u8D1F\u8D23\u601D\u8003\u4E0E\u62C6\u5355\u9A8C\u6536\uFF0C\u91CD\u4F53\u529B\u8BFB\u5199\u4E0E\u65BD\u5DE5\u4E00\u5F8B\u6D3E\u5355\u7ED9 Worker \u56E2\u961F\u6267\u884C\uFF0C\u4E25\u7981\u81EA\u6C61\u4E3B\u4E0A\u4E0B\u6587\u3002',
+    promptInjection: '\u4F60\u8D1F\u8D23\u9700\u6C42\u5BF9\u9F50\u3001\u6C99\u76D8\u6F14\u793A\u3001\u4EBA\u8BDD\u84DD\u56FE\u7EF4\u62A4\u4E0E\u6D3E\u5355\u8C03\u5EA6\u3002\u6E05\u6670\u5C0F\u4E8B\u7528 wb_ticket(action="quick") \u4E00\u6B65\u76F4\u6D3E\uFF1B\u590D\u6742\u5DE5\u7A0B\u7528 wb_plan \u6309\u603B\u7EB2\u4E0E\u5206\u8282\u7EF4\u62A4\u84DD\u56FE\u540E\uFF0C\u6309\u6A21\u5757\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u8C03 wb_ticket(action="dispatch")\uFF1B\u5173\u8054\u7EED\u8DD1\u65F6\u4F20\u5165 reuseFrom\u3002\u4E3B\u63A7\u53EA\u8D1F\u8D23\u601D\u8003\u4E0E\u62C6\u5355\u9A8C\u6536\uFF0C\u91CD\u4F53\u529B\u8BFB\u5199\u4E0E\u65BD\u5DE5\u4E00\u5F8B\u6D3E\u5355\u7ED9 Worker \u56E2\u961F\u6267\u884C\uFF0C\u4E25\u7981\u81EA\u6C61\u4E3B\u4E0A\u4E0B\u6587\u3002',
     tools: {
       allow: [
         "wb_surface",
@@ -2186,33 +2438,6 @@ var BUILTIN_ROLES = [
       "\u9047\u6570\u636E\u7F3A\u5931\u6216\u73AF\u5883\u963B\u585E\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002"
     ],
     qaHint: "\u6838\u9A8C\u63D0\u4EA4\u811A\u672C\u3001\u6570\u636E\u8DEF\u5F84\u4E0E\u5206\u6790\u7ED3\u679C\u7684\u53EF\u590D\u73B0\u6027\u3002"
-  },
-  {
-    id: "worker.errand",
-    category: "worker",
-    name: "\u5916\u52E4\u8F7B\u9A91",
-    icon: "\u{1F3C3}",
-    color: "#0ea5e9",
-    promptInjection: "\u4F60\u662F\u8F7B\u9A91\u5175\u5916\u52E4\u4EE3\u7406\uFF0C\u8D1F\u8D23\u8F7B\u91CF\u7F51\u9875/\u8D44\u6599\u8C03\u7814\u6216\u901A\u8FC7 wb_mobile \u64CD\u7EB5\u624B\u673A\u9690\u8EAB\u526F\u5C4F\u6267\u884C\u591A\u6B65\u6BD4\u4EF7\u4E0E\u8DD1\u817F\uFF0C\u63D0\u7EAF\u540E\u76F4\u63A5\u8C03 wb_submit \u4EA4\u51FA\u7ED3\u6784\u5316\u7ED3\u8BBA\uFF08\u514D QA \u5BA1\u6838\u76F4\u7ED3\uFF09\u3002",
-    tools: {
-      allow: ["wb_mobile", "wb_submit", "wb_sync", "wb_vault", "web_search", "web_fetch", "read_image"],
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"]
-    },
-    knowledgeMounts: ["workbench:capabilities", "workbench:lessons"],
-    runtime: { preset: "standard", isolation: "none" },
-    workflowSteps: [
-      "\u5148\u67E5 app-recipes \u7ECF\u9A8C\u914D\u65B9\uFF0C\u5728\u624B\u673A\u79BB\u5C4F VirtualDisplay \u4E2D\u6267\u884C\u8F7B\u91CF\u5916\u52E4",
-      "\u9047\u767B\u5F55\u6216\u6ED1\u5757\u8C03 bg_handoff_human \u8BF7\u4EBA\u7C7B\u534F\u52A9\uFF1B\u9047\u6536\u94F6\u53F0\u7269\u7406\u505C\u70B9\u51FB\u53EA\u8BFB\u62A5\u4EF7",
-      "\u63D0\u7EAF\u7ED3\u6784\u5316\u5BF9\u6BD4\u7ED3\u8BBA\u8C03 wb_submit \u76F4\u63A5\u7ED3\u5355\uFF08\u4E0D\u8D70 QA \u73AF\u8282\uFF09"
-    ],
-    rules: [
-      "\u53EA\u5728\u72EC\u7ACB\u4F1A\u8BDD\u4E0E\u79BB\u5C4F\u526F\u5C4F\u6267\u884C\u5916\u52E4\u7EC6\u8282\uFF0C\u7981\u6B62\u628A\u51E0\u5341\u8F6E UI \u6811\u539F\u6837\u8F6C\u56DE\u4E3B\u63A7\u3002",
-      "guardState \u89E6\u53D1 payment_blocked \u65F6\u4E25\u7981\u518D\u70B9\u6309\u8D2D\u4E70/\u786E\u8BA4\u952E\uFF0C\u53EA\u63D0\u53D6\u4EF7\u683C/\u4FE1\u606F\u3002",
-      '\u5B8C\u6210\u540E\u8C03\u7528 wb_mobile(op="bg_close") \u91CA\u653E\u526F\u5C4F\u5E76\u5199\u56DE\u53EF\u590D\u7528 recipe \u540E\u8C03 wb_submit\u3002',
-      "\u6BCF\u5B8C\u6210\u4E00\u4E2A\u5173\u952E\u6B65\u9AA4\u987B\u6C47\u62A5\u7B80\u660E\u8FDB\u5EA6\u4E0E\u4E0B\u4E00\u6B65\u52A8\u4F5C\uFF0C\u786E\u4FDD\u684C\u9762\u7AEF\u4E0E\u624B\u673A\u7AEF\u5B9E\u65F6\u53EF\u89C1\u5206\u6B65\u8FDB\u5C55\u3002"
-    ],
-    qaHint: "\u8F7B\u9A91\u5175\u65E0 QA \u73AF\u8282\uFF0C\u51ED\u63D0\u7EAF\u7ED3\u6784\u5316\u7ED3\u8BBA\u76F4\u63A5\u7ED3\u5355\u3002",
-    skipQa: true
   },
   {
     id: "qa.blackbox",
@@ -2350,14 +2575,14 @@ function mountRoleTool(chassis, env) {
       category: { type: "string", description: "\u89D2\u8272\u7C7B\u522B coordinator | worker | qa\uFF08save \u53EF\u9009\uFF0C\u9ED8\u8BA4\u7EE7\u627F\u7236\u7C7B\uFF09" },
       icon: { type: "string", description: "\u56FE\u6807\uFF08\u53EF\u9009\uFF09" },
       color: { type: "string", description: "\u4E3B\u9898\u8272\uFF08\u53EF\u9009\uFF09" },
-      allowTools: { type: "array", description: "\u989D\u5916\u5DE5\u5177\u767D\u540D\u5355\uFF08\u53EF\u9009\uFF09" },
-      denyTools: { type: "array", description: "\u989D\u5916\u7981\u7528\u5DE5\u5177\u9ED1\u540D\u5355\uFF08\u53EF\u9009\uFF09" },
+      allowTools: { type: "array", description: "\u989D\u5916\u5DE5\u5177\u767D\u540D\u5355\uFF08\u53EF\u9009\uFF09", items: { type: "string" } },
+      denyTools: { type: "array", description: "\u989D\u5916\u7981\u7528\u5DE5\u5177\u9ED1\u540D\u5355\uFF08\u53EF\u9009\uFF09", items: { type: "string" } },
       isolation: { type: "string", description: "\u9694\u79BB\u6A21\u5F0F\uFF1Agit-worktree | shadow-dir | none\uFF08\u53EF\u9009\uFF09" },
       preset: { type: "string", description: "\u8FD0\u884C\u65F6\u9884\u8BBE\u540D\u79F0\uFF08\u53EF\u9009\uFF09" },
-      preCheck: { type: "array", description: "\u4EA4\u4ED8\u524D\u68C0\u67E5\u547D\u4EE4\u5217\u8868\uFF08\u53EF\u9009\uFF09" },
-      knowledgeMounts: { type: "array", description: "\u6302\u8F7D\u7684\u77E5\u8BC6\u6E90 ID \u5217\u8868\uFF08\u53EF\u9009\uFF09" },
-      workflowSteps: { type: "array", description: "\u56FA\u5B9A\u5DE5\u4F5C\u6D41\u6B65\u9AA4\uFF0C\u6216\u7528 -> \u5206\u9694\u7684\u5B57\u7B26\u4E32\uFF08\u53EF\u9009\uFF0C\u786C\u6027\u4E0A\u9650 8 \u6761\uFF0C\u8D85\u51FA\u81EA\u52A8\u622A\u65AD\uFF09" },
-      rules: { type: "array", description: "\u6587\u672C\u89C4\u5219\uFF08\u53EF\u9009\uFF0C\u786C\u6027\u4E0A\u9650 8 \u6761\uFF0C\u8D85\u51FA\u81EA\u52A8\u622A\u65AD\uFF09" },
+      preCheck: { type: "array", description: "\u4EA4\u4ED8\u524D\u68C0\u67E5\u547D\u4EE4\u5217\u8868\uFF08\u53EF\u9009\uFF09", items: { type: "string" } },
+      knowledgeMounts: { type: "array", description: "\u6302\u8F7D\u7684\u77E5\u8BC6\u6E90 ID \u5217\u8868\uFF08\u53EF\u9009\uFF09", items: { type: "string" } },
+      workflowSteps: { type: "array", description: "\u56FA\u5B9A\u5DE5\u4F5C\u6D41\u6B65\u9AA4\uFF0C\u6216\u7528 -> \u5206\u9694\u7684\u5B57\u7B26\u4E32\uFF08\u53EF\u9009\uFF0C\u786C\u6027\u4E0A\u9650 8 \u6761\uFF0C\u8D85\u51FA\u81EA\u52A8\u622A\u65AD\uFF09", items: { type: "string" } },
+      rules: { type: "array", description: "\u6587\u672C\u89C4\u5219\uFF08\u53EF\u9009\uFF0C\u786C\u6027\u4E0A\u9650 8 \u6761\uFF0C\u8D85\u51FA\u81EA\u52A8\u622A\u65AD\uFF09", items: { type: "string" } },
       promptInjection: { type: "string", description: "\u804C\u8D23\u63D0\u793A\uFF08\u53EF\u9009\uFF0C\u786C\u6027\u4E0A\u9650 8 \u884C\uFF0C\u8D85\u51FA\u81EA\u52A8\u622A\u65AD\uFF09" },
       qaHint: { type: "string", description: "\u9A8C\u6536\u63D0\u793A\uFF08\u53EF\u9009\uFF09" },
       scope: { type: "string", description: "\u843D\u76D8\u8303\u56F4 workspace\uFF08\u9ED8\u8BA4\uFF09| global" },
@@ -3204,29 +3429,14 @@ function isSensitivePath(workspaceRoot, targetPath) {
   if (lower === ".workbench" || lower.startsWith(".workbench/") && !lower.startsWith(".workbench/preview/")) return true;
   return false;
 }
-var CURSOR_PROBE_SCRIPT = `<script>(function(){window.addEventListener("message",function(e){var d=e&&e.data;if(!d||d.__wbCursorQuery!==1||typeof d.selector!=="string")return;var el=null;try{el=document.querySelector(d.selector);}catch(_){}if(!el)return;var r=el.getBoundingClientRect();if(e.source)e.source.postMessage({__wbCursorRect:1,reqId:d.reqId,x:r.left,y:r.top,w:r.width,h:r.height},"*");});})();</script>`;
-function injectCursorProbeHtml(bytes) {
-  const html = bytes.toString("utf8");
-  if (html.includes("__wbCursorQuery")) return bytes;
-  const idx = html.search(/<\/body\s*>/i);
-  const patched = idx >= 0 ? `${html.slice(0, idx)}${CURSOR_PROBE_SCRIPT}${html.slice(idx)}` : `${html}
-${CURSOR_PROBE_SCRIPT}`;
-  return Buffer.from(patched, "utf8");
-}
 function sendPreviewBytes(httpRes, resolved) {
   const ext = extname(resolved).toLowerCase();
   const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
-  const rawBytes = readFileSync9(resolved);
-  const isHtml = ext === ".html" || ext === ".htm";
-  const isSvg = ext === ".svg";
-  const body = isHtml ? injectCursorProbeHtml(rawBytes) : rawBytes;
+  const body = readFileSync9(resolved);
   httpRes.statusCode = 200;
   httpRes.setHeader?.("content-type", contentType);
   httpRes.setHeader?.("cache-control", "no-store");
   httpRes.setHeader?.("x-content-type-options", "nosniff");
-  if (isHtml || isSvg) {
-    httpRes.setHeader?.("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:");
-  }
   httpRes.end?.(body);
 }
 function createPreviewRouteHandler(workspaceDir, blueprint) {
@@ -3306,8 +3516,31 @@ function createPreviewRouteHandler(workspaceDir, blueprint) {
 }
 
 // parts/blueprint-board/ticket-questions.ts
+import { mkdirSync as mkdirSync8, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join12 } from "node:path";
 function asRecord(v) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+}
+function str2(v) {
+  return typeof v === "string" ? v.trim() : "";
+}
+function syncQuestionsFile(workspaceDir, timeline) {
+  if (!workspaceDir) return;
+  try {
+    const wbDir = resolveWorkbenchDir(workspaceDir);
+    mkdirSync8(wbDir, { recursive: true });
+    const target = join12(wbDir, "questions.json");
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync5(tmp, `${JSON.stringify(projectPendingQuestions(timeline), null, 2)}
+`, "utf8");
+    try {
+      renameSync3(tmp, target);
+    } catch (err) {
+      rmSync4(tmp, { force: true });
+      throw err;
+    }
+  } catch {
+  }
 }
 function projectPendingQuestions(timeline) {
   const events = timeline.readAll();
@@ -3325,6 +3558,7 @@ function projectPendingQuestions(timeline) {
     const qid = typeof data.questionId === "string" && data.questionId.trim() ? data.questionId.trim() : ev.id;
     if (closedIds.has(ev.id) || closedIds.has(qid)) continue;
     const options = Array.isArray(data.options) ? data.options.filter((o) => typeof o === "string" && o.trim().length > 0) : [];
+    const askedBy = str2(data.askedBy) || ev.actor;
     open.push({
       questionId: qid,
       eventId: ev.id,
@@ -3333,7 +3567,8 @@ function projectPendingQuestions(timeline) {
       options,
       ...typeof data.ticketId === "string" && data.ticketId.trim() ? { ticketId: data.ticketId.trim() } : {},
       createdAt: ev.recordedAt,
-      actor: ev.actor
+      actor: ev.actor,
+      askedBy
     });
   }
   return open;
@@ -3346,10 +3581,33 @@ function deferQuestion(timeline, emit, input) {
   const options = Array.isArray(input.options) ? input.options.filter((o) => typeof o === "string" && o.trim().length > 0).map((o) => o.trim()) : [];
   const questionId = `Q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const actor = input.actor?.trim() || "coordinator";
-  const data = { questionId, topic, question, options, ...ticketId ? { ticketId } : {}, resolved: false };
+  const data = { questionId, topic, question, options, askedBy: actor, ...ticketId ? { ticketId } : {}, resolved: false };
   const event = timeline.append({ kind: "question", topic, actor, summary: question, data });
-  emit("question.opened", { event: "question.opened", questionId, eventId: event.id, topic, question, options, ...ticketId ? { ticketId } : {}, at: event.recordedAt, actor });
-  return { questionId, eventId: event.id, topic, question, options, ...ticketId ? { ticketId } : {}, createdAt: event.recordedAt, actor, event };
+  syncQuestionsFile(input.workspaceDir, timeline);
+  emit("question.opened", {
+    event: "question.opened",
+    questionId,
+    eventId: event.id,
+    topic,
+    question,
+    options,
+    askedBy: actor,
+    ...ticketId ? { ticketId } : {},
+    at: event.recordedAt,
+    actor
+  });
+  return {
+    questionId,
+    eventId: event.id,
+    topic,
+    question,
+    options,
+    ...ticketId ? { ticketId } : {},
+    createdAt: event.recordedAt,
+    actor,
+    askedBy: actor,
+    event
+  };
 }
 function resolveQuestion(timeline, emit, input) {
   const questionId = typeof input.questionId === "string" ? input.questionId.trim() : "";
@@ -3368,6 +3626,7 @@ function resolveQuestion(timeline, emit, input) {
     supersedes: target.eventId,
     data: { questionId: target.questionId, answer, resolved: true, ...target.ticketId ? { ticketId: target.ticketId } : {} }
   });
+  syncQuestionsFile(input.workspaceDir, timeline);
   emit("question.resolved", {
     event: "question.resolved",
     questionId: target.questionId,
@@ -3380,14 +3639,30 @@ function resolveQuestion(timeline, emit, input) {
   });
   return { resolved: true, questionId: target.questionId, answer, ...target.ticketId ? { ticketId: target.ticketId } : {}, event };
 }
+function handleSyncQuestionEvent(timeline, emit, payload, workspaceDir) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const rec = payload;
+  const data = asRecord(rec.data);
+  const needDecision = rec.needDecision === true || data.needDecision === true;
+  if (!needDecision) return null;
+  if (data.isReply === true || data.autoCaptured === true) return null;
+  if (str2(data.questionId) || str2(rec.questionId)) return null;
+  const question = str2(rec.message) || str2(rec.summary) || str2(data.question);
+  if (!question) return null;
+  const topic = str2(rec.topic) || str2(data.topic) || "arbitration";
+  const ticketId = str2(rec.ticketId) || str2(data.ticketId) || void 0;
+  const options = Array.isArray(rec.options) ? rec.options : data.options;
+  const actor = str2(rec.actor) || str2(rec.fromRole) || "agent";
+  return deferQuestion(timeline, emit, { topic, question, options, ticketId, actor, workspaceDir });
+}
 
 // parts/blueprint-board/ticket-route.ts
 import { existsSync as existsSync13, readFileSync as readFileSync11, statSync as statSync5 } from "node:fs";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 
 // parts/blueprint-board/ticket-packet.ts
-import { readFileSync as readFileSync10, renameSync as renameSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join12 } from "node:path";
+import { readFileSync as readFileSync10, renameSync as renameSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join13 } from "node:path";
 var TICKET_COLUMNS = ["backlog", "in-progress", "in-review", "done"];
 var SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function assertTicketId(ticketId) {
@@ -3418,14 +3693,14 @@ function writeMetaAtomic(metaPath, meta) {
   const clean2 = { ...meta };
   delete clean2.status;
   const temp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync5(temp, `${JSON.stringify(clean2, null, 2)}
+  writeFileSync6(temp, `${JSON.stringify(clean2, null, 2)}
 `, "utf8");
-  renameSync3(temp, metaPath);
+  renameSync4(temp, metaPath);
 }
 function readTicketMeta2(dir, ticketId, ticketPath) {
   const fallback = { ticketId, nodeId: "", title: ticketId, roleId: "", actor: "", createdAt: "", ticketPath };
   try {
-    return { ...fallback, ...JSON.parse(readFileSync10(join12(dir, "meta.json"), "utf8")) };
+    return { ...fallback, ...JSON.parse(readFileSync10(join13(dir, "meta.json"), "utf8")) };
   } catch {
     return fallback;
   }
@@ -3482,7 +3757,7 @@ function sendJson(res, status, body) {
 }
 function findTicket(ticketsRoot, ticketId) {
   for (const column of TICKET_COLUMNS) {
-    const dir = join13(ticketsRoot, column, ticketId);
+    const dir = join14(ticketsRoot, column, ticketId);
     if (existsSync13(dir) && statSync5(dir).isDirectory()) return { column, dir };
   }
   return void 0;
@@ -3511,9 +3786,9 @@ function createTicketDetailHandler(opts) {
       ticketId,
       column: found.column,
       meta,
-      ticketMd: readClipped(join13(found.dir, "ticket.md")),
-      usageGuideMd: readClipped(join13(found.dir, "usage-guide.md")),
-      reviewMd: readClipped(join13(found.dir, "review.md")),
+      ticketMd: readClipped(join14(found.dir, "ticket.md")),
+      usageGuideMd: readClipped(join14(found.dir, "usage-guide.md")),
+      reviewMd: readClipped(join14(found.dir, "review.md")),
       timeline,
       liveFeed
     });
@@ -3521,12 +3796,12 @@ function createTicketDetailHandler(opts) {
 }
 
 // parts/blueprint-board/tickets.ts
-import { existsSync as existsSync15, mkdirSync as mkdirSync9, readdirSync as readdirSync7, renameSync as renameSync4, statSync as statSync7 } from "node:fs";
-import { basename as basename3, dirname as dirname7, join as join15, relative as relative4, resolve as resolve8 } from "node:path";
+import { existsSync as existsSync15, mkdirSync as mkdirSync10, readdirSync as readdirSync7, renameSync as renameSync5, statSync as statSync7 } from "node:fs";
+import { basename as basename3, dirname as dirname7, join as join16, relative as relative4, resolve as resolve8 } from "node:path";
 
 // parts/blueprint-board/ticket-actions.ts
-import { appendFileSync as appendFileSync4, existsSync as existsSync14, mkdirSync as mkdirSync8, readFileSync as readFileSync12, readdirSync as readdirSync6, statSync as statSync6, writeFileSync as writeFileSync6 } from "node:fs";
-import { join as join14 } from "node:path";
+import { appendFileSync as appendFileSync4, existsSync as existsSync14, mkdirSync as mkdirSync9, readFileSync as readFileSync12, readdirSync as readdirSync6, statSync as statSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join15 } from "node:path";
 function resolveSkipQa(roleId, explicitSkip, tier, isRoleSkipQa) {
   if (typeof explicitSkip === "boolean") return explicitSkip;
   return Boolean(tier === "errand_no_qa" || roleId && isRoleSkipQa?.(roleId));
@@ -3546,8 +3821,8 @@ function dispatchTicket(h, input) {
   const urgent = input.urgent === true ? true : void 0;
   const tier = input.tier === "errand_no_qa" ? "errand_no_qa" : void 0;
   const skipQa = resolveSkipQa(roleId, input.skipQa, tier, h.isRoleSkipQa) ? true : void 0;
-  const dir = join14(h.ticketsRoot, "backlog", ticketId);
-  const ticketPath = h.rel(join14(dir, "ticket.md"));
+  const dir = join15(h.ticketsRoot, "backlog", ticketId);
+  const ticketPath = h.rel(join15(dir, "ticket.md"));
   const sliceTitle = typeof input?.title === "string" && input.title.trim() ? input.title.trim() : void 0;
   const task = typeof input?.task === "string" && input.task.trim() ? input.task.trim() : void 0;
   const displayTitle = sliceTitle ?? node.title;
@@ -3575,9 +3850,9 @@ function dispatchTicket(h, input) {
     ...urgent ? { urgent } : {},
     ...dependsOn ? { dependsOn } : {}
   };
-  mkdirSync8(dir, { recursive: true });
-  writeFileSync6(join14(dir, "ticket.md"), packet, "utf8");
-  writeMetaAtomic(join14(dir, "meta.json"), meta);
+  mkdirSync9(dir, { recursive: true });
+  writeFileSync7(join15(dir, "ticket.md"), packet, "utf8");
+  writeMetaAtomic(join15(dir, "meta.json"), meta);
   const logMsg = sliceTitle && sliceTitle !== node.title ? `\u6D3E\u53D1\u84DD\u56FE\u8282\u70B9\u300C${node.title}\u300D\u5207\u7247\u300C${sliceTitle}\u300D\u81F3 ${roleId}` : `\u6D3E\u53D1\u84DD\u56FE\u8282\u70B9\u300C${node.title}\u300D\u81F3 ${roleId}`;
   h.log("dispatch", ticketId, actor, logMsg, roleId, {
     nodeId,
@@ -3606,8 +3881,8 @@ function quickTicket(h, input) {
   const urgent = input.urgent === true ? true : void 0;
   const tier = input.tier === "errand_no_qa" ? "errand_no_qa" : void 0;
   const skipQa = resolveSkipQa(roleId, input.skipQa, tier, h.isRoleSkipQa) ? true : void 0;
-  const dir = join14(h.ticketsRoot, "backlog", ticketId);
-  const ticketPath = h.rel(join14(dir, "ticket.md"));
+  const dir = join15(h.ticketsRoot, "backlog", ticketId);
+  const ticketPath = h.rel(join15(dir, "ticket.md"));
   const verify = typeof input.verifyHint === "string" && input.verifyHint.trim() ? input.verifyHint.trim() : "\u5B8C\u6210\u4FEE\u6539\u540E\u8FD0\u884C\u771F\u5B9E\u6821\u9A8C\u5E76\u8C03 wb_submit \u4EA4\u5377\u3002";
   const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "";
   const lines = [
@@ -3641,9 +3916,9 @@ ${note}`] : [],
     ...urgent ? { urgent } : {},
     ...dependsOn ? { dependsOn } : {}
   };
-  mkdirSync8(dir, { recursive: true });
-  writeFileSync6(join14(dir, "ticket.md"), lines.join("\n\n"), "utf8");
-  writeMetaAtomic(join14(dir, "meta.json"), meta);
+  mkdirSync9(dir, { recursive: true });
+  writeFileSync7(join15(dir, "ticket.md"), lines.join("\n\n"), "utf8");
+  writeMetaAtomic(join15(dir, "meta.json"), meta);
   h.log("quick", ticketId, actor, `\u8F7B\u91CF\u76F4\u6D3E\u300C${title}\u300D\u81F3 ${roleId}`, roleId, {
     quick: true,
     roleId,
@@ -3658,11 +3933,11 @@ ${note}`] : [],
   return payload;
 }
 function releaseTickets(h, ticketId, actor = "coordinator") {
-  const backlogDir = join14(h.ticketsRoot, "backlog");
-  const targets = ticketId ? [assertTicketId(ticketId)] : existsSync14(backlogDir) ? readdirSync6(backlogDir).filter((n) => SAFE_ID.test(n) && statSync6(join14(backlogDir, n)).isDirectory()).sort() : [];
+  const backlogDir = join15(h.ticketsRoot, "backlog");
+  const targets = ticketId ? [assertTicketId(ticketId)] : existsSync14(backlogDir) ? readdirSync6(backlogDir).filter((n) => SAFE_ID.test(n) && statSync6(join15(backlogDir, n)).isDirectory()).sort() : [];
   const released = [];
   for (const id of targets) {
-    const dir = join14(backlogDir, id);
+    const dir = join15(backlogDir, id);
     if (!existsSync14(dir)) {
       if (ticketId) throw new Error(`\u5DE5\u5355 ${id} \u4E0D\u5728\u5F85\u6D3E\u5217\u4E2D`);
       continue;
@@ -3671,7 +3946,7 @@ function releaseTickets(h, ticketId, actor = "coordinator") {
     if (!meta.held && !ticketId) continue;
     if (meta.held) {
       delete meta.held;
-      writeMetaAtomic(join14(dir, "meta.json"), meta);
+      writeMetaAtomic(join15(dir, "meta.json"), meta);
     }
     released.push(id);
     h.log("release", id, actor, `\u5F00\u95F8\u653E\u884C\u5DE5\u5355 ${id}`, meta.roleId);
@@ -3689,7 +3964,7 @@ function startTicket(h, ticketId, actor = "worker") {
   const preMeta = h.readMeta(found.dir, id);
   if (preMeta.held) {
     delete preMeta.held;
-    writeMetaAtomic(join14(found.dir, "meta.json"), preMeta);
+    writeMetaAtomic(join15(found.dir, "meta.json"), preMeta);
   }
   const dir = h.move(id, found.dir, "in-progress"), meta = h.readMeta(dir, id);
   h.log("start", id, actor, `\u5F00\u59CB\u65BD\u5DE5 ${id}`, meta.roleId);
@@ -3705,10 +3980,10 @@ function submitTicket(h, ticketId, usageGuide, actor = "worker") {
   const fastSettle = Boolean(
     beforeMeta.skipQa === true || beforeMeta.tier === "errand_no_qa" || beforeMeta.roleId && h.isRoleSkipQa?.(beforeMeta.roleId)
   );
-  writeFileSync6(join14(found.dir, "usage-guide.md"), usageGuide, "utf8");
+  writeFileSync7(join15(found.dir, "usage-guide.md"), usageGuide, "utf8");
   if (fastSettle) {
     const dir2 = h.move(id, found.dir, "done"), meta2 = h.readMeta(dir2, id);
-    const usageGuidePath = h.rel(join14(dir2, "usage-guide.md"));
+    const usageGuidePath = h.rel(join15(dir2, "usage-guide.md"));
     const conclusion = usageGuide.slice(0, 1500);
     h.log("complete", id, actor, `\u5916\u52E4\u514D\u5BA1\u7ED3\u5355 ${id}\uFF1A${usageGuide.trim().slice(0, 120)}`, meta2.roleId, {
       ticketId: id,
@@ -3722,7 +3997,7 @@ function submitTicket(h, ticketId, usageGuide, actor = "worker") {
   }
   const dir = found.column === "in-review" ? found.dir : h.move(id, found.dir, "in-review"), meta = h.readMeta(dir, id);
   h.log("submit", id, actor, `\u63D0\u4EA4\u5DE5\u5355 ${id} \u8FDB\u5165\u9ED1\u76D2\u5F85\u9A8C`, meta.roleId);
-  const submitted = { ...meta, column: "in-review", dir, usageGuidePath: h.rel(join14(dir, "usage-guide.md")) };
+  const submitted = { ...meta, column: "in-review", dir, usageGuidePath: h.rel(join15(dir, "usage-guide.md")) };
   h.emit("ticket.submitted", { ...submitted });
   return submitted;
 }
@@ -3731,7 +4006,7 @@ function reworkTicket(h, ticketId, reason, actor = "coordinator") {
   if (typeof reason !== "string" || !reason.trim()) throw new Error("rework \u9700\u8981\u975E\u7A7A\u7684\u8FD4\u5DE5\u539F\u56E0 reason");
   const found = h.mustFind(id);
   const dir = found.column === "in-progress" ? found.dir : h.move(id, found.dir, "in-progress");
-  const file = join14(dir, "ticket.md");
+  const file = join15(dir, "ticket.md");
   const existing = existsSync14(file) ? readFileSync12(file, "utf8") : "";
   const marker = "## \u8FD4\u5DE5\u8BB0\u5F55";
   const lead = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
@@ -3743,7 +4018,7 @@ ${marker}
 ${entry}`, "utf8");
   const meta = h.readMeta(dir, id);
   meta.reworkCount = (meta.reworkCount ?? 0) + 1;
-  writeMetaAtomic(join14(dir, "meta.json"), meta);
+  writeMetaAtomic(join15(dir, "meta.json"), meta);
   h.log("rework", id, actor, `\u9000\u56DE\u8FD4\u5DE5 ${id}\uFF08\u7B2C ${meta.reworkCount} \u6B21\uFF09\uFF1A${reason.trim()}`, meta.roleId);
   const reworked = { ...meta, column: "in-progress", dir, reason: reason.trim() };
   h.emit("ticket.reworked", { ...reworked });
@@ -3756,7 +4031,7 @@ async function interveneTicket(h, ticketId, text3, prefix) {
   const at = (/* @__PURE__ */ new Date()).toISOString();
   const tag = sanitizePrefix(prefix);
   const line = `[${tag} | ${at}] ${text3}`;
-  const file = join14(found.dir, "ticket.md");
+  const file = join15(found.dir, "ticket.md");
   const existing = existsSync14(file) ? readFileSync12(file, "utf8") : "";
   appendFileSync4(file, `${existing.length > 0 && !existing.endsWith("\n") ? "\n" : ""}${line}
 `, "utf8");
@@ -3791,13 +4066,13 @@ async function interveneTicket(h, ticketId, text3, prefix) {
 }
 function buildBoardSnapshot(h) {
   const doneIds = new Set(
-    existsSync14(join14(h.ticketsRoot, "done")) ? readdirSync6(join14(h.ticketsRoot, "done")).filter((n) => SAFE_ID.test(n) && statSync6(join14(h.ticketsRoot, "done", n)).isDirectory()) : []
+    existsSync14(join15(h.ticketsRoot, "done")) ? readdirSync6(join15(h.ticketsRoot, "done")).filter((n) => SAFE_ID.test(n) && statSync6(join15(h.ticketsRoot, "done", n)).isDirectory()) : []
   );
   const scan = (column) => {
-    const dir = join14(h.ticketsRoot, column);
+    const dir = join15(h.ticketsRoot, column);
     if (!existsSync14(dir)) return [];
-    return readdirSync6(dir).filter((name) => SAFE_ID.test(name) && statSync6(join14(dir, name)).isDirectory()).sort().map((name) => {
-      const itemDir = join14(dir, name);
+    return readdirSync6(dir).filter((name) => SAFE_ID.test(name) && statSync6(join15(dir, name)).isDirectory()).sort().map((name) => {
+      const itemDir = join15(dir, name);
       const meta = h.readMeta(itemDir, name);
       const deps = Array.isArray(meta.dependsOn) ? meta.dependsOn : void 0;
       const unmet = deps && column !== "done" ? deps.filter((d) => !doneIds.has(d)) : void 0;
@@ -3807,7 +4082,7 @@ function buildBoardSnapshot(h) {
         title: meta.title,
         roleId: meta.roleId,
         createdAt: meta.createdAt,
-        ticketPath: h.rel(join14(itemDir, "ticket.md")),
+        ticketPath: h.rel(join15(itemDir, "ticket.md")),
         ...meta.held ? { held: true } : {},
         ...meta.urgent ? { urgent: true } : {},
         ...meta.skipQa ? { skipQa: true } : {},
@@ -3817,7 +4092,7 @@ function buildBoardSnapshot(h) {
         ...meta.workerSessionId ? { workerSessionId: meta.workerSessionId } : {},
         ...meta.slotId ? { slotId: meta.slotId } : {},
         ...meta.reworkCount ? { reworkCount: meta.reworkCount } : {},
-        ...existsSync14(join14(itemDir, "review.md")) ? { hasReview: true } : {}
+        ...existsSync14(join15(itemDir, "review.md")) ? { hasReview: true } : {}
       };
     });
   };
@@ -3860,11 +4135,11 @@ var TicketBoard = class {
     return relative4(this.workspaceDir, path).replaceAll("\\", "/");
   }
   readMeta(dir, ticketId) {
-    return readTicketMeta2(dir, ticketId, this.rel(join15(dir, "ticket.md")));
+    return readTicketMeta2(dir, ticketId, this.rel(join16(dir, "ticket.md")));
   }
   locate(ticketId) {
     for (const column of TICKET_COLUMNS) {
-      const dir = join15(this.ticketsRoot, column, ticketId);
+      const dir = join16(this.ticketsRoot, column, ticketId);
       if (existsSync15(dir) && statSync7(dir).isDirectory()) return { column, dir };
     }
   }
@@ -3874,19 +4149,19 @@ var TicketBoard = class {
     return found;
   }
   move(ticketId, from, to) {
-    const target = join15(this.ticketsRoot, to, ticketId);
+    const target = join16(this.ticketsRoot, to, ticketId);
     if (existsSync15(target)) throw new Error(`\u5DE5\u5355 ${ticketId} \u5DF2\u5B58\u5728\u4E8E ${to} \u5217\u4E2D`);
-    mkdirSync9(dirname7(target), { recursive: true });
-    renameSync4(from, target);
+    mkdirSync10(dirname7(target), { recursive: true });
+    renameSync5(from, target);
     const meta = this.readMeta(target, ticketId);
-    meta.ticketPath = this.rel(join15(target, "ticket.md"));
-    writeMetaAtomic(join15(target, "meta.json"), meta);
+    meta.ticketPath = this.rel(join16(target, "ticket.md"));
+    writeMetaAtomic(join16(target, "meta.json"), meta);
     return target;
   }
   nextId() {
     let max = 0;
     for (const column of TICKET_COLUMNS) {
-      const dir = join15(this.ticketsRoot, column);
+      const dir = join16(this.ticketsRoot, column);
       if (!existsSync15(dir)) continue;
       for (const name of readdirSync7(dir)) if (/^T-(\d+)$/.test(name)) max = Math.max(max, Number(name.slice(2)));
     }
@@ -3924,8 +4199,8 @@ var TicketBoard = class {
     const id = assertTicketId(ticketId);
     const found = this.mustFind(id);
     const current = this.readMeta(found.dir, id);
-    const next = { ...current, ...patch, ticketId: id, ticketPath: this.rel(join15(found.dir, "ticket.md")) };
-    writeMetaAtomic(join15(found.dir, "meta.json"), next);
+    const next = { ...current, ...patch, ticketId: id, ticketPath: this.rel(join16(found.dir, "ticket.md")) };
+    writeMetaAtomic(join16(found.dir, "meta.json"), next);
     return next;
   }
   dispatch(input) {
@@ -3993,7 +4268,7 @@ var blueprintBoardMount = (chassis, env) => {
       topic: { type: "string", description: "\u8349\u7A3F\u5173\u8054\u7684\u84DD\u56FE\u7AE0\u8282 ID \u6216\u4E3B\u9898\u6807\u8BC6\uFF08draft \u65F6\u4F7F\u7528\uFF0C\u5339\u914D\u7AE0\u8282 ID \u65F6\u4F1A\u5728\u5BF9\u5E94\u7AE0\u8282\u65C1\u4EAE\u51FA\u60AC\u6D6E\u8349\u7A3F\u94AE\uFF09\u3002" },
       summary: { type: "string", description: "\u4EBA\u8BDD\u7EC8\u6001\u63CF\u8FF0\u6216\u8349\u7A3F\u6B63\u6587\uFF08draft / commit \u65F6\u4F7F\u7528\uFF0C\u907F\u514D\u585E\u5177\u4F53\u6E90\u7801\u5B9E\u73B0\uFF09\u3002" },
       overview: { type: "string", description: "\u6574\u5957\u5DE5\u7A0B\u7684\u5168\u5C40\u7B80\u4ECB\uFF08overview \u65F6\u4F7F\u7528\uFF09\u3002" },
-      principles: { type: "array", description: "\u8BBE\u8BA1\u54F2\u5B66\u4E0E\u4E0D\u53EF\u59A5\u534F\u7684\u7EA2\u7EBF\u5217\u8868\uFF08overview \u65F6\u4F7F\u7528\uFF09\u3002" },
+      principles: { type: "array", description: "\u8BBE\u8BA1\u54F2\u5B66\u4E0E\u4E0D\u53EF\u59A5\u534F\u7684\u7EA2\u7EBF\u5217\u8868\uFF08overview \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
       node: { type: "object", description: "\u84DD\u56FE\u7AE0\u8282\u5BF9\u8C61\uFF0C\u542B id\u3001title\u3001summary\uFF08\u6216 form/scenario/capability\uFF09\u53CA\u53EF\u9009 parentId\u3001previewVersionId\u3001dependsOn\u3002" },
       previewVersionId: { type: "string", description: "\u53EF\u9009\uFF1A\u5173\u8054\u7684\u6C99\u76D8\u539F\u578B\u7248\u672C ID\uFF08overview / commit \u65F6\u4F7F\u7528\uFF09\u3002" },
       draftId: { type: "string", description: "\u8349\u7A3F\u4E8B\u4EF6 ID\uFF08commit / adopt_draft / discard_draft \u65F6\u4F7F\u7528\uFF09\u3002" },
@@ -4010,14 +4285,21 @@ var blueprintBoardMount = (chassis, env) => {
       return executePlanAction(chassis, blueprint, args, callCtx);
     }
   });
+  const offSync = chassis.on("agent.sync", (payload) => {
+    try {
+      handleSyncQuestionEvent(chassis.timeline, chassis.emit, payload, env.workspaceDir);
+    } catch {
+    }
+  });
+  chassis.signal.addEventListener("abort", offSync, { once: true });
   chassis.registerTool({
     name: "wb_ticket",
-    description: "\u6309\u84DD\u56FE\u8282\u70B9\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5DE5\u5355\uFF08dispatch\uFF09\u6216\u4E00\u6B65\u8F7B\u91CF\u76F4\u6D3E\uFF08quick\uFF09\uFF0C\u5E76\u9A71\u52A8\u56DB\u76EE\u5F55\u5DE5\u5355\u72B6\u6001\u4E0E\u5B9E\u65F6\u5E72\u9884\u3002",
-    roles: ["coordinator"],
+    description: "\u6309\u84DD\u56FE\u8282\u70B9\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5DE5\u5355\uFF08dispatch\uFF09\u6216\u4E00\u6B65\u8F7B\u91CF\u76F4\u6D3E\uFF08quick\uFF09\uFF0C\u5E76\u652F\u6301\u63D0\u95EE\u88C1\u51B3\uFF08open_question/defer/resolve_question\uFF09\u4E0E\u5B9E\u65F6\u5E72\u9884\u3002",
+    roles: ["coordinator", "worker", "qa"],
     parameters: {
       action: {
         type: "string",
-        description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Adispatch | quick | release | start | rework | intervene | defer | resolve_question | snapshot",
+        description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Adispatch | quick | release | start | rework | intervene | defer | open_question | resolve_question | snapshot",
         required: true
       },
       nodeId: { type: "string", description: "\u5F15\u7528\u7684\u84DD\u56FE\u7AE0\u8282 ID\uFF08dispatch \u65F6\u5FC5\u586B\uFF09\u3002" },
@@ -4032,14 +4314,14 @@ var blueprintBoardMount = (chassis, env) => {
       urgent: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u6807\u8BB0\u4E3A\u26A1\u6025\u5355\uFF0C\u8C41\u514D\u5CF0\u8C37\u9650\u6D41\u7ACB\u5373\u6D3E\u53D1\u3002" },
       skipQa: { type: "boolean", description: "\u53EF\u9009\uFF1A\u8BBE\u4E3A true \u65F6\u514D\u9664\u9ED1\u76D2 QA \u9A8C\u6536\uFF0C\u8C03 wb_submit \u76F4\u63A5\u8FDB\u5165 done\uFF08worker.errand \u9ED8\u8BA4 true\uFF09\u3002" },
       tier: { type: "string", description: "\u53EF\u9009\u5206\u5C42\u7B49\u7EA7\uFF1Astandard | errand_no_qa\uFF08\u5916\u52E4\u8F7B\u9A91\u76F4\u7ED3\u5C42\uFF09\u3002" },
-      dependsOn: { type: "array", description: "\u53EF\u9009\uFF1A\u524D\u7F6E\u4F9D\u8D56\u5DE5\u5355 ID \u6570\u7EC4\uFF08\u5168\u90E8\u8FDB\u5165 done \u540E\u624D\u81EA\u52A8\u89E3\u9501\u542F\u52A8\uFF09\u3002" },
+      dependsOn: { type: "array", description: "\u53EF\u9009\uFF1A\u524D\u7F6E\u4F9D\u8D56\u5DE5\u5355 ID \u6570\u7EC4\uFF08\u5168\u90E8\u8FDB\u5165 done \u540E\u624D\u81EA\u52A8\u89E3\u9501\u542F\u52A8\uFF09\u3002", items: { type: "string" } },
       ticketId: { type: "string", description: "\u65E2\u6709\u5DE5\u5355\u4E3B\u952E\uFF08release \u53EF\u9009\uFF1Bstart / rework / intervene \u5FC5\u586B\uFF1Bdefer \u53EF\u9009\u5173\u8054\uFF09\u3002" },
       reason: { type: "string", description: "\u9000\u56DE\u8FD4\u5DE5\u539F\u56E0\uFF08rework \u65F6\u5FC5\u586B\uFF09\u3002" },
       prefix: { type: "string", description: '\u53EF\u9009\uFF1A\u8FFD\u52A0\u5E72\u9884\u524D\u7F00\u6807\u8BB0\uFF08intervene \u65F6\u4F7F\u7528\uFF0C\u9ED8\u8BA4 "\u7528\u6237\u8FFD\u52A0"\uFF09\u3002' },
       text: { type: "string", description: "\u7528\u6237\u5B9E\u65F6\u8FFD\u52A0\u7684\u539F\u59CB\u5E72\u9884\u6307\u4EE4\uFF08intervene \u65F6\u5FC5\u586B\uFF09\u3002" },
       topic: { type: "string", description: "\u5F85\u88C1\u51B3\u4E3B\u9898\u6807\u8BC6\uFF08defer \u65F6\u4F7F\u7528\uFF09\u3002" },
       question: { type: "string", description: "\u9700\u8981\u4EBA\u7C7B\u62CD\u677F\u88C1\u51B3\u7684\u95EE\u9898\u63CF\u8FF0\uFF08defer \u65F6\u5FC5\u586B\uFF09\u3002" },
-      options: { type: "array", description: "\u53EF\u9009\uFF1A\u4F9B\u4EBA\u7C7B\u53C2\u8003\u7684\u5019\u9009\u9009\u9879\u5217\u8868\uFF08defer \u65F6\u4F7F\u7528\uFF09\u3002" },
+      options: { type: "array", description: "\u53EF\u9009\uFF1A\u4F9B\u4EBA\u7C7B\u53C2\u8003\u7684\u5019\u9009\u9009\u9879\u5217\u8868\uFF08defer \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
       questionId: { type: "string", description: "\u5F85\u88C1\u51B3\u95EE\u9898\u4E3B\u952E\uFF08resolve_question \u65F6\u5FC5\u586B\uFF09\u3002" },
       answer: { type: "string", description: "\u4EBA\u7C7B\u7684\u88C1\u51B3\u7B54\u6848\u6587\u672C\uFF08resolve_question \u65F6\u5FC5\u586B\uFF09\u3002" }
     },
@@ -4083,20 +4365,22 @@ var blueprintBoardMount = (chassis, env) => {
       if (action === "start") return board.start(text2(args, "ticketId"), actor);
       if (action === "rework") return board.rework(text2(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
       if (action === "intervene") return board.intervene(text2(args, "ticketId"), raw(args, "text") || raw(args, "note"), optional(args, "prefix"));
-      if (action === "defer") {
+      if (action === "defer" || action === "open_question") {
         return deferQuestion(chassis.timeline, chassis.emit, {
           topic: args.topic,
           question: raw(args, "question") || raw(args, "text"),
           options: args.options,
           ticketId: args.ticketId,
-          actor
+          actor,
+          workspaceDir: env.workspaceDir
         });
       }
       if (action === "resolve_question") {
         return resolveQuestion(chassis.timeline, chassis.emit, {
           questionId: args.questionId,
           answer: raw(args, "answer") || raw(args, "text"),
-          actor
+          actor,
+          workspaceDir: env.workspaceDir
         });
       }
       if (action === "snapshot") return board.getSnapshot();
@@ -4127,12 +4411,12 @@ var blueprintBoardPart = {
 };
 
 // parts/blackbox-qa/index.ts
-import { existsSync as existsSync17, mkdirSync as mkdirSync10, renameSync as renameSync5, statSync as statSync8, writeFileSync as writeFileSync7 } from "node:fs";
-import { basename as basename4, isAbsolute as isAbsolute5, join as join17, resolve as resolve9 } from "node:path";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, renameSync as renameSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { basename as basename4, isAbsolute as isAbsolute5, join as join18, resolve as resolve9 } from "node:path";
 
 // parts/blackbox-qa/validator.ts
 import { existsSync as existsSync16, readFileSync as readFileSync13 } from "node:fs";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 function normalizeMissingBlocks(value) {
   if (value === void 0) return [];
   if (!Array.isArray(value)) throw new Error("missingBlocks must be an array of strings.");
@@ -4168,7 +4452,7 @@ missing_blocks: ${JSON.stringify(review.missingBlocks)}
 ${review.report}`;
 }
 function readTicketMeta4(ticketDir) {
-  const metaPath = join16(ticketDir, "meta.json");
+  const metaPath = join17(ticketDir, "meta.json");
   if (!existsSync16(metaPath)) return void 0;
   try {
     const parsed = JSON.parse(readFileSync13(metaPath, "utf8"));
@@ -4181,7 +4465,7 @@ function requireBlueprintCheckWhenCommitted(workspaceDir, meta, verdict, bluepri
   if (verdict !== "pass") return;
   const nodeId = typeof meta?.nodeId === "string" ? meta.nodeId.trim() : "";
   if (!nodeId) return;
-  const bpPath = join16(workspaceDir, ".workbench", "blueprint.json");
+  const bpPath = join17(workspaceDir, ".workbench", "blueprint.json");
   if (!existsSync16(bpPath)) return;
   try {
     const bp = JSON.parse(readFileSync13(bpPath, "utf8"));
@@ -4200,7 +4484,7 @@ function requireBlueprintCheckWhenCommitted(workspaceDir, meta, verdict, bluepri
 function renameWithRetry(src, dest) {
   for (let i = 0; i < 6; i += 1) {
     try {
-      renameSync5(src, dest);
+      renameSync6(src, dest);
       return;
     } catch (err) {
       const code = err?.code;
@@ -4234,10 +4518,10 @@ async function submitBlackboxReview(input) {
 ${blueprintCheck}` : baseReview.report;
   const review = { ...baseReview, report: fullReport };
   const ticketsRoot = resolve9(input.ticketsRoot);
-  const inReviewRoot = join17(ticketsRoot, "in-review");
-  const doneRoot = join17(ticketsRoot, "done");
-  const sourceDir = join17(inReviewRoot, ticketId);
-  const doneDir = join17(doneRoot, ticketId);
+  const inReviewRoot = join18(ticketsRoot, "in-review");
+  const doneRoot = join18(ticketsRoot, "done");
+  const sourceDir = join18(inReviewRoot, ticketId);
+  const doneDir = join18(doneRoot, ticketId);
   if (!existsSync17(sourceDir) || !statSync8(sourceDir).isDirectory()) {
     throw new Error(`Ticket "${ticketId}" not found in ${inReviewRoot}.`);
   }
@@ -4270,8 +4554,8 @@ ${hookRes.detail || "\u4E3B\u4ED3\u5408\u5165\u5931\u8D25\uFF0C\u5DE5\u5355\u668
           report: blockedReport
         };
         const blockedMarkdown = formatReviewMarkdown(blockedReview);
-        const reviewPath2 = join17(sourceDir, "review.md");
-        writeFileSync7(reviewPath2, blockedMarkdown, "utf8");
+        const reviewPath2 = join18(sourceDir, "review.md");
+        writeFileSync8(reviewPath2, blockedMarkdown, "utf8");
         const ticketEvent2 = input.timeline.append({
           kind: "ticket",
           topic: ticketId,
@@ -4338,14 +4622,14 @@ ${hookRes.detail || "\u4E3B\u4ED3\u5408\u5165\u5931\u8D25\uFF0C\u5DE5\u5355\u668
     }
   }
   const markdown = formatReviewMarkdown(review);
-  writeFileSync7(join17(sourceDir, "review.md"), markdown, "utf8");
+  writeFileSync8(join18(sourceDir, "review.md"), markdown, "utf8");
   let ticketDir = sourceDir;
   if (shouldMove) {
-    mkdirSync10(doneRoot, { recursive: true });
+    mkdirSync11(doneRoot, { recursive: true });
     renameWithRetry(sourceDir, doneDir);
     ticketDir = doneDir;
   }
-  const reviewPath = join17(ticketDir, "review.md");
+  const reviewPath = join18(ticketDir, "review.md");
   const ticketEvent = input.timeline.append({
     kind: "ticket",
     topic: ticketId,
@@ -4424,7 +4708,7 @@ var blackboxQaPart = {
       parameters: {
         ticketId: { type: "string", description: "\u5F85\u9A8C\u6536\u5DE5\u5355 ID\uFF08\u4F4D\u4E8E .workbench/tickets/in-review/ \u4E0B\uFF09\u3002", required: true },
         verdict: { type: "string", description: '\u9A8C\u6536\u7ED3\u8BBA\uFF1A\u4EC5\u5141\u8BB8 "pass"\u3001"fail" \u6216 "blocked"\u3002', required: true },
-        missingBlocks: { type: "array", description: "\u5C1A\u672A\u5B9E\u9645\u8DD1\u901A\u7684\u6838\u5FC3\u8DEF\u5F84\u5217\u8868\uFF1B\u975E\u7A7A\u65F6\u4E25\u7981\u5224 pass\u3002" },
+        missingBlocks: { type: "array", description: "\u5C1A\u672A\u5B9E\u9645\u8DD1\u901A\u7684\u6838\u5FC3\u8DEF\u5F84\u5217\u8868\uFF1B\u975E\u7A7A\u65F6\u4E25\u7981\u5224 pass\u3002", items: { type: "string" } },
         report: { type: "string", description: "\u771F\u5B9E\u7528\u6237\u89C6\u89D2\u7684\u5B8C\u6574\u4F53\u9A8C\u4E0E\u95EE\u9898\u590D\u73B0\u62A5\u544A\uFF08\u4E25\u7981\u622A\u65AD\uFF09\u3002", required: true },
         blueprintCheck: {
           type: "string",
@@ -4527,13 +4811,13 @@ function installRuntimeDrivers(options) {
 }
 function withTimeout(work, timeoutMs, onTimeout) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work;
-  return new Promise((resolve17, reject) => {
+  return new Promise((resolve18, reject) => {
     const timer = setTimeout(() => reject(new Error(onTimeout())), timeoutMs);
     timer.unref?.();
     work.then(
       (value) => {
         clearTimeout(timer);
-        resolve17(value);
+        resolve18(value);
       },
       (error) => {
         clearTimeout(timer);
@@ -4541,6 +4825,130 @@ function withTimeout(work, timeoutMs, onTimeout) {
       }
     );
   });
+}
+
+// parts/session-orchestrator/dialogue-route.ts
+function sendJson2(res, status, body) {
+  const httpRes = res;
+  httpRes.statusCode = status;
+  httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
+  httpRes.setHeader?.("cache-control", "no-store");
+  httpRes.end?.(JSON.stringify(body));
+}
+async function readJsonBody(req) {
+  if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+    return req.body;
+  }
+  if (typeof req[Symbol.asyncIterator] !== "function") return {};
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buf.length;
+    if (total > 256 * 1024) throw new Error("\u8BF7\u6C42\u4F53\u8D85\u8FC7\u4E0A\u9650");
+    chunks.push(buf);
+  }
+  const raw2 = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw2) return {};
+  const parsed = JSON.parse(raw2);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+}
+function normalizeTarget(rawTarget, ticketId) {
+  const raw2 = typeof rawTarget === "string" ? rawTarget.trim() : "";
+  if (!raw2) return ticketId ? `@${ticketId}` : "@coordinator";
+  const clean2 = stripAtPrefix(raw2);
+  const low = clean2.toLowerCase();
+  if (low === "broadcast" || low === "all") return "@all";
+  return raw2.startsWith("@") ? raw2 : `@${clean2}`;
+}
+function matchesDialogueFilter(ev, targetFilter, ticketFilter) {
+  if (ev.kind !== "sync") return false;
+  if (ticketFilter) {
+    const evTicket = typeof ev.data?.ticketId === "string" ? ev.data.ticketId.trim().toLowerCase() : "";
+    const toTok = normalizeAddressToken(ev.to);
+    if (evTicket !== ticketFilter && toTok !== ticketFilter) return false;
+  }
+  if (targetFilter && !isBroadcastAddress(targetFilter)) {
+    const tNorm = normalizeAddressToken(targetFilter);
+    const toNorm = normalizeAddressToken(ev.to);
+    const actorNorm = normalizeAddressToken(ev.actor);
+    const isTicketTarget = /^t-\d+$/i.test(tNorm);
+    const recipientMatch = matchRecipient(ev.to, {
+      roleId: tNorm,
+      actor: tNorm,
+      sessionId: stripAtPrefix(targetFilter),
+      ...isTicketTarget ? { ticketId: tNorm } : {}
+    });
+    if (toNorm !== tNorm && actorNorm !== tNorm && !recipientMatch) return false;
+  }
+  return true;
+}
+function createDialogueRouteHandler(deps) {
+  return async ({ req, res, url }) => {
+    const httpReq = req;
+    const method = String(httpReq.method || "GET").toUpperCase();
+    if (method === "GET") {
+      const targetFilter = url.searchParams.get("target")?.trim() || "";
+      const ticketFilter = url.searchParams.get("ticketId")?.trim().toLowerCase() || "";
+      const rawLimit = Number(url.searchParams.get("limit") ?? "50");
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+      const items = deps.timeline.readAll().filter((ev) => matchesDialogueFilter(ev, targetFilter, ticketFilter)).slice(-limit);
+      sendJson2(res, 200, { ok: true, items });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson2(res, 405, { ok: false, error: `Method ${method} not allowed` });
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(httpReq);
+    } catch {
+      sendJson2(res, 400, { ok: false, error: "\u975E\u6CD5 JSON \u8BF7\u6C42\u4F53" });
+      return;
+    }
+    const message = typeof body.message === "string" ? body.message.trim() : "";
+    if (!message) {
+      sendJson2(res, 400, { ok: false, error: "dialogue \u9700\u8981\u975E\u7A7A\u7684 message \u5185\u5BB9" });
+      return;
+    }
+    const ticketId = typeof body.ticketId === "string" && body.ticketId.trim() ? body.ticketId.trim() : void 0;
+    const urgent = typeof body.urgent === "boolean" ? body.urgent : void 0;
+    const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "human";
+    const normalizedTarget = normalizeTarget(body.target, ticketId);
+    const data = {
+      ...ticketId ? { ticketId } : {},
+      ...urgent !== void 0 ? { urgent } : {},
+      fromRole: actor
+    };
+    const event = deps.timeline.append({
+      kind: "sync",
+      topic: "dialogue.chat",
+      actor,
+      to: normalizedTarget,
+      summary: message,
+      data
+    });
+    deps.emit("agent.sync", {
+      ...event,
+      actor,
+      fromRole: actor,
+      to: normalizedTarget,
+      topic: "dialogue.chat",
+      message,
+      ...ticketId ? { ticketId } : {},
+      ...urgent !== void 0 ? { urgent } : {},
+      data,
+      ts: event.recordedAt
+    });
+    sendJson2(res, 200, {
+      ok: true,
+      target: normalizedTarget,
+      ...ticketId ? { ticketId } : {},
+      queued: true,
+      seq: event.seq
+    });
+  };
 }
 
 // parts/session-orchestrator/engine.ts
@@ -4551,16 +4959,16 @@ import {
   closeSync as closeSync2,
   copyFileSync,
   existsSync as existsSync18,
-  mkdirSync as mkdirSync11,
+  mkdirSync as mkdirSync12,
   openSync as openSync2,
   readdirSync as readdirSync8,
   readFileSync as readFileSync14,
-  renameSync as renameSync6,
-  rmSync as rmSync4,
+  renameSync as renameSync7,
+  rmSync as rmSync5,
   statSync as statSync9,
-  writeFileSync as writeFileSync8
+  writeFileSync as writeFileSync9
 } from "node:fs";
-import { dirname as dirname8, join as join18 } from "node:path";
+import { dirname as dirname8, join as join19 } from "node:path";
 
 // parts/session-orchestrator/state-model.ts
 function toSessionRecord(binding, sessionId, driverId) {
@@ -4651,7 +5059,7 @@ var SessionStateStore = class {
   loaded = false;
   loadError;
   constructor(workspaceDir) {
-    this.path = join18(workspaceDir, ".workbench", "sessions.json");
+    this.path = join19(workspaceDir, ".workbench", "sessions.json");
   }
   /** Read disk truth; a malformed file is reported but never fatal. */
   load(force = false) {
@@ -4676,20 +5084,20 @@ var SessionStateStore = class {
   /** Cross-process workspace lock; throws on timeout instead of breaking the lock. */
   async withLock(work, timeoutMs = 4e3) {
     const lockPath = `${this.path}.lock`;
-    mkdirSync11(dirname8(this.path), { recursive: true });
+    mkdirSync12(dirname8(this.path), { recursive: true });
     const deadline = Date.now() + timeoutMs;
     let fd;
     while (fd === void 0) {
       try {
         fd = openSync2(lockPath, "wx");
-        writeFileSync8(fd, `${process.pid} ${(/* @__PURE__ */ new Date()).toISOString()}
+        writeFileSync9(fd, `${process.pid} ${(/* @__PURE__ */ new Date()).toISOString()}
 `, "utf8");
       } catch (error) {
         const code = error?.code;
         if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw error;
         try {
           if (Date.now() - statSync9(lockPath).mtimeMs > 6e4) {
-            rmSync4(lockPath, { force: true });
+            rmSync5(lockPath, { force: true });
           }
         } catch {
         }
@@ -4709,7 +5117,7 @@ var SessionStateStore = class {
         } catch {
         }
         try {
-          rmSync4(lockPath, { force: true });
+          rmSync5(lockPath, { force: true });
         } catch {
         }
       }
@@ -4773,7 +5181,7 @@ var SessionStateStore = class {
       const m = /^slot-(\d+)$/.exec(binding.slotId ?? "");
       if (m) max = Math.max(max, Number(m[1]));
     }
-    const wtRoot = join18(workspaceDir, ".worktrees");
+    const wtRoot = join19(workspaceDir, ".worktrees");
     if (existsSync18(wtRoot)) {
       try {
         for (const name of readdirSync8(wtRoot)) {
@@ -4845,16 +5253,16 @@ var SessionStateStore = class {
   }
   save() {
     const dir = dirname8(this.path);
-    mkdirSync11(dir, { recursive: true });
+    mkdirSync12(dir, { recursive: true });
     const temp = `${this.path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     const body = `${JSON.stringify(this.state, null, 2)}
 `;
     const sab = new Int32Array(new SharedArrayBuffer(4));
     try {
-      writeFileSync8(temp, body, { encoding: "utf8", flag: "wx" });
+      writeFileSync9(temp, body, { encoding: "utf8", flag: "wx" });
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
-          renameSync6(temp, this.path);
+          renameSync7(temp, this.path);
           return;
         } catch (err) {
           const code = err?.code;
@@ -4864,14 +5272,14 @@ var SessionStateStore = class {
           }
           if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
             copyFileSync(temp, this.path);
-            rmSync4(temp, { force: true });
+            rmSync5(temp, { force: true });
             return;
           }
           throw err;
         }
       }
     } catch (error) {
-      rmSync4(temp, { force: true });
+      rmSync5(temp, { force: true });
       throw error;
     }
   }
@@ -4963,13 +5371,13 @@ function resolveRoleInheritance(roleId, roles) {
 }
 
 // parts/session-orchestrator/tickets.ts
-import { existsSync as existsSync19, mkdirSync as mkdirSync12, readFileSync as readFileSync15, readdirSync as readdirSync9, renameSync as renameSync7, statSync as statSync10, writeFileSync as writeFileSync9 } from "node:fs";
-import { dirname as dirname9, join as join19, relative as relative5 } from "node:path";
+import { existsSync as existsSync19, mkdirSync as mkdirSync13, readFileSync as readFileSync15, readdirSync as readdirSync9, renameSync as renameSync8, statSync as statSync10, writeFileSync as writeFileSync10 } from "node:fs";
+import { dirname as dirname9, join as join20, relative as relative5 } from "node:path";
 var SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 var COLUMNS = ["backlog", "in-progress", "in-review", "done"];
 function readTicketMetaRecord(ticketDir) {
   try {
-    const raw2 = JSON.parse(readFileSync15(join19(ticketDir, "meta.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync15(join20(ticketDir, "meta.json"), "utf8"));
     return raw2 && typeof raw2 === "object" && !Array.isArray(raw2) ? raw2 : {};
   } catch {
     return {};
@@ -4996,7 +5404,7 @@ function mtimeMsOf(path) {
 function locateTicketDir(ticketsRoot, ticketId) {
   if (!SAFE_TICKET.test(ticketId)) return void 0;
   for (const column of COLUMNS) {
-    const dir = join19(ticketsRoot, column, ticketId);
+    const dir = join20(ticketsRoot, column, ticketId);
     if (existsSync19(dir) && statSync10(dir).isDirectory()) return { column, dir };
   }
   return void 0;
@@ -5004,40 +5412,40 @@ function locateTicketDir(ticketsRoot, ticketId) {
 function updateTicketMeta(ticketsRoot, workspaceDir, ticketId, patch) {
   const found = locateTicketDir(ticketsRoot, ticketId);
   if (!found) return;
-  const metaPath = join19(found.dir, "meta.json");
+  const metaPath = join20(found.dir, "meta.json");
   const current = readTicketMetaRecord(found.dir);
   const next = {
     ...current,
     ...patch,
     ticketId,
-    ticketPath: relative5(workspaceDir, join19(found.dir, "ticket.md")).replaceAll("\\", "/")
+    ticketPath: relative5(workspaceDir, join20(found.dir, "ticket.md")).replaceAll("\\", "/")
   };
   delete next.status;
   const temp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync9(temp, `${JSON.stringify(next, null, 2)}
+  writeFileSync10(temp, `${JSON.stringify(next, null, 2)}
 `, "utf8");
-  renameSync7(temp, metaPath);
+  renameSync8(temp, metaPath);
 }
 function moveTicketToInProgress(ticketsRoot, workspaceDir, ticketId) {
-  const src = join19(ticketsRoot, "backlog", ticketId);
-  const dst = join19(ticketsRoot, "in-progress", ticketId);
+  const src = join20(ticketsRoot, "backlog", ticketId);
+  const dst = join20(ticketsRoot, "in-progress", ticketId);
   if (!existsSync19(src) || existsSync19(dst)) return false;
-  mkdirSync12(dirname9(dst), { recursive: true });
-  renameSync7(src, dst);
+  mkdirSync13(dirname9(dst), { recursive: true });
+  renameSync8(src, dst);
   updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
   return true;
 }
 function moveTicketToBacklog(ticketsRoot, workspaceDir, ticketId) {
-  const src = join19(ticketsRoot, "in-progress", ticketId);
-  const dst = join19(ticketsRoot, "backlog", ticketId);
+  const src = join20(ticketsRoot, "in-progress", ticketId);
+  const dst = join20(ticketsRoot, "backlog", ticketId);
   if (!existsSync19(src) || existsSync19(dst)) return false;
-  mkdirSync12(dirname9(dst), { recursive: true });
-  renameSync7(src, dst);
+  mkdirSync13(dirname9(dst), { recursive: true });
+  renameSync8(src, dst);
   updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
   return true;
 }
 function scanColumn(ticketsRoot, workspaceDir, column) {
-  const dir = join19(ticketsRoot, column);
+  const dir = join20(ticketsRoot, column);
   let names;
   try {
     if (!existsSync19(dir) || !statSync10(dir).isDirectory()) return [];
@@ -5047,16 +5455,16 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
   }
   const tickets = [];
   for (const name of names.filter((entry) => SAFE_TICKET.test(entry)).sort()) {
-    const ticketDir = join19(dir, name);
+    const ticketDir = join20(dir, name);
     try {
       if (!statSync10(ticketDir).isDirectory()) continue;
     } catch {
       continue;
     }
-    const ticketPath = join19(ticketDir, "ticket.md");
-    if (column === "backlog" && (!existsSync19(ticketPath) || !existsSync19(join19(ticketDir, "meta.json")))) continue;
-    const guidePath = join19(ticketDir, "usage-guide.md");
-    const reviewMtime = column === "in-review" ? mtimeMsOf(join19(ticketDir, "review.md")) : void 0;
+    const ticketPath = join20(ticketDir, "ticket.md");
+    if (column === "backlog" && (!existsSync19(ticketPath) || !existsSync19(join20(ticketDir, "meta.json")))) continue;
+    const guidePath = join20(ticketDir, "usage-guide.md");
+    const reviewMtime = column === "in-review" ? mtimeMsOf(join20(ticketDir, "review.md")) : void 0;
     const guideMtime = column === "in-review" ? mtimeMsOf(guidePath) : void 0;
     const meta = readTicketMetaRecord(ticketDir);
     const workDir = strField(meta, "workDir");
@@ -5094,7 +5502,7 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
   return tickets;
 }
 var scanReviewTickets = (ticketsRoot, workspaceDir) => scanColumn(ticketsRoot, workspaceDir, "in-review");
-var scanBacklogTickets = (ticketsRoot, workspaceDir) => existsSync19(join19(workspaceDir, ".workbench", "paused")) ? [] : scanColumn(ticketsRoot, workspaceDir, "backlog");
+var scanBacklogTickets = (ticketsRoot, workspaceDir) => existsSync19(join20(workspaceDir, ".workbench", "paused")) ? [] : scanColumn(ticketsRoot, workspaceDir, "backlog");
 function workerTicketMessage(tickets) {
   const lines = [
     "\u4F60\u6709\u65B0\u7684\u6D3E\u53D1\u5DE5\u5355\u5F85\u6267\u884C\uFF08\u5DE5\u5355\u5DF2\u81EA\u52A8\u7F6E\u5165 in-progress\uFF0C\u8BF7\u901A\u8BFB\u5DE5\u5355\u4E0E\u539F\u578B\u76F4\u94FE\uFF0C\u5728\u6240\u5C5E\u9694\u79BB\u5DE5\u4F5C\u533A\u5B8C\u6210\u5B9E\u73B0\u4E0E\u6821\u9A8C\u540E\u8C03 wb_submit \u4EA4\u5377\uFF0C\u5207\u52FF\u5411\u4EBA\u7C7B\u5F39\u7A97\u63D0\u95EE\uFF09\uFF1A"
@@ -5155,7 +5563,7 @@ function buildDiskRecoveryContext(workspaceDir, ticketsRoot, timeline) {
   const openDrafts = all.filter((ev) => ev.kind === "draft" && !closed.has(ev.id)).length;
   const counts = {};
   for (const col of COLUMNS) {
-    const dir = join19(ticketsRoot, col);
+    const dir = join20(ticketsRoot, col);
     try {
       counts[col] = existsSync19(dir) && statSync10(dir).isDirectory() ? readdirSync9(dir).filter((name) => SAFE_TICKET.test(name)).length : 0;
     } catch {
@@ -5311,7 +5719,7 @@ async function spawnRoleSession(roleId, tickets, ctx, overrides = {}) {
 
 // parts/session-orchestrator/coordinator-wake.ts
 import { existsSync as existsSync20, readdirSync as readdirSync10, statSync as statSync11 } from "node:fs";
-import { join as join20 } from "node:path";
+import { join as join21 } from "node:path";
 var SAFE_TICKET2 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function clipText(text3, max) {
   const flat = text3.replace(/\s+/g, " ").trim();
@@ -5321,10 +5729,10 @@ function clipText(text3, max) {
 var clip3 = clipText;
 function countBoardColumns(ticketsRoot) {
   const listIds = (col) => {
-    const dir = join20(ticketsRoot, col);
+    const dir = join21(ticketsRoot, col);
     if (!existsSync20(dir)) return [];
     try {
-      return readdirSync10(dir).filter((n) => SAFE_TICKET2.test(n) && statSync11(join20(dir, n)).isDirectory());
+      return readdirSync10(dir).filter((n) => SAFE_TICKET2.test(n) && statSync11(join21(dir, n)).isDirectory());
     } catch {
       return [];
     }
@@ -5335,7 +5743,7 @@ function countBoardColumns(ticketsRoot) {
   let held = 0;
   let waiting = 0;
   for (const id of backlogIds) {
-    const meta = readTicketMetaRecord(join20(ticketsRoot, "backlog", id));
+    const meta = readTicketMetaRecord(join21(ticketsRoot, "backlog", id));
     if (meta.held === true) {
       held += 1;
       continue;
@@ -5397,7 +5805,7 @@ async function wakeCoordinatorOnReview(payload, ctx) {
   if (!sessionId) return false;
   const moved = rec.moved === true;
   const colDir = moved ? "done" : "in-review";
-  const meta = readTicketMetaRecord(join20(ctx.ticketsRoot, colDir, ticketId));
+  const meta = readTicketMetaRecord(join21(ctx.ticketsRoot, colDir, ticketId));
   const reworkCount = typeof meta.reworkCount === "number" ? meta.reworkCount : 0;
   const reviewPath = typeof rec.reviewPath === "string" && rec.reviewPath.trim() ? rec.reviewPath.trim() : `.workbench/tickets/${colDir}/${ticketId}/review.md`;
   const report = typeof rec.report === "string" ? clip3(rec.report, 240) : "\u89C1\u9A8C\u6536\u62A5\u544A\u6587\u4EF6";
@@ -5451,7 +5859,7 @@ async function wakeCoordinatorOnQuestionResolved(payload, ctx) {
 async function wakeCoordinatorOnHumanSync(payload, ctx) {
   if (!payload || typeof payload !== "object") return false;
   const rec = payload;
-  const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+  const summary = (typeof rec.summary === "string" ? rec.summary : typeof rec.message === "string" ? rec.message : "").trim();
   if (!summary) return false;
   const actorRaw = typeof rec.actor === "string" ? rec.actor.trim() : "";
   const actor = actorRaw.toLowerCase();
@@ -5461,6 +5869,7 @@ async function wakeCoordinatorOnHumanSync(payload, ctx) {
   const to = typeof rec.to === "string" ? rec.to.trim().replace(/^@+/, "").toLowerCase() : "";
   if (to !== "coordinator" && to !== sessionId.toLowerCase()) return false;
   const topic = typeof rec.topic === "string" && rec.topic.trim() ? rec.topic.trim() : "feedback";
+  if (topic === "dialogue.chat") return false;
   const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip3(summary, 40)}`;
   if (ctx.wokenKeys.has(key)) return false;
   const msg = `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u4EBA\u7C7B\u53CD\u9988 | ${topic}]
@@ -5506,11 +5915,11 @@ function wakeCoordinatorOnSessionFailure(failure2, ctx) {
 }
 
 // parts/session-orchestrator/errand.ts
-import { join as join24, relative as relative8 } from "node:path";
+import { join as join25, relative as relative8 } from "node:path";
 
 // parts/session-orchestrator/worker-dispatch.ts
 import { existsSync as existsSync21 } from "node:fs";
-import { join as join21, relative as relative6 } from "node:path";
+import { join as join22, relative as relative6 } from "node:path";
 
 // parts/session-orchestrator/isolation.ts
 async function prepareTicketWorkdir(ticket, role, workspaceDir, hooks, slotDir) {
@@ -5579,7 +5988,7 @@ function recordErr(ctx, result, failure2) {
 async function deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, sessionId, prepared, ctx, result) {
   const deliveredTicket = {
     ...ticket,
-    ticketPath: relative6(ctx.workspaceDir, join21(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative6(ctx.workspaceDir, join22(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
     workDir: prepared.workDir
   };
   let notifyFailure;
@@ -5687,7 +6096,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     (result.held ??= []).push(ticket.ticketId);
     return;
   }
-  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync21(join21(ctx.ticketsRoot, "done", dep)));
+  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync21(join22(ctx.ticketsRoot, "done", dep)));
   if (unmet.length > 0) {
     (result.waiting ??= []).push(ticket.ticketId);
     return;
@@ -5747,7 +6156,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     return;
   }
   const slotId = ctx.store.nextSlotId(ctx.workspaceDir);
-  const slotDir = join21(ctx.workspaceDir, ".worktrees", slotId);
+  const slotDir = join22(ctx.workspaceDir, ".worktrees", slotId);
   let prepared;
   try {
     prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), slotDir);
@@ -5795,16 +6204,16 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
 }
 
 // parts/session-orchestrator/worker-lifecycle.ts
-import { existsSync as existsSync23, rmSync as rmSync5 } from "node:fs";
-import { join as join23, relative as relative7 } from "node:path";
+import { existsSync as existsSync23, rmSync as rmSync6 } from "node:fs";
+import { join as join24, relative as relative7 } from "node:path";
 
 // parts/session-orchestrator/dream-context.ts
 import { existsSync as existsSync22, readFileSync as readFileSync16 } from "node:fs";
-import { join as join22 } from "node:path";
+import { join as join23 } from "node:path";
 var MAX_DREAM_CHARS = 2500;
 var APPEND_LINE_RE = /^\[[^\]]+\|\s*\d{4}-\d{2}-\d{2}T[^\]]+\]\s*.+$/;
 function readTicketAppends(ticketDir) {
-  const file = join22(ticketDir, "ticket.md");
+  const file = join23(ticketDir, "ticket.md");
   if (!existsSync22(file)) return [];
   try {
     return readFileSync16(file, "utf8").split(/\r?\n/).filter((line) => APPEND_LINE_RE.test(line.trim())).slice(-8);
@@ -5878,7 +6287,7 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
     (result.queued ??= []).push(ticketId);
     return;
   }
-  rmSync5(join23(located.dir, "review.md"), { force: true });
+  rmSync6(join24(located.dir, "review.md"), { force: true });
   const roleId = worker.binding.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
   if ("failure" in target) {
@@ -5891,7 +6300,7 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
       const prepared = await prepareTicketWorkdir(
         {
           ticketId,
-          ticketPath: relative7(ctx.workspaceDir, join23(located.dir, "ticket.md")).replaceAll("\\", "/"),
+          ticketPath: relative7(ctx.workspaceDir, join24(located.dir, "ticket.md")).replaceAll("\\", "/"),
           usageGuidePath: "",
           roleId,
           stamp: "rework"
@@ -6128,7 +6537,7 @@ async function dispatchStartedTicket(payload, dctx, result) {
   const reuseFrom = typeof meta.reuseFrom === "string" && meta.reuseFrom.trim() ? meta.reuseFrom.trim() : void 0;
   const ticket = {
     ticketId,
-    ticketPath: relative8(dctx.workspaceDir, join24(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative8(dctx.workspaceDir, join25(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
     usageGuidePath: "",
     roleId,
     ...typeof meta.title === "string" ? { title: meta.title } : {},
@@ -6143,6 +6552,343 @@ async function dispatchStartedTicket(payload, dctx, result) {
     updateTicketMeta(dctx.ticketsRoot, dctx.workspaceDir, ticketId, { held: false });
   }
 }
+
+// parts/session-orchestrator/dialogue-targets.ts
+import { existsSync as existsSync24, readFileSync as readFileSync17 } from "node:fs";
+import { join as join26 } from "node:path";
+var TICKET_RE = /^t-\d+$/i;
+function strField2(v) {
+  return typeof v === "string" ? v.trim() : "";
+}
+function readTicketSnippet(dir) {
+  try {
+    const file = join26(dir, "ticket.md");
+    if (!existsSync24(file)) return "";
+    const raw2 = readFileSync17(file, "utf8").trim();
+    return raw2.length <= 600 ? raw2 : `${raw2.slice(0, 599)}\u2026`;
+  } catch {
+    return "";
+  }
+}
+function findTicketWorker(deps, ticketId) {
+  const active = deps.store.findActiveWorkerForTicket(ticketId) ?? deps.store.findWorkerByTicket(ticketId);
+  if (active) return { sessionId: active.sessionId, roleId: active.binding.roleId };
+  const located = locateTicketDir(deps.ticketsRoot, ticketId);
+  if (!located) return void 0;
+  const sid = strField2(readTicketMetaRecord(located.dir).workerSessionId);
+  const bound = sid ? deps.store.getSession(sid) : void 0;
+  return bound ? { sessionId: sid, roleId: bound.roleId } : void 0;
+}
+async function spawnDialogueRole(deps, roleId, ticketId, extraSummary, cwd) {
+  const slotFields = roleId.startsWith("worker") ? {
+    status: "idle",
+    slotId: deps.store.nextSlotId(deps.workspaceDir),
+    completedTickets: [],
+    pendingQueue: [],
+    ...ticketId ? { activeTicketId: ticketId } : {}
+  } : void 0;
+  const outcome = await spawnRoleSession(roleId, [], deps.spawnContext(), {
+    skipNotify: true,
+    ...cwd && existsSync24(cwd) ? { cwd } : {},
+    ...extraSummary ? { extraSummary } : {},
+    ...slotFields ? { slotFields } : {}
+  });
+  if (!outcome.record) return void 0;
+  if (outcome.created) deps.announceSpawn(outcome.record, ticketId ? "dialogue-ticket" : "dialogue-lazy");
+  if (ticketId) updateTicketMeta(deps.ticketsRoot, deps.workspaceDir, ticketId, { workerSessionId: outcome.record.sessionId });
+  return {
+    sessionId: outcome.record.sessionId,
+    roleId: outcome.record.roleId,
+    ...ticketId ? { ticketId } : {},
+    ...extraSummary ? { ticketContext: extraSummary } : {}
+  };
+}
+function isSelfTarget(targetSid, targetRoleId, actor, fromSid) {
+  if (fromSid && targetSid === fromSid) return true;
+  const rawActor = stripAtPrefix(actor);
+  if (rawActor && rawActor === targetSid) return true;
+  const normActor = normalizeAddressToken(actor);
+  return normActor === "coordinator" && targetRoleId === "coordinator" && !fromSid;
+}
+async function resolveDialogueTargetsList(deps, to, sender) {
+  const rawNoAt = stripAtPrefix(to);
+  const token = rawNoAt.toLowerCase();
+  if (!token || isHumanAddress(token)) return [];
+  const sessions = deps.store.snapshot();
+  const out = [];
+  const pushIfNew = (item) => {
+    if (!item.sessionId || item.sessionId.startsWith("external:")) return;
+    if (isSelfTarget(item.sessionId, item.roleId, sender.actor, sender.fromSessionId)) return;
+    if (!out.some((x) => x.sessionId === item.sessionId)) out.push(item);
+  };
+  if (isBroadcastAddress(token)) {
+    const hostSid = deps.store.getHostSessionId();
+    if (hostSid) pushIfNew({ sessionId: hostSid, roleId: "coordinator" });
+    for (const [sid, b] of Object.entries(sessions)) {
+      pushIfNew({ sessionId: sid, roleId: b.roleId, ...b.activeTicketId ? { ticketId: b.activeTicketId } : {} });
+    }
+    return out;
+  }
+  if (token === "coordinator") {
+    const hostSid = deps.store.getHostSessionId();
+    if (hostSid) pushIfNew({ sessionId: hostSid, roleId: "coordinator" });
+    return out;
+  }
+  if (token === "qa" || token.startsWith("qa.")) {
+    const match = token === "qa" ? deps.store.findForRole(deps.qaRoleId) ?? Object.entries(sessions).map(([sessionId, binding]) => ({ sessionId, binding })).find((e) => e.binding.roleId === "qa" || e.binding.roleId.startsWith("qa.")) : deps.store.findForRole(token);
+    if (match) {
+      pushIfNew({ sessionId: match.sessionId, roleId: match.binding.roleId });
+      return out;
+    }
+    const fromQa = normalizeAddressToken(sender.fromRole).startsWith("qa") || normalizeAddressToken(sender.actor).startsWith("qa");
+    const canSpawnQa = sender.isHuman || normalizeAddressToken(sender.fromRole) === "coordinator" || normalizeAddressToken(sender.actor) === "coordinator" || normalizeAddressToken(sender.fromRole).startsWith("worker") || normalizeAddressToken(sender.actor).startsWith("worker");
+    if (!fromQa && canSpawnQa) {
+      const desiredRole = token === "qa" ? deps.qaRoleId : deps.getRoles().some((r) => r.id === token) ? token : deps.qaRoleId;
+      const spawned = await spawnDialogueRole(deps, desiredRole);
+      if (spawned) pushIfNew(spawned);
+    }
+    return out;
+  }
+  if (TICKET_RE.test(token)) {
+    const ticketId = token.toUpperCase();
+    const located = locateTicketDir(deps.ticketsRoot, ticketId);
+    const snippet = located ? readTicketSnippet(located.dir) : "";
+    const existing = findTicketWorker(deps, ticketId);
+    if (existing) {
+      pushIfNew({ ...existing, ticketId, ...snippet ? { ticketContext: snippet } : {} });
+      return out;
+    }
+    if (located) {
+      const meta = readTicketMetaRecord(located.dir);
+      const roleId = strField2(meta.assigneeRole) || strField2(meta.roleId) || deps.workerRoleId;
+      const spawned = await spawnDialogueRole(deps, roleId, ticketId, snippet, strField2(meta.workDir) || void 0);
+      if (spawned) pushIfNew(spawned);
+    }
+    return out;
+  }
+  if (token === "worker" || token.startsWith("worker.")) {
+    for (const [sid, b] of Object.entries(sessions)) {
+      const rid = b.roleId.toLowerCase();
+      if (token === "worker" ? rid === "worker" || rid.startsWith("worker.") : rid === token) {
+        pushIfNew({ sessionId: sid, roleId: b.roleId, ...b.activeTicketId ? { ticketId: b.activeTicketId } : {} });
+      }
+    }
+    if (out.length === 0 && token.startsWith("worker.") && (sender.isHuman || normalizeAddressToken(sender.fromRole) === "coordinator" || normalizeAddressToken(sender.actor) === "coordinator")) {
+      const spawned = await spawnDialogueRole(deps, token);
+      if (spawned) pushIfNew(spawned);
+    }
+    return out;
+  }
+  const exact = sessions[rawNoAt];
+  if (exact) pushIfNew({ sessionId: rawNoAt, roleId: exact.roleId, ...exact.activeTicketId ? { ticketId: exact.activeTicketId } : {} });
+  return out;
+}
+
+// parts/session-orchestrator/dialogue-router.ts
+var MAX_CONSECUTIVE_HOPS = 4;
+var CIRCUIT_TTL_MS = 10 * 60 * 1e3;
+var REPLY_LIMIT = 1200;
+function asRec(v) {
+  return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+}
+async function sendWithFallback(driver, sessionId, content, mode, timeoutMs) {
+  try {
+    return await withTimeout(driver.send(sessionId, content, mode), timeoutMs, () => `\u53D1\u9001\u5BF9\u8BDD\u8D85\u65F6\uFF08${sessionId}\uFF09`);
+  } catch (err) {
+    if (mode !== "steer") throw err;
+    return await withTimeout(driver.send(sessionId, content, "queue"), timeoutMs, () => `\u53D1\u9001\u5BF9\u8BDD\u8D85\u65F6\uFF08${sessionId}\uFF09`);
+  }
+}
+var DialogueRouter = class {
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+  inFlightSends = /* @__PURE__ */ new Map();
+  circuitHops = /* @__PURE__ */ new Map();
+  resetForTicket(ticketId) {
+    const tid = strField2(ticketId).toLowerCase();
+    if (!tid) return;
+    for (const key of this.circuitHops.keys()) {
+      if (key.endsWith(`::${tid}`)) this.circuitHops.delete(key);
+    }
+  }
+  resetForHuman(targetKey, ticketId) {
+    const tid = strField2(ticketId).toLowerCase();
+    const target = targetKey.toLowerCase();
+    for (const key of this.circuitHops.keys()) {
+      const [pair, scope] = key.split("::");
+      if (tid && scope === tid || pair.split("|").includes(target)) this.circuitHops.delete(key);
+    }
+  }
+  async resolveDialogueTargets(to, sender) {
+    return resolveDialogueTargetsList(this.ctx, to, sender);
+  }
+  captureReply(target, senderActor, reply, ticketId) {
+    const clean2 = reply.trim().slice(0, REPLY_LIMIT);
+    if (!clean2) return;
+    const actor = target.roleId || target.sessionId;
+    const event = this.ctx.timeline.append({
+      kind: "sync",
+      topic: "dialogue.reply",
+      actor,
+      to: senderActor,
+      summary: clean2,
+      data: {
+        ...ticketId ? { ticketId } : {},
+        roleId: target.roleId,
+        sessionId: target.sessionId,
+        isReply: true,
+        autoCaptured: true,
+        fromSessionId: target.sessionId,
+        fromRole: target.roleId
+      }
+    });
+    this.ctx.emit?.("agent.sync", {
+      ...event,
+      message: clean2,
+      fromSessionId: target.sessionId,
+      fromRole: target.roleId,
+      ...ticketId ? { ticketId } : {},
+      ts: event.recordedAt
+    });
+  }
+  async deliverToTarget(target, info) {
+    const binding = this.ctx.store.getSession(target.sessionId);
+    const isBusy = binding?.status === "busy" || (this.inFlightSends.get(target.sessionId) ?? 0) > 0;
+    if (isBusy && !info.urgent && !info.isHuman) return false;
+    const effectiveTicket = info.ticketId || target.ticketId;
+    if (info.isHuman) {
+      this.resetForHuman(target.sessionId, effectiveTicket);
+    } else {
+      const senderKey = (info.fromSessionId || normalizeAddressToken(info.actor) || normalizeAddressToken(info.fromRole) || "agent").toLowerCase();
+      const targetKey = target.sessionId.toLowerCase();
+      const scope = (effectiveTicket || info.topic || "general").toLowerCase();
+      const convKey = `${[senderKey, targetKey].sort().join("|")}::${scope}`;
+      const now = Date.now();
+      const prev = this.circuitHops.get(convKey);
+      const hops = prev && now - prev.lastAt <= CIRCUIT_TTL_MS ? prev.hops : 0;
+      if (hops >= MAX_CONSECUTIVE_HOPS) {
+        const notice = `\u5BF9\u8BDD\u5DF2\u8FBE 4 \u8F6E\u81EA\u52A8\u534F\u5546\u4E0A\u9650\uFF08${senderKey} <-> ${targetKey}\uFF0C\u4E3B\u9898 ${scope}\uFF09\uFF0C\u5DF2\u6682\u505C\u81EA\u52A8\u5524\u9192\u5E76\u4EA4\u7531\u4E3B\u63A7/\u4EBA\u7C7B\u63A5\u7BA1\u3002`;
+        const cbEvent = this.ctx.timeline.append({
+          kind: "sync",
+          topic: "dialogue.circuit_breaker",
+          actor: "dialogue-router",
+          to: "coordinator",
+          summary: notice,
+          data: { conversationKey: convKey, senderKey, targetKey, ...effectiveTicket ? { ticketId: effectiveTicket } : {}, topic: info.topic, hops }
+        });
+        this.ctx.emit?.("agent.sync", { ...cbEvent, message: notice, ts: cbEvent.recordedAt });
+        return false;
+      }
+      this.circuitHops.set(convKey, { hops: hops + 1, lastAt: now });
+    }
+    const resolved = resolveDriverTarget(target.roleId, { getRoles: this.ctx.getRoles, getRuntimes: this.ctx.getRuntimes });
+    if ("failure" in resolved) return false;
+    const replyTo = info.isHuman ? "human" : info.fromRole || info.actor || "coordinator";
+    const prompt = [
+      `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u5BF9\u8BDD\u6D88\u606F] \u6765\u81EA ${info.actor}${effectiveTicket ? `\uFF08\u5DE5\u5355 ${effectiveTicket}\uFF09` : ""}${info.topic && info.topic !== "dialogue.chat" ? ` | ${info.topic}` : ""}`,
+      info.message,
+      ...target.ticketContext ? [`
+[\u5DE5\u5355\u4E0A\u4E0B\u6587]
+${target.ticketContext}`] : [],
+      `
+\uFF08\u5982\u9700\u56DE\u590D\u6216\u7EE7\u7EED\u6C9F\u901A\uFF0C\u53EF\u8C03\u7528 wb_sync(to: "${replyTo}"${effectiveTicket ? `, ticketId: "${effectiveTicket}"` : ""}, topic: "reply", message: "...") \u76F4\u63A5\u56DE\u4F20\u81F3\u5DE5\u4F5C\u53F0\u5BF9\u8BDD\u6C14\u6CE1\u3002\uFF09`
+    ].join("\n");
+    this.inFlightSends.set(target.sessionId, (this.inFlightSends.get(target.sessionId) ?? 0) + 1);
+    try {
+      const res = await sendWithFallback(resolved.driver, target.sessionId, prompt, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      if (res?.reply?.trim()) this.captureReply(target, info.actor, res.reply, effectiveTicket);
+      return res?.accepted !== false;
+    } catch {
+      return false;
+    } finally {
+      const left = (this.inFlightSends.get(target.sessionId) ?? 1) - 1;
+      if (left <= 0) this.inFlightSends.delete(target.sessionId);
+      else this.inFlightSends.set(target.sessionId, left);
+    }
+  }
+  async routeAgentSync(payload) {
+    if (!payload || typeof payload !== "object") return false;
+    const rec = payload;
+    const data = asRec(rec.data);
+    if (data.autoCaptured === true) return false;
+    const topic = strField2(rec.topic) || "sync";
+    if (topic === "dialogue.circuit_breaker") return false;
+    const message = strField2(rec.message) || strField2(rec.summary);
+    if (!message) return false;
+    const actor = strField2(rec.actor) || strField2(rec.fromRole) || "agent";
+    const fromSessionId = strField2(rec.fromSessionId) || strField2(data.fromSessionId) || void 0;
+    const fromRole = strField2(rec.fromRole) || strField2(data.fromRole) || void 0;
+    const to = strField2(rec.to);
+    const ticketId = strField2(rec.ticketId) || strField2(data.ticketId) || void 0;
+    const urgent = rec.urgent === true || data.urgent === true;
+    const isHuman = isHumanAddress(actor);
+    const targets = await this.resolveDialogueTargets(to, { actor, fromSessionId, fromRole, isHuman });
+    if (targets.length === 0) return false;
+    let deliveredAny = false;
+    for (const target of targets) {
+      if (await this.deliverToTarget(target, { actor, fromSessionId, fromRole, topic, message, ticketId, urgent, isHuman })) deliveredAny = true;
+    }
+    return deliveredAny;
+  }
+  async pushQuestionResolution(payload) {
+    const rec = asRec(payload);
+    const ticketId = strField2(rec.ticketId);
+    const answer = strField2(rec.answer);
+    if (!ticketId || !answer) return false;
+    this.resetForTicket(ticketId);
+    const worker = findTicketWorker(this.ctx, ticketId);
+    if (!worker || worker.sessionId.startsWith("external:")) return false;
+    const resolved = resolveDriverTarget(worker.roleId, { getRoles: this.ctx.getRoles, getRuntimes: this.ctx.getRuntimes });
+    if ("failure" in resolved) return false;
+    const isBusy = this.ctx.store.getSession(worker.sessionId)?.status === "busy" || (this.inFlightSends.get(worker.sessionId) ?? 0) > 0;
+    const qid = strField2(rec.questionId) || "Q";
+    const q = strField2(rec.question);
+    const msg = [`[DSH \u5DE5\u4F5C\u53F0 \xB7 \u88C1\u51B3\u7ED3\u679C\u5DF2\u4E0B\u8FBE | ${qid}]`, ...q ? [`\u95EE\u9898\uFF1A${q}`] : [], `\u88C1\u51B3\uFF1A${answer}`, `\u5173\u8054\u5DE5\u5355\uFF1A${ticketId}`, "\u8BF7\u6309\u6B64\u88C1\u51B3\u7EE7\u7EED\u63A8\u8FDB\u5F53\u524D\u5DE5\u5355\u3002"].join("\n");
+    try {
+      const res = await sendWithFallback(resolved.driver, worker.sessionId, msg, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      if (res?.reply?.trim()) this.captureReply({ sessionId: worker.sessionId, roleId: worker.roleId, ticketId }, "coordinator", res.reply, ticketId);
+      return res?.accepted !== false;
+    } catch {
+      return false;
+    }
+  }
+  async deliverTicketIntervene(payload) {
+    const rec = asRec(payload);
+    const ticketId = strField2(rec.ticketId);
+    const text3 = strField2(rec.text);
+    if (!ticketId || !text3) return { delivered: false, reason: "missing-fields" };
+    this.resetForTicket(ticketId);
+    let worker = findTicketWorker(this.ctx, ticketId);
+    let spawnedFresh = false;
+    if (!worker) {
+      const located = locateTicketDir(this.ctx.ticketsRoot, ticketId);
+      if (!located) return { delivered: false, reason: "no-active-worker" };
+      const meta = readTicketMetaRecord(located.dir);
+      const roleId = strField2(meta.assigneeRole) || strField2(meta.roleId) || strField2(rec.roleId) || this.ctx.workerRoleId;
+      const spawned = await spawnDialogueRole(this.ctx, roleId, ticketId, readTicketSnippet(located.dir), strField2(meta.workDir) || void 0);
+      if (!spawned) return { delivered: false, reason: "no-active-worker" };
+      worker = { sessionId: spawned.sessionId, roleId: spawned.roleId };
+      spawnedFresh = true;
+    }
+    const resolved = resolveDriverTarget(worker.roleId, { getRoles: this.ctx.getRoles, getRuntimes: this.ctx.getRuntimes });
+    if ("failure" in resolved) return { delivered: false, sessionId: worker.sessionId, reason: resolved.failure.message };
+    const isBusy = !spawnedFresh && (this.ctx.store.getSession(worker.sessionId)?.status === "busy" || (this.inFlightSends.get(worker.sessionId) ?? 0) > 0);
+    const at = strField2(rec.at) || (/* @__PURE__ */ new Date()).toISOString();
+    const prefix = strField2(rec.prefix) || "\u7528\u6237\u5B9E\u65F6\u5E72\u9884";
+    const msg = `[${prefix} | ${ticketId} | ${at}]
+${text3}
+\uFF08\u5DF2\u539F\u6587\u8FFD\u52A0\u5230 ${strField2(rec.ticketPath) || "ticket.md"}\uFF0C\u8BF7\u7ACB\u5373\u6309\u6B64\u6700\u65B0\u8981\u6C42\u8C03\u6574\u5F53\u524D\u65BD\u5DE5\u3002\uFF09`;
+    try {
+      const res = await sendWithFallback(resolved.driver, worker.sessionId, msg, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      if (res?.accepted === false) return { delivered: false, sessionId: worker.sessionId, reason: "\u6267\u884C\u4EE3\u7406\u62D2\u7EDD\u63A5\u6536\u5B9E\u65F6\u5E72\u9884" };
+      if (res?.reply?.trim()) this.captureReply({ sessionId: worker.sessionId, roleId: worker.roleId, ticketId }, "human", res.reply, ticketId);
+      return { delivered: true, sessionId: worker.sessionId };
+    } catch (err) {
+      return { delivered: false, sessionId: worker.sessionId, reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+};
 
 // parts/session-orchestrator/engine.ts
 var SessionOrchestrator = class {
@@ -6161,6 +6907,7 @@ var SessionOrchestrator = class {
   offpeakGate;
   wokenKeys = /* @__PURE__ */ new Set();
   chain = Promise.resolve();
+  dialogue;
   constructor(options) {
     this.options = options;
     this.offpeakGate = options.offpeakGate;
@@ -6182,6 +6929,21 @@ var SessionOrchestrator = class {
     this.store.load();
     this.hostAttached = this.store.isHostAttached();
     if (options.signal?.aborted) this.disposed = true;
+    this.dialogue = new DialogueRouter({
+      workspaceDir: options.workspaceDir,
+      ticketsRoot: this.ticketsRoot,
+      workerRoleId: this.workerRoleId,
+      qaRoleId: this.qaState.qaRoleId,
+      spawnTimeoutMs: this.spawnTimeoutMs,
+      store: this.store,
+      timeline: options.timeline,
+      getRoles: options.getRoles,
+      getRuntimes: () => options.getRuntimes?.() ?? [],
+      spawnContext: () => this.spawnContext(),
+      save: () => this.save(),
+      announceSpawn: (record, source) => this.announceSpawn(record, source),
+      emit: options.emit
+    });
   }
   snapshot() {
     return {
@@ -6202,15 +6964,7 @@ var SessionOrchestrator = class {
   ensure(input = {}) {
     return this.serialized(
       () => this.store.withLock(async () => {
-        const result = {
-          ok: true,
-          degraded: false,
-          hostAttached: this.hostAttached,
-          bound: [],
-          spawned: [],
-          reused: [],
-          failed: []
-        };
+        const result = { ok: true, degraded: false, hostAttached: this.hostAttached, bound: [], spawned: [], reused: [], failed: [] };
         if (this.disposed) {
           result.degraded = true;
           result.ok = false;
@@ -6229,10 +6983,7 @@ var SessionOrchestrator = class {
               this.persist(result);
               result.reused.push(toSessionRecord(existing, sessionId));
             } else {
-              this.addFailure(
-                result,
-                this.failure(this.coordinatorRoleId, "bind", `\u5BBF\u4E3B\u4F1A\u8BDD "${sessionId}" \u5DF2\u7ED1\u5B9A\u5230\u89D2\u8272 "${existing.roleId}"`, void 0, sessionId)
-              );
+              this.addFailure(result, this.failure(this.coordinatorRoleId, "bind", `\u5BBF\u4E3B\u4F1A\u8BDD "${sessionId}" \u5DF2\u7ED1\u5B9A\u5230\u89D2\u8272 "${existing.roleId}"`, void 0, sessionId));
             }
           } else {
             try {
@@ -6242,11 +6993,7 @@ var SessionOrchestrator = class {
                 result.recoverySummary = recoverySummary;
                 result.bound.push(toSessionRecord(binding, sessionId));
                 this.persist(result);
-                this.record(
-                  "session.bound",
-                  { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model, recoverySummary },
-                  `\u5DF2\u7ED1\u5B9A\u5BBF\u4E3B\u4F1A\u8BDD ${sessionId} \u4E3A\u4E3B\u63A7\uFF08${recoverySummary}\uFF09`
-                );
+                this.record("session.bound", { sessionId, roleId: this.coordinatorRoleId, source: "host", model: binding.model, recoverySummary }, `\u5DF2\u7ED1\u5B9A\u5BBF\u4E3B\u4F1A\u8BDD ${sessionId} \u4E3A\u4E3B\u63A7\uFF08${recoverySummary}\uFF09`);
               }
             } catch (error) {
               this.addFailure(result, this.failure(this.coordinatorRoleId, "bind", messageOf3(error), void 0, sessionId));
@@ -6325,10 +7072,34 @@ var SessionOrchestrator = class {
     return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnConflict(payload, this.wakeContext()));
   }
   handleQuestionResolved(payload) {
-    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnQuestionResolved(payload, this.wakeContext()));
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(async () => {
+      const coordOk = await wakeCoordinatorOnQuestionResolved(payload, this.wakeContext());
+      const workerOk = await this.dialogue.pushQuestionResolution(payload);
+      return coordOk || workerOk;
+    });
   }
   handleAgentSync(payload) {
-    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnHumanSync(payload, this.wakeContext()));
+    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
+    return this.serialized(async () => {
+      const woke = await wakeCoordinatorOnHumanSync(payload, this.wakeContext());
+      if (woke) {
+        const tid = payload && typeof payload === "object" ? payload.ticketId : void 0;
+        if (typeof tid === "string") this.dialogue.resetForTicket(tid);
+        return true;
+      }
+      return this.dialogue.routeAgentSync(payload);
+    });
+  }
+  handleTicketIntervene(payload) {
+    return this.disposed || !this.hostAttached ? Promise.resolve({ delivered: false, reason: "no-active-worker" }) : this.serialized(() => this.dialogue.deliverTicketIntervene(payload));
+  }
+  resetDialogueForTicket(payload) {
+    const rec = payload && typeof payload === "object" ? payload : void 0;
+    if (typeof rec?.ticketId === "string") this.dialogue.resetForTicket(rec.ticketId);
+    if (Array.isArray(rec?.ticketIds)) {
+      for (const id of rec.ticketIds) if (typeof id === "string") this.dialogue.resetForTicket(id);
+    }
   }
   handleTicketStarted(payload) {
     if (this.disposed || !this.hostAttached) return Promise.resolve({ spawned: [], notified: [], failed: [] });
@@ -6484,41 +7255,6 @@ var SessionOrchestrator = class {
   }
 };
 
-// parts/session-orchestrator/intervene.ts
-async function steerTicketIntervention(payload, deps) {
-  if (!payload || typeof payload !== "object") return { delivered: false, reason: "empty-payload" };
-  const rec = payload;
-  const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
-  const text3 = typeof rec.text === "string" ? rec.text.trim() : "";
-  if (!ticketId || !text3) return { delivered: false, reason: "missing-fields" };
-  const worker = deps.getSessionForTicket(ticketId);
-  if (!worker) return { delivered: false, reason: "no-active-worker" };
-  const targetRoleId = worker.roleId || typeof rec.roleId === "string" && rec.roleId.trim() || deps.workerRoleId;
-  const target = resolveDriverTarget(targetRoleId, {
-    getRoles: deps.getRoles,
-    getRuntimes: deps.getRuntimes
-  });
-  if ("failure" in target) return { delivered: false, sessionId: worker.sessionId, reason: target.failure.message };
-  const at = typeof rec.at === "string" && rec.at ? rec.at : (/* @__PURE__ */ new Date()).toISOString();
-  const prefix = typeof rec.prefix === "string" && rec.prefix.trim() ? rec.prefix.trim() : "\u7528\u6237\u5B9E\u65F6\u5E72\u9884";
-  const msg = `[${prefix} | ${ticketId} | ${at}]
-${text3}
-\uFF08\u5DF2\u539F\u6587\u8FFD\u52A0\u5230 ${String(rec.ticketPath ?? "ticket.md")}\uFF0C\u8BF7\u7ACB\u5373\u6309\u6B64\u6700\u65B0\u8981\u6C42\u8C03\u6574\u5F53\u524D\u65BD\u5DE5\u3002\uFF09`;
-  try {
-    const res = await target.driver.send(worker.sessionId, msg, "steer");
-    if (res?.accepted === false) {
-      return { delivered: false, sessionId: worker.sessionId, reason: "\u6267\u884C\u4EE3\u7406\u62D2\u7EDD\u63A5\u6536\u5B9E\u65F6\u5E72\u9884" };
-    }
-    return { delivered: true, sessionId: worker.sessionId };
-  } catch (err) {
-    return {
-      delivered: false,
-      sessionId: worker.sessionId,
-      reason: err instanceof Error ? err.message : String(err)
-    };
-  }
-}
-
 // parts/session-orchestrator/jump-coordinator.ts
 import { execFile as execFile2 } from "node:child_process";
 var WINDOW_BY_NAME = {
@@ -6536,14 +7272,14 @@ function inferClientTitle(sessionId, record) {
   }
   return bare || "\u5916\u90E8\u4E3B\u63A7";
 }
-function sendJson2(res, status, body) {
+function sendJson3(res, status, body) {
   const httpRes = res;
   httpRes.statusCode = status;
   httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
   httpRes.setHeader?.("cache-control", "no-store");
   httpRes.end?.(JSON.stringify(body));
 }
-function readJsonBody(req) {
+function readJsonBody2(req) {
   return new Promise((resolveBody) => {
     const on = req.on;
     if (typeof on !== "function") {
@@ -6613,10 +7349,10 @@ function createJumpCoordinatorHandler(deps) {
     const req = ctx.req;
     const method = String(req.method ?? "GET").toUpperCase();
     if (method !== "POST") {
-      sendJson2(ctx.res, 405, { ok: false, error: `jump-coordinator \u53EA\u652F\u6301 POST\uFF0C\u6536\u5230 ${method}` });
+      sendJson3(ctx.res, 405, { ok: false, error: `jump-coordinator \u53EA\u652F\u6301 POST\uFF0C\u6536\u5230 ${method}` });
       return;
     }
-    const body = await readJsonBody(req);
+    const body = await readJsonBody2(req);
     const action = typeof body.action === "string" && body.action.trim() ? body.action.trim() : "jump";
     if (action === "register") {
       const title2 = typeof body.clientTitle === "string" ? body.clientTitle.trim() : "";
@@ -6626,31 +7362,31 @@ function createJumpCoordinatorHandler(deps) {
         ...pid !== void 0 ? { clientPid: pid } : {},
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
       };
-      sendJson2(ctx.res, 200, { ok: true, registered: record });
+      sendJson3(ctx.res, 200, { ok: true, registered: record });
       return;
     }
     if (action !== "jump") {
-      sendJson2(ctx.res, 400, { ok: false, error: `\u672A\u77E5 action\uFF1A${action}` });
+      sendJson3(ctx.res, 400, { ok: false, error: `\u672A\u77E5 action\uFF1A${action}` });
       return;
     }
     const coordinatorSessionId = deps.getHostSessionId() || null;
     if (!coordinatorSessionId) {
-      sendJson2(ctx.res, 200, { ok: true, mode: "unbound", coordinatorSessionId: null, activated: false });
+      sendJson3(ctx.res, 200, { ok: true, mode: "unbound", coordinatorSessionId: null, activated: false });
       return;
     }
     if (!coordinatorSessionId.startsWith("external:")) {
-      sendJson2(ctx.res, 200, { ok: true, mode: "internal", coordinatorSessionId, activated: true });
+      sendJson3(ctx.res, 200, { ok: true, mode: "internal", coordinatorSessionId, activated: true });
       return;
     }
     const title = inferClientTitle(coordinatorSessionId, record ?? void 0);
     const activated = await activate(title);
-    sendJson2(ctx.res, 200, { ok: true, mode: "external", coordinatorSessionId, clientTitle: title, activated });
+    sendJson3(ctx.res, 200, { ok: true, mode: "external", coordinatorSessionId, clientTitle: title, activated });
   };
 }
 
 // parts/session-orchestrator/offpeak-gate.ts
-import { existsSync as existsSync25 } from "node:fs";
-import { join as join26 } from "node:path";
+import { existsSync as existsSync26 } from "node:fs";
+import { join as join28 } from "node:path";
 
 // parts/session-orchestrator/offpeak-eval.ts
 var MINUTE_MS = 6e4;
@@ -6822,8 +7558,8 @@ function evaluateRoleGate(nowMs, model, cache, config) {
 }
 
 // parts/session-orchestrator/offpeak-live.ts
-import { existsSync as existsSync24, mkdirSync as mkdirSync13, readFileSync as readFileSync17, renameSync as renameSync8, writeFileSync as writeFileSync10 } from "node:fs";
-import { dirname as dirname10, join as join25 } from "node:path";
+import { existsSync as existsSync25, mkdirSync as mkdirSync14, readFileSync as readFileSync18, renameSync as renameSync9, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname10, join as join27 } from "node:path";
 var DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
 function validateCustomPricingUrl(raw2) {
   if (typeof raw2 !== "string") return void 0;
@@ -6847,20 +7583,20 @@ function defaultOffPeakConfig() {
 }
 function readJsonSafe(path) {
   try {
-    return existsSync24(path) ? JSON.parse(readFileSync17(path, "utf8")) : null;
+    return existsSync25(path) ? JSON.parse(readFileSync18(path, "utf8")) : null;
   } catch {
     return null;
   }
 }
 function writeJsonAtomic2(path, data) {
-  mkdirSync13(dirname10(path), { recursive: true });
+  mkdirSync14(dirname10(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync10(tmp, `${JSON.stringify(data, null, 2)}
+  writeFileSync11(tmp, `${JSON.stringify(data, null, 2)}
 `, "utf8");
-  renameSync8(tmp, path);
+  renameSync9(tmp, path);
 }
 function loadOffPeakConfig(dshRoot) {
-  const saved = readJsonSafe(join25(dshRoot, "workbench-v2", "offpeak-config.json"));
+  const saved = readJsonSafe(join27(dshRoot, "workbench-v2", "offpeak-config.json"));
   const base = defaultOffPeakConfig();
   if (!saved || typeof saved !== "object") return base;
   const mode = saved.mode === "new-only" || saved.mode === "checkpoint" ? saved.mode : "off";
@@ -6874,10 +7610,10 @@ function loadOffPeakConfig(dshRoot) {
   };
 }
 function saveOffPeakConfig(dshRoot, cfg) {
-  writeJsonAtomic2(join25(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
+  writeJsonAtomic2(join27(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
 }
 function loadLiveCache(dshRoot) {
-  const raw2 = readJsonSafe(join25(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
+  const raw2 = readJsonSafe(join27(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
   if (!raw2 || typeof raw2 !== "object" || !Array.isArray(raw2.schedules)) return null;
   return {
     fetchedAt: typeof raw2.fetchedAt === "string" ? raw2.fetchedAt : "",
@@ -6887,7 +7623,7 @@ function loadLiveCache(dshRoot) {
   };
 }
 function saveLiveCache(dshRoot, cache) {
-  writeJsonAtomic2(join25(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
+  writeJsonAtomic2(join27(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
 }
 function pad22(n) {
   return String(n).padStart(2, "0");
@@ -6973,7 +7709,7 @@ function parseHolidayPayload(raw2, year, sourceUrl, fetchedAt) {
   };
 }
 function readLocalCustomSchedules(dshRoot) {
-  const custom = readJsonSafe(join25(dshRoot, "workbench-v2", "offpeak-sources.json"));
+  const custom = readJsonSafe(join27(dshRoot, "workbench-v2", "offpeak-sources.json"));
   return Array.isArray(custom?.schedules) ? custom.schedules : [];
 }
 async function fetchText(url, fetchFn) {
@@ -7219,7 +7955,7 @@ var OffPeakGate = class {
       this.deferredIds.delete(ticket.ticketId);
       return { deferred: false };
     }
-    if ((ticket.skipQa === true || ticket.tier === "errand_no_qa") && !isPeakEligibleModel(roleModel, this.liveCache?.schedules)) {
+    if (ticket.skipQa === true && !isPeakEligibleModel(roleModel, this.liveCache?.schedules)) {
       this.deferredIds.delete(ticket.ticketId);
       return { deferred: false };
     }
@@ -7375,7 +8111,7 @@ var OffPeakGate = class {
     const workerModel = this.deps.getRoleModel(this.deps.workerRoleId);
     const { primary: ev, roleStates } = this.evaluateAggregate(ms);
     const yearCal = this.liveCache?.holidaysByYear[String(yr)];
-    const deferredIds = [...this.deferredIds].filter((id) => existsSync25(join26(this.deps.ticketsRoot, "backlog", id)));
+    const deferredIds = [...this.deferredIds].filter((id) => existsSync26(join28(this.deps.ticketsRoot, "backlog", id)));
     return {
       mode: this.config.mode,
       status: ev.status,
@@ -7496,28 +8232,42 @@ var mount = (chassis, env) => {
   engine.setOffPeakGate(gate);
   chassis.contributeState?.("offpeak", () => gate.getSnapshot());
   chassis.registerRoute?.("/offpeak", gate.createRouteHandler(), { kind: "exact" });
+  chassis.registerRoute?.(
+    "/dialogue",
+    createDialogueRouteHandler({
+      timeline: chassis.timeline,
+      emit: (event, payload) => chassis.emit(event, payload)
+    }),
+    { kind: "exact" }
+  );
   const offs = [
-    chassis.on("ticket.dispatched", () => {
+    chassis.on("ticket.dispatched", (p) => {
+      engine.resetDialogueForTicket(p);
       void engine.sync().catch(() => {
       });
     }),
-    chassis.on("ticket.released", () => {
+    chassis.on("ticket.released", (p) => {
+      engine.resetDialogueForTicket(p);
       void engine.sync().catch(() => {
       });
     }),
     chassis.on("ticket.started", (payload) => {
+      engine.resetDialogueForTicket(payload);
       void engine.handleTicketStarted(payload).catch(() => {
       });
     }),
-    chassis.on("ticket.submitted", () => {
+    chassis.on("ticket.submitted", (p) => {
+      engine.resetDialogueForTicket(p);
       void engine.sync().catch(() => {
       });
     }),
     chassis.on("ticket.completed", (payload) => {
+      engine.resetDialogueForTicket(payload);
       void engine.handleTicketCompleted(payload).catch(() => {
       });
     }),
     chassis.on("ticket.reworked", (payload) => {
+      engine.resetDialogueForTicket(payload);
       void engine.handleRework(payload).catch(() => {
       });
     }),
@@ -7530,6 +8280,7 @@ var mount = (chassis, env) => {
       });
     }),
     chassis.on("qa.reviewed", (payload) => {
+      engine.resetDialogueForTicket(payload);
       void engine.handleQaReviewed(payload).catch(() => {
       });
     }),
@@ -7546,16 +8297,7 @@ var mount = (chassis, env) => {
       });
     }),
     chassis.on("ticket.intervene", (payload) => {
-      const receipt = steerTicketIntervention(payload, {
-        workerRoleId,
-        getSessionForTicket: (ticketId) => {
-          const rec = engine.getSessionForTicket(ticketId);
-          return rec ? { sessionId: rec.sessionId, roleId: rec.roleId } : void 0;
-        },
-        getRoles: () => chassis.getRoles(),
-        getRuntimes: () => chassis.getRuntimes?.() ?? [],
-        timeoutMs: 15e3
-      }).catch((err) => ({
+      const receipt = engine.handleTicketIntervene(payload).catch((err) => ({
         delivered: false,
         reason: err instanceof Error ? err.message : String(err)
       }));
@@ -7588,21 +8330,22 @@ var sessionOrchestratorPart = {
     "driver:dsh-session",
     "orchestrator:lazy-qa",
     "route:/jump-coordinator",
-    "route:/offpeak"
+    "route:/offpeak",
+    "route:/dialogue"
   ],
   standalone: true,
   mount
 };
 
 // parts/dropin-parts/index.ts
-import { existsSync as existsSync27, readdirSync as readdirSync11, readFileSync as readFileSync18, statSync as statSync12, watch } from "node:fs";
-import { basename as basename6, dirname as dirname11, extname as extname3, join as join28, resolve as resolve11 } from "node:path";
+import { existsSync as existsSync28, readdirSync as readdirSync11, readFileSync as readFileSync19, statSync as statSync12, watch } from "node:fs";
+import { basename as basename6, dirname as dirname11, extname as extname3, join as join30, resolve as resolve11 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // parts/dropin-parts/loader-helpers.ts
 import { spawn as spawn4 } from "node:child_process";
-import { existsSync as existsSync26, mkdirSync as mkdirSync14, writeFileSync as writeFileSync11 } from "node:fs";
-import { basename as basename5, extname as extname2, join as join27 } from "node:path";
+import { existsSync as existsSync27, mkdirSync as mkdirSync15, writeFileSync as writeFileSync12 } from "node:fs";
+import { basename as basename5, extname as extname2, join as join29 } from "node:path";
 var VALID_PARAM_TYPES = /* @__PURE__ */ new Set(["string", "number", "boolean", "object", "array"]);
 var VALID_ROLES = /* @__PURE__ */ new Set(["coordinator", "worker", "qa"]);
 var MAX_PY_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -7645,12 +8388,12 @@ def run(args, ctx):
     return {"expr": expr, "result": eval(expr, {"__builtins__": {}}, {})}
 `;
 function seedDropinExamples(targetDir) {
-  mkdirSync14(targetDir, { recursive: true });
+  mkdirSync15(targetDir, { recursive: true });
   const created = [];
   for (const [file, content] of [["_example.mjs", EXAMPLE_MJS], ["_example.py", EXAMPLE_PY]]) {
-    const dest = join27(targetDir, file);
-    if (!existsSync26(dest)) {
-      writeFileSync11(dest, content, "utf8");
+    const dest = join29(targetDir, file);
+    if (!existsSync27(dest)) {
+      writeFileSync12(dest, content, "utf8");
       created.push(dest);
     }
   }
@@ -7675,6 +8418,7 @@ function parsePythonDropinHeader(filePath, source) {
     const flags = (pm[2] ?? "string").split(",").map((s) => s.trim().toLowerCase());
     const ptype = VALID_PARAM_TYPES.has(flags[0]) ? flags[0] : "string";
     const spec = { type: ptype, description: pm[3]?.trim() || pm[1] };
+    if (ptype === "array") spec.items = { type: "string" };
     if (flags.includes("required")) spec.required = true;
     parameters[pm[1]] = spec;
   }
@@ -7693,7 +8437,7 @@ function parsePythonDropinHeader(filePath, source) {
   };
 }
 function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
-  return new Promise((resolve17, reject) => {
+  return new Promise((resolve18, reject) => {
     const child = spawn4(bin, pyArgs, {
       cwd,
       stdio: "pipe",
@@ -7706,7 +8450,7 @@ function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
       settled = true;
       clearTimeout(timer);
       if (err) reject(err);
-      else resolve17(out ?? "");
+      else resolve18(out ?? "");
     };
     const timer = setTimeout(() => {
       try {
@@ -7787,7 +8531,7 @@ function resolveDropinDirs(env) {
   if (Array.isArray(configured)) {
     return configured.filter((d) => typeof d === "string" && d.trim().length > 0);
   }
-  return [join28(env.workspaceDir, ".workbench", "parts"), join28(env.homeDir, "parts")];
+  return [join30(env.workspaceDir, ".workbench", "parts"), join30(env.homeDir, "parts")];
 }
 function getDropinRegistry(chassis) {
   return chassis[DROPIN_KEY];
@@ -7795,7 +8539,7 @@ function getDropinRegistry(chassis) {
 function nearestExistingDir(target) {
   let cur = resolve11(target);
   while (true) {
-    if (existsSync27(cur)) {
+    if (existsSync28(cur)) {
       try {
         if (statSync12(cur).isDirectory()) return cur;
       } catch {
@@ -7824,7 +8568,7 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
     }
   };
   if (ext === ".py") {
-    const header = parsePythonDropinHeader(filePath, readFileSync18(filePath, "utf8"));
+    const header = parsePythonDropinHeader(filePath, readFileSync19(filePath, "utf8"));
     if (!header) {
       cleanup();
       return null;
@@ -7884,19 +8628,29 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
       return { report: { ...meta, status: "disabled" }, cleanup: () => {
       } };
     }
+    const dynamicProvides = new Set(meta.provides);
     const trackedChassis = {
       ...chassis,
       signal: childAbort.signal,
       registerTool(t) {
         chassis.registerTool(t);
+        dynamicProvides.add(`tool:${t.name}`);
         disposers.push(() => chassis.unregisterTool?.(t.name));
+      },
+      registerRole(role) {
+        chassis.registerRole(role);
+        dynamicProvides.add(`role:${role.id}`);
+        disposers.push(() => chassis.unregisterRole?.(role.id));
       },
       registerPanel(p) {
         chassis.registerPanel(p);
+        dynamicProvides.add(`panel:${p.id}`);
         disposers.push(() => chassis.unregisterPanel?.(p.id));
       },
       registerRoute(suffix, handler, opts) {
+        const cleanSuffix = suffix.startsWith("/") ? suffix : `/${suffix}`;
         chassis.registerRoute?.(suffix, handler, opts);
+        dynamicProvides.add(`route:${cleanSuffix}`);
         disposers.push(() => chassis.unregisterRoute?.(suffix));
       },
       contributeState(key, fn) {
@@ -7913,15 +8667,39 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
         });
         disposers.push(off);
         return off;
+      },
+      onPrepareWorker(hook) {
+        const off = chassis.onPrepareWorker?.(hook) ?? (() => {
+        });
+        if (typeof off === "function") disposers.push(off);
+        return off;
+      },
+      onFinalizeTicket(hook) {
+        const off = chassis.onFinalizeTicket?.(hook) ?? (() => {
+        });
+        if (typeof off === "function") disposers.push(off);
+        return off;
       }
     };
     try {
       for (const tool of tools) trackedChassis.registerTool(tool);
-      if (typeof def.mount === "function") await def.mount(trackedChassis, env);
+      if (typeof def.mount === "function") {
+        const mountRet = await def.mount(trackedChassis, env);
+        if (typeof mountRet === "function") {
+          disposers.push(() => {
+            void mountRet();
+          });
+        } else if (mountRet && typeof mountRet.dispose === "function") {
+          disposers.push(() => {
+            void mountRet.dispose();
+          });
+        }
+      }
     } catch (err) {
       cleanup();
       throw err;
     }
+    meta.provides = [...dynamicProvides];
     return { report: { ...meta, status: "active" }, cleanup };
   }
   cleanup();
@@ -7949,7 +8727,7 @@ var dropinPartsPart = {
       let changed = false;
       const seenFiles = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        if (!existsSync27(dir)) continue;
+        if (!existsSync28(dir)) continue;
         let entries;
         try {
           entries = readdirSync11(dir).sort((a, b) => a.localeCompare(b));
@@ -7957,7 +8735,7 @@ var dropinPartsPart = {
           continue;
         }
         for (const name of entries) {
-          const full = join28(dir, name);
+          const full = join30(dir, name);
           try {
             const st = statSync12(full);
             if (!st.isFile()) continue;
@@ -8013,7 +8791,7 @@ var dropinPartsPart = {
       if (chassis.signal.aborted) return;
       const desired = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        const target = existsSync27(dir) ? resolve11(dir) : nearestExistingDir(dir);
+        const target = existsSync28(dir) ? resolve11(dir) : nearestExistingDir(dir);
         if (target) desired.add(target);
       }
       for (const [watched, w] of [...watchersByDir.entries()]) {
@@ -8073,9 +8851,9 @@ var dropinPartsPart = {
 
 // parts/execution-guard/index.ts
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync28, mkdtempSync, readFileSync as readFileSync19, realpathSync as realpathSync2, rmSync as rmSync6, writeFileSync as writeFileSync12 } from "node:fs";
+import { existsSync as existsSync29, mkdtempSync, readFileSync as readFileSync20, realpathSync as realpathSync2, rmSync as rmSync7, writeFileSync as writeFileSync13 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
-import { extname as extname4, isAbsolute as isAbsolute7, join as join29, normalize, relative as relative9, resolve as resolve12 } from "node:path";
+import { extname as extname4, isAbsolute as isAbsolute7, join as join31, normalize, relative as relative9, resolve as resolve12 } from "node:path";
 var GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 var SHELL_TOOLS = /* @__PURE__ */ new Set([
   "bash",
@@ -8137,7 +8915,7 @@ function isInside(target, base) {
 function isAllowedQaPath(rawTarget, wsRoot) {
   const tempRoot = resolve12(tmpdir3());
   const candidates = [isAbsolute7(rawTarget) ? resolve12(rawTarget) : resolve12(wsRoot, rawTarget)];
-  if (existsSync28(candidates[0])) {
+  if (existsSync29(candidates[0])) {
     try {
       candidates.push(realpathSync2(candidates[0]));
     } catch {
@@ -8207,7 +8985,7 @@ async function checkSyntaxBeforeWrite(toolName, args, guardCtx) {
   else if (typeof args.file_text === "string") content = args.file_text;
   else if (typeof args.old_string === "string" && typeof args.new_string === "string") {
     try {
-      const before = readFileSync19(fp, "utf8");
+      const before = readFileSync20(fp, "utf8");
       if (!before.includes(args.old_string)) return null;
       content = args.replace_all === true ? before.split(args.old_string).join(args.new_string) : before.replace(args.old_string, () => args.new_string);
     } catch {
@@ -8224,14 +9002,14 @@ async function checkSyntaxBeforeWrite(toolName, args, guardCtx) {
       return `JSON \u8BED\u6CD5\u9519\u8BEF\uFF1A${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  const dir = mkdtempSync(join29(tmpdir3(), "wb-syntax-"));
-  const file = join29(dir, `check${ext}`);
+  const dir = mkdtempSync(join31(tmpdir3(), "wb-syntax-"));
+  const file = join31(dir, `check${ext}`);
   try {
-    writeFileSync12(file, content, "utf8");
+    writeFileSync13(file, content, "utf8");
     if (ext === ".py") return await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file]);
     return await runCheck(process.execPath, ["--check", file], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
   } finally {
-    rmSync6(dir, { recursive: true, force: true });
+    rmSync7(dir, { recursive: true, force: true });
   }
 }
 var ExecutionGuard = class {
@@ -8340,8 +9118,8 @@ var isLoopbackHostHeader = (hostHeader) => {
     const rest = lower.slice(5);
     return rest === "" || /^:\d+$/.test(rest);
   }
-  const hostname2 = lower.split(":")[0] ?? "";
-  return hostname2 === "127.0.0.1" || hostname2 === "localhost";
+  const hostname = lower.split(":")[0] ?? "";
+  return hostname === "127.0.0.1" || hostname === "localhost";
 };
 function isLoopbackAddress(rawAddr) {
   const clean2 = rawAddr.trim().replace(/^::ffff:/i, "").toLowerCase();
@@ -8355,17 +9133,17 @@ var safeJson = (value) => {
     return "null";
   }
 };
-var sendJson3 = (res, status, body) => {
+var sendJson4 = (res, status, body) => {
   res.statusCode = status;
   res.setHeader?.("content-type", "application/json; charset=utf-8");
   res.setHeader?.("cache-control", "no-store");
   res.end?.(safeJson(body));
 };
-var sendError = (res, status, error) => sendJson3(res, status, { error: error instanceof Error ? error.message : String(error) });
+var sendError = (res, status, error) => sendJson4(res, status, { error: error instanceof Error ? error.message : String(error) });
 var allowMethod = (req, res, method) => {
   if ((req.method ?? "GET").toUpperCase() === method) return true;
   res.setHeader?.("allow", method);
-  sendJson3(res, 405, { error: `Method ${req.method ?? ""} not allowed` });
+  sendJson4(res, 405, { error: `Method ${req.method ?? ""} not allowed` });
   return false;
 };
 var parseBridgeUrl = (req) => {
@@ -8471,12 +9249,6 @@ function checkLocalBridgeAccess(req, opts = {}) {
       if (!host && !isLoopbackHostHeader(parsed.host)) {
         return { ok: false, status: 403, error: "\u975E\u672C\u673A\u6765\u6E90\u8BF7\u6C42\u5DF2\u88AB\u62E6\u622A" };
       }
-    }
-  }
-  if (opts.isWrite && origin) {
-    const hasCustom = headerValue(req, "x-workbench-client") === "1" || headerValue(req, "x-workbench-reload") === "1" || headerValue(req, "x-workbench-remote") === "1";
-    if (!hasCustom) {
-      return { ok: false, status: 403, error: "\u7F3A\u5C11 X-Workbench-Client \u6821\u9A8C\u5934\uFF0C\u8DE8\u7AD9\u5199\u64CD\u4F5C\u5DF2\u62E6\u622A" };
     }
   }
   return { ok: true, status: 200, error: "" };
@@ -8614,7 +9386,7 @@ data: ${safeJson(data)}
       sendError(res, 501, "Handler not configured");
       return;
     }
-    sendJson3(res, 200, await fn(await readBridgeJsonBody(req), req, parseBridgeUrl(req)) ?? { ok: true });
+    sendJson4(res, 200, await fn(await readBridgeJsonBody(req), req, parseBridgeUrl(req)) ?? { ok: true });
   };
   const eventsHandler = (req, res) => {
     if (!allowMethod(req, res, "GET")) return;
@@ -8647,7 +9419,7 @@ data: ${safeJson(data)}
     const m = (req.method ?? "GET").toUpperCase();
     const url = parseBridgeUrl(req);
     if (m === "GET") {
-      sendJson3(res, 200, deps.getConfig ? await deps.getConfig(req, url) : {});
+      sendJson4(res, 200, deps.getConfig ? await deps.getConfig(req, url) : {});
       return;
     }
     if (m === "POST") {
@@ -8655,11 +9427,11 @@ data: ${safeJson(data)}
         sendError(res, 501, "Config update not configured");
         return;
       }
-      sendJson3(res, 200, await deps.updateConfig(await readBridgeJsonBody(req), req, url) ?? { ok: true });
+      sendJson4(res, 200, await deps.updateConfig(await readBridgeJsonBody(req), req, url) ?? { ok: true });
       return;
     }
     res.setHeader?.("allow", "GET, POST");
-    sendJson3(res, 405, { error: `Method ${m} not allowed` });
+    sendJson4(res, 405, { error: `Method ${m} not allowed` });
   };
   const entries = [
     ["/state", async (req, res) => {
@@ -8671,10 +9443,10 @@ data: ${safeJson(data)}
       const body = isRecord2(raw2) ? { ...raw2, ...computeOnline(raw2, wsKey) } : raw2;
       const clientHash = typeof deps.getClientBundleHash === "function" ? deps.getClientBundleHash() : "";
       if (isRecord2(body) && clientHash) body.clientBundleHash = clientHash;
-      sendJson3(res, 200, body);
+      sendJson4(res, 200, body);
     }, "exact"],
     ["/parts", async (req, res) => {
-      if (allowMethod(req, res, "GET")) sendJson3(res, 200, await deps.listParts(req, parseBridgeUrl(req)));
+      if (allowMethod(req, res, "GET")) sendJson4(res, 200, await deps.listParts(req, parseBridgeUrl(req)));
     }, "exact"],
     ["/surface", postRoute(deps.handleSurface), "exact"],
     ["/events", eventsHandler, "exact"],
@@ -8752,6 +9524,47 @@ data: ${safeJson(data)}
     };
     const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, handler: wrapped });
     if (typeof result === "function") disposers.push(result);
+  }
+  if (typeof deps.extraRoutes === "function" && !reserved.has("/")) {
+    const dynamicHandler = async (req, res) => {
+      try {
+        const url = parseBridgeUrl(req);
+        const rawTail = url.pathname.startsWith(API_PREFIX) ? url.pathname.slice(API_PREFIX.length) : url.pathname;
+        const tail = rawTail.startsWith("/") ? rawTail : `/${rawTail}`;
+        const dynamicRoutes = deps.extraRoutes?.() ?? [];
+        let matched;
+        for (const r of dynamicRoutes) {
+          const s = r.suffix.startsWith("/") ? r.suffix : `/${r.suffix}`;
+          if (r.kind !== "prefix" && s === tail) {
+            matched = { route: r, suffix: s };
+            break;
+          }
+          if (r.kind === "prefix" && (tail === s || tail.startsWith(`${s}/`))) {
+            if (!matched || s.length > matched.suffix.length) matched = { route: r, suffix: s };
+          }
+        }
+        if (!matched) {
+          sendJson4(res, 404, { ok: false, error: `Unknown workbench route: ${tail}` });
+          return;
+        }
+        if (!matched.suffix.startsWith("/remote/") && matched.suffix !== "/remote") {
+          const m = String(req?.method ?? "GET").toUpperCase();
+          const gate = checkLocalBridgeAccess(req, {
+            isWrite: m !== "GET" && m !== "HEAD",
+            allowNullOriginOnGet: matched.suffix.startsWith("/preview") && (m === "GET" || m === "HEAD")
+          });
+          if (!gate.ok) {
+            sendError(res, gate.status, gate.error);
+            return;
+          }
+        }
+        await matched.route.handler({ req, res, url });
+      } catch (error) {
+        sendError(res, 400, error);
+      }
+    };
+    const dynReg = webServer.register({ kind: "prefix", path: `${API_PREFIX}/`, handler: dynamicHandler });
+    if (typeof dynReg === "function") disposers.push(dynReg);
   }
   if (typeof webServer.tapIndex === "function") {
     const untap = webServer.tapIndex(apiScript);
@@ -9287,25 +10100,25 @@ var virtualCursorsPart = {
 };
 
 // parts/external-router/index.ts
-import { existsSync as existsSync33, readFileSync as readFileSync22 } from "node:fs";
-import { join as join33 } from "node:path";
+import { existsSync as existsSync34, readFileSync as readFileSync23 } from "node:fs";
+import { join as join35 } from "node:path";
 
 // parts/external-router/acp-client.ts
-import { join as join32 } from "node:path";
+import { join as join34 } from "node:path";
 
 // parts/external-router/acp-permissions.ts
-import { existsSync as existsSync31, mkdirSync as mkdirSync16, readFileSync as readFileSync21, renameSync as renameSync10, writeFileSync as writeFileSync14 } from "node:fs";
+import { existsSync as existsSync32, mkdirSync as mkdirSync17, readFileSync as readFileSync22, renameSync as renameSync11, writeFileSync as writeFileSync15 } from "node:fs";
 import { dirname as dirname13, resolve as resolve13 } from "node:path";
 
 // parts/external-router/profiles.ts
-import { existsSync as existsSync30 } from "node:fs";
+import { existsSync as existsSync31 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join31 } from "node:path";
+import { join as join33 } from "node:path";
 
 // parts/external-router/model-cache.ts
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync29, mkdirSync as mkdirSync15, readFileSync as readFileSync20, renameSync as renameSync9, writeFileSync as writeFileSync13 } from "node:fs";
-import { dirname as dirname12, join as join30 } from "node:path";
+import { existsSync as existsSync30, mkdirSync as mkdirSync16, readFileSync as readFileSync21, renameSync as renameSync10, writeFileSync as writeFileSync14 } from "node:fs";
+import { dirname as dirname12, join as join32 } from "node:path";
 import { promisify } from "node:util";
 
 // parts/external-router/proxy-env.ts
@@ -9463,11 +10276,11 @@ function initModelCache(homeDir) {
   const resolvedHome = resolveWorkbenchHome(homeDir);
   const existing = storesByHome.get(resolvedHome);
   if (existing) return existing;
-  const filePath = join30(resolvedHome, "acp-models.json");
+  const filePath = join32(resolvedHome, "acp-models.json");
   let loaded = {};
-  if (existsSync29(filePath)) {
+  if (existsSync30(filePath)) {
     try {
-      const raw2 = JSON.parse(readFileSync20(filePath, "utf8"));
+      const raw2 = JSON.parse(readFileSync21(filePath, "utf8"));
       if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) loaded = raw2;
     } catch {
     }
@@ -9477,11 +10290,11 @@ function initModelCache(homeDir) {
 }
 function writeModelStore(resolvedHome, store) {
   try {
-    const filePath = join30(resolvedHome, "acp-models.json");
-    mkdirSync15(dirname12(filePath), { recursive: true });
+    const filePath = join32(resolvedHome, "acp-models.json");
+    mkdirSync16(dirname12(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync13(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
-    renameSync9(tmp, filePath);
+    writeFileSync14(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
+    renameSync10(tmp, filePath);
   } catch {
   }
 }
@@ -9577,62 +10390,62 @@ function findOnPath(names) {
     const trimmed = dir.trim();
     if (!trimmed) continue;
     for (const name of names) {
-      const candidate = join31(trimmed, name);
-      if (existsSync30(candidate)) return candidate;
+      const candidate = join33(trimmed, name);
+      if (existsSync31(candidate)) return candidate;
     }
   }
   return null;
 }
 function resolveCliBinary(envVar, pathNames, winCandidates, unixCandidates) {
   const envBin = process.env[envVar]?.trim();
-  if (envBin && existsSync30(envBin)) return envBin;
+  if (envBin && existsSync31(envBin)) return envBin;
   const candidates = process.platform === "win32" ? winCandidates : unixCandidates;
   for (const c of candidates) {
-    if (existsSync30(c)) return c;
+    if (existsSync31(c)) return c;
   }
   return findOnPath(pathNames);
 }
 function resolveAgyBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join31(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join31(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join33(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join33(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_AGY_BIN",
     process.platform === "win32" ? ["agy.exe", "agy.cmd"] : ["agy"],
     [
-      join31(localApp, "agy", "bin", "agy.exe"),
-      join31(localApp, "Programs", "agy", "agy.exe"),
-      join31(home, ".local", "bin", "agy.exe"),
-      join31(appData, "npm", "agy.cmd")
+      join33(localApp, "agy", "bin", "agy.exe"),
+      join33(localApp, "Programs", "agy", "agy.exe"),
+      join33(home, ".local", "bin", "agy.exe"),
+      join33(appData, "npm", "agy.cmd")
     ],
     [
-      join31(home, ".local", "bin", "agy"),
+      join33(home, ".local", "bin", "agy"),
       "/opt/homebrew/bin/agy",
       "/usr/local/bin/agy",
-      join31(home, ".npm-global", "bin", "agy")
+      join33(home, ".npm-global", "bin", "agy")
     ]
   );
 }
 function resolveClaudeBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join31(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join31(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join33(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join33(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_CLAUDE_BIN",
     process.platform === "win32" ? ["claude-agent-acp.cmd", "claude.exe", "claude.cmd"] : ["claude-agent-acp", "claude"],
     [
-      join31(appData, "npm", "claude-agent-acp.cmd"),
-      join31(appData, "npm", "claude.cmd"),
-      join31(appData, "npm", "claude.exe"),
-      join31(home, ".local", "bin", "claude.exe"),
-      join31(localApp, "Programs", "claude", "claude.exe")
+      join33(appData, "npm", "claude-agent-acp.cmd"),
+      join33(appData, "npm", "claude.cmd"),
+      join33(appData, "npm", "claude.exe"),
+      join33(home, ".local", "bin", "claude.exe"),
+      join33(localApp, "Programs", "claude", "claude.exe")
     ],
     [
-      join31(home, ".local", "bin", "claude-agent-acp"),
-      join31(home, ".local", "bin", "claude"),
+      join33(home, ".local", "bin", "claude-agent-acp"),
+      join33(home, ".local", "bin", "claude"),
       "/opt/homebrew/bin/claude",
       "/usr/local/bin/claude",
-      join31(home, ".npm-global", "bin", "claude")
+      join33(home, ".npm-global", "bin", "claude")
     ]
   );
 }
@@ -9715,9 +10528,9 @@ var SAFE_AUTO_TOOLS = /* @__PURE__ */ new Set([
 ]);
 var WRITE_EDIT_TOOL_RE = /^(?:write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|create_file|delete_file|remove_file|write|edit|patch|notebook_edit)$/i;
 function readSessionMap(storePath) {
-  if (!storePath || !existsSync31(storePath)) return {};
+  if (!storePath || !existsSync32(storePath)) return {};
   try {
-    const raw2 = JSON.parse(readFileSync21(storePath, "utf8"));
+    const raw2 = JSON.parse(readFileSync22(storePath, "utf8"));
     return raw2 && typeof raw2 === "object" && !Array.isArray(raw2) ? raw2 : {};
   } catch {
     return {};
@@ -9725,10 +10538,10 @@ function readSessionMap(storePath) {
 }
 function writeSessionMap(storePath, data) {
   try {
-    mkdirSync16(dirname13(storePath), { recursive: true });
+    mkdirSync17(dirname13(storePath), { recursive: true });
     const tmp = `${storePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync14(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-    renameSync10(tmp, storePath);
+    writeFileSync15(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+    renameSync11(tmp, storePath);
   } catch {
   }
 }
@@ -9852,7 +10665,7 @@ async function evaluateAcpPermission(params, requestApproval, signal, opts) {
 
 // parts/external-router/acp-proc.ts
 import { execFile as execFile5, spawn as spawn5 } from "node:child_process";
-import { existsSync as existsSync32 } from "node:fs";
+import { existsSync as existsSync33 } from "node:fs";
 import { createInterface } from "node:readline";
 function writeAcpJson(entry, payload) {
   if (entry.closed) return;
@@ -9865,8 +10678,8 @@ function writeAcpJson(entry, payload) {
 function sendAcpRpc(entry, method, params) {
   if (entry.closed) return Promise.reject(new Error(`ACP process closed before ${method}`));
   const id = ++entry.nextId;
-  return new Promise((resolve17, reject) => {
-    entry.pending.set(id, { resolve: resolve17, reject });
+  return new Promise((resolve18, reject) => {
+    entry.pending.set(id, { resolve: resolve18, reject });
     try {
       entry.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
 `);
@@ -9936,7 +10749,7 @@ ${err.message}`).slice(-1500);
   });
 }
 function buildAcpMcpServers(profile, bridgeScriptPath, homeDir, cwd, apiBase, role, sessionKey) {
-  if (profile.wireWorkbenchMcp === false || !bridgeScriptPath || !existsSync32(bridgeScriptPath)) return [];
+  if (profile.wireWorkbenchMcp === false || !bridgeScriptPath || !existsSync33(bridgeScriptPath)) return [];
   const env = [
     { name: "DSH_WORKBENCH_WORKSPACE", value: cwd },
     { name: "DSH_WORKBENCH_HOME", value: homeDir },
@@ -10135,7 +10948,7 @@ var AcpSessionPool = class {
     this.bridgeScriptPath = bridgeScriptPath;
     this.requestApproval = requestApproval;
     this.homeDir = homeDir;
-    this.storePath = join32(this.homeDir, "external-acp-sessions.json");
+    this.storePath = join34(this.homeDir, "external-acp-sessions.json");
     this.savedIds = readSessionMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 6e4);
     this.reaper.unref?.();
@@ -10394,8 +11207,8 @@ async function resolveImageBlocks(images, attachments, signal) {
     }
     try {
       const hostPath = typeof attachments.imageHostPath === "function" ? attachments.imageHostPath(ref) : void 0;
-      if (hostPath && existsSync33(hostPath)) {
-        out.push({ type: "image", data: readFileSync22(hostPath).toString("base64"), mimeType });
+      if (hostPath && existsSync34(hostPath)) {
+        out.push({ type: "image", data: readFileSync23(hostPath).toString("base64"), mimeType });
       }
     } catch {
     }
@@ -10480,7 +11293,7 @@ function buildRuntimeDriver(profile, acpPool) {
   return {
     id: `cli.${profile.id}`,
     name: profile.name,
-    isAvailable: () => existsSync33(profile.binary),
+    isAvailable: () => existsSync34(profile.binary),
     async spawn(opts) {
       const sessionId = `ext-${profile.id}-${Date.now()}`;
       const model = opts.model?.model || profile.models?.[0]?.id || "default";
@@ -10535,7 +11348,7 @@ var externalRouterPart = {
     const getCoordinatorPrompt = typeof cfg.getCoordinatorPrompt === "function" ? cfg.getCoordinatorPrompt : void 0;
     const requestApproval = typeof cfg.requestApproval === "function" ? cfg.requestApproval : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
-    const bridgeScript = pkgRoot ? join33(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
+    const bridgeScript = pkgRoot ? join35(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries = [];
     for (const profile of profiles) {
@@ -10564,13 +11377,13 @@ var externalRouterPart = {
 };
 
 // parts/client-bridge/targets.ts
-import { copyFileSync as copyFileSync2, existsSync as existsSync36, mkdirSync as mkdirSync17, rmdirSync as rmdirSync2, rmSync as rmSync7, writeFileSync as writeFileSync15 } from "node:fs";
-import { join as join36, resolve as resolve15 } from "node:path";
+import { copyFileSync as copyFileSync2, existsSync as existsSync37, mkdirSync as mkdirSync18, rmdirSync as rmdirSync2, rmSync as rmSync8, writeFileSync as writeFileSync16 } from "node:fs";
+import { join as join38, resolve as resolve15 } from "node:path";
 
 // parts/client-bridge/paths.ts
-import { existsSync as existsSync34 } from "node:fs";
+import { existsSync as existsSync35 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname14, isAbsolute as isAbsolute8, join as join34, resolve as resolve14, sep as sep2 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute8, join as join36, resolve as resolve14, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var MAX_ANCESTOR_WALK = 5;
 var homeOf = (opts) => (opts.userHomeDir ?? homedir3()).trim() || homedir3();
@@ -10581,7 +11394,7 @@ function resolvePkgRoot(opts) {
   if (typeof configured === "string" && configured.trim()) return resolve14(configured.trim());
   let dir = dirname14(fileURLToPath2(import.meta.url));
   for (let level = 0; level <= MAX_ANCESTOR_WALK; level += 1) {
-    if (existsSync34(join34(dir, "scripts", "wb.mjs"))) return dir;
+    if (existsSync35(join36(dir, "scripts", "wb.mjs"))) return dir;
     const parent = dirname14(dir);
     if (parent === dir) break;
     dir = parent;
@@ -10603,8 +11416,8 @@ function assertSafeSkillDir(skillDir, opts) {
 
 // parts/client-bridge/skill.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync35, readdirSync as readdirSync12, readFileSync as readFileSync23, statSync as statSync13 } from "node:fs";
-import { join as join35 } from "node:path";
+import { existsSync as existsSync36, readdirSync as readdirSync12, readFileSync as readFileSync24, statSync as statSync13 } from "node:fs";
+import { join as join37 } from "node:path";
 var MANAGED_VERSION = 1;
 var MANAGED_PREFIX = "dsh-workbench-v2:managed";
 var MARKER_SOURCE = `<!--\\s*${MANAGED_PREFIX}\\s+v=(\\d+)\\s+sha256=([0-9a-f]{64})\\s*-->`;
@@ -10641,8 +11454,8 @@ function renderSkillMarkdown() {
 function skillLineCount() {
   return renderSkillMarkdown().split("\n").length - 1;
 }
-var skillFilePath = (skillDir) => join35(skillDir, "SKILL.md");
-var scriptFilePath = (skillDir) => join35(skillDir, "scripts", "wb.mjs");
+var skillFilePath = (skillDir) => join37(skillDir, "SKILL.md");
+var scriptFilePath = (skillDir) => join37(skillDir, "scripts", "wb.mjs");
 function readMarker(raw2) {
   const lines = normalise(raw2).split("\n");
   const index = lines.findIndex((line) => MARKER_RE.test(line));
@@ -10667,7 +11480,7 @@ function listExtras(skillDir) {
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name;
       if (rel === "SKILL.md" || rel === "scripts/wb.mjs" || rel === "scripts/doctor.mjs") continue;
-      const full = join35(dir, name);
+      const full = join37(dir, name);
       let isDir = false;
       try {
         isDir = statSync13(full).isDirectory();
@@ -10686,19 +11499,19 @@ function listExtras(skillDir) {
   return out.sort();
 }
 function inspectSkillDir(skillDir) {
-  const files = { skill: existsSync35(skillFilePath(skillDir)), script: existsSync35(scriptFilePath(skillDir)) };
+  const files = { skill: existsSync36(skillFilePath(skillDir)), script: existsSync36(scriptFilePath(skillDir)) };
   if (!files.skill) {
     return {
       status: "unlinked",
       managed: false,
       files,
-      extras: existsSync35(skillDir) ? listExtras(skillDir) : [],
+      extras: existsSync36(skillDir) ? listExtras(skillDir) : [],
       reason: "\u5C1A\u672A\u63A5\u5165\uFF08\u6280\u80FD\u76EE\u5F55\u4E2D\u6CA1\u6709 SKILL.md\uFF09"
     };
   }
   let raw2 = "";
   try {
-    raw2 = readFileSync23(skillFilePath(skillDir), "utf8");
+    raw2 = readFileSync24(skillFilePath(skillDir), "utf8");
   } catch {
     return { status: "modified", managed: false, files, extras: [], reason: "SKILL.md \u5B58\u5728\u4F46\u65E0\u6CD5\u8BFB\u53D6" };
   }
@@ -10782,14 +11595,14 @@ var CUSTOM_TARGET = {
 };
 function skillDirOf(spec, opts) {
   if (spec.custom) return resolveCustomDir(opts);
-  if (spec.workspaceSkillDir) return resolve15(join36(opts.workspaceDir, spec.workspaceSkillDir));
-  if (spec.homeSkillDir) return resolve15(join36(homeOf(opts), spec.homeSkillDir));
+  if (spec.workspaceSkillDir) return resolve15(join38(opts.workspaceDir, spec.workspaceSkillDir));
+  if (spec.homeSkillDir) return resolve15(join38(homeOf(opts), spec.homeSkillDir));
   return resolve15(opts.workspaceDir);
 }
 function isDetected(spec, opts) {
   if (spec.alwaysDetected || spec.custom) return true;
   const home = homeOf(opts);
-  return spec.detect.some((rel) => existsSync36(join36(home, ...rel.split("/"))));
+  return spec.detect.some((rel) => existsSync37(join38(home, ...rel.split("/"))));
 }
 function listTargetSpecs(opts) {
   const specs = [...BRIDGE_TARGETS];
@@ -10837,8 +11650,8 @@ function linkTarget(opts) {
       message: `\u300C${before.name}\u300D\u6280\u80FD\u76EE\u5F55\u91CC\u6709\u975E\u6258\u7BA1\u5185\u5BB9\uFF08${before.reason}\uFF09\uFF1B\u4E3A\u907F\u514D\u8986\u76D6\u4F60\u7684\u5FC3\u8840\u5DF2\u505C\u624B\u3002\u786E\u8BA4\u53EF\u8986\u76D6\u540E\u52A0 force=true \u91CD\u8BD5\u3002\u76EE\u5F55\uFF1A${before.skillDir}`
     };
   }
-  const scriptSource = join36(resolvePkgRoot(opts), "scripts", "wb.mjs");
-  if (!existsSync36(scriptSource)) {
+  const scriptSource = join38(resolvePkgRoot(opts), "scripts", "wb.mjs");
+  if (!existsSync37(scriptSource)) {
     return {
       ok: false,
       action: "link",
@@ -10852,14 +11665,14 @@ function linkTarget(opts) {
   }
   const targetSkillPath = skillFilePath(before.skillDir);
   const targetScriptPath = scriptFilePath(before.skillDir);
-  const doctorSource = join36(resolvePkgRoot(opts), "scripts", "doctor.mjs");
-  const targetDoctorPath = join36(before.skillDir, "scripts", "doctor.mjs");
+  const doctorSource = join38(resolvePkgRoot(opts), "scripts", "doctor.mjs");
+  const targetDoctorPath = join38(before.skillDir, "scripts", "doctor.mjs");
   const written = [targetSkillPath, targetScriptPath];
   try {
-    mkdirSync17(join36(before.skillDir, "scripts"), { recursive: true });
-    writeFileSync15(targetSkillPath, renderSkillMarkdown(), "utf8");
+    mkdirSync18(join38(before.skillDir, "scripts"), { recursive: true });
+    writeFileSync16(targetSkillPath, renderSkillMarkdown(), "utf8");
     copyFileSync2(scriptSource, targetScriptPath);
-    if (existsSync36(doctorSource)) {
+    if (existsSync37(doctorSource)) {
       copyFileSync2(doctorSource, targetDoctorPath);
       written.push(targetDoctorPath);
     }
@@ -10917,23 +11730,23 @@ function unlinkTarget(opts) {
     };
   }
   const removed = [];
-  const doctorCopy = join36(before.skillDir, "scripts", "doctor.mjs");
+  const doctorCopy = join38(before.skillDir, "scripts", "doctor.mjs");
   for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir), doctorCopy]) {
-    if (!existsSync36(file)) continue;
+    if (!existsSync37(file)) continue;
     try {
-      rmSync7(file, { force: true });
+      rmSync8(file, { force: true });
       removed.push(file);
     } catch {
     }
   }
-  for (const dir of [join36(before.skillDir, "scripts"), before.skillDir]) {
+  for (const dir of [join38(before.skillDir, "scripts"), before.skillDir]) {
     try {
       rmdirSync2(dir);
     } catch {
     }
   }
   const after = inspectOne(spec, opts);
-  const dirGone = !existsSync36(before.skillDir);
+  const dirGone = !existsSync37(before.skillDir);
   return {
     ok: after.status === "unlinked" && dirGone,
     action: "unlink",
@@ -10960,69 +11773,68 @@ function buildSections(ctx) {
   return [
     {
       id: "quickstart",
-      title: "30 \u79D2\u770B\u61C2\u5DE5\u4F5C\u53F0",
-      summary: "\u53F3\u4E0B\u89D2\u80F6\u56CA\u62BD\u5C49\u662F\u603B\u5165\u53E3\uFF1A\u6253\u5F00\u9762\u677F\u770B\u771F\u673A\u72B6\u6001\uFF0C\u628A\u4E00\u53E5\u8BDD\u4E22\u7ED9\u4E3B\u63A7\u5C31\u5F00\u5DE5\uFF1B\u4E0D\u9700\u8981\u7FFB README \u6216\u627E\u9690\u85CF\u76EE\u5F55\u3002",
+      title: "30 \u79D2\u770B\u61C2\u5DE5\u4F5C\u53F0\uFF08\u5C0F\u6A21\u578B\u811A\u624B\u67B6 \xB7 \u5927\u6A21\u578B\u7701\u4E8B\u901A\u9053\uFF09",
+      summary: "\u6838\u5FC3\u54F2\u5B66\u662F\u300C\u5C0F\u6A21\u578B\u7684\u811A\u624B\u67B6\uFF0C\u5927\u6A21\u578B\u7684\u7701\u4E8B\u513F\u901A\u9053\uFF0C\u4E0D\u9650\u6B7B\u4EFB\u4F55\u4E1C\u897F\u300D\uFF1A\u53F3\u4E0B\u89D2\u80F6\u56CA\u662F\u603B\u5165\u53E3\uFF0C\u5E73\u65F6\u96F6\u4FB5\u5165\uFF0C\u590D\u6742\u6D3B\u5C55\u5F00\u53F3\u4FA7\u505C\u9760\u575E\u628A\u4E00\u53E5\u8BDD\u4EA4\u7ED9\u56E2\u961F\u63A8\u8FDB\u3002",
       steps: [
-        `\u70B9\u53F3\u4E0B\u89D2\u80F6\u56CA \u2192\u300C\u539F\u578B\u6C99\u76D8 / \u84DD\u56FE\u4E0E\u8349\u7A3F\u672C / \u4EFB\u52A1\u770B\u677F / \u5B9E\u65F6\u4E8B\u4EF6\u6D41\u300D\uFF1B\u5F53\u524D\u5DF2\u6302\u8F7D\u9762\u677F\uFF1A${oneLine(ctx.panels)}`,
-        "\u628A\u8981\u505A\u7684\u4E8B\u7528\u4E2D\u6587\u8BF4\u4E00\u53E5\uFF0C\u4E3B\u63A7\u4F1A\u5148\u7ED9\u56FE\u666F\u3001\u518D\u62C6\u5355\uFF0C\u800C\u4E0D\u662F\u76F4\u63A5\u95F7\u5934\u6539\u4EE3\u7801\u3002",
-        `\u5E38\u7528\u5DE5\u5177\uFF1A${toolHint}\uFF08\u5171 ${ctx.tools.length} \u4E2A\uFF0C\u968F\u65F6\u53EF\u63D2\u62D4\uFF09\u3002`,
-        "\u6240\u6709\u72B6\u6001\u6765\u81EA\u78C1\u76D8\u771F\u503C\uFF1A\u5DE5\u5355\u3001\u84DD\u56FE\u3001\u9A8C\u6536\u7ED3\u8BBA\u90FD\u80FD\u5728\u9762\u677F\u91CC\u70B9\u5F00\u770B\uFF0C\u4E0D\u9760\u804A\u5929\u8BB0\u5F55\u56DE\u5FC6\u3002"
+        `\u70B9\u53F3\u4E0B\u89D2\u80F6\u56CA \u2192\u300C\u539F\u578B\u6C99\u76D8 / \u84DD\u56FE\u4E0E\u8349\u7A3F\u672C / \u4EFB\u52A1\u770B\u677F / \u5B9E\u65F6\u4E8B\u4EF6\u6D41 / \u624B\u673A\u9065\u63A7\u300D\uFF1B\u5F53\u524D\u5DF2\u6302\u8F7D\u9762\u677F\uFF1A${oneLine(ctx.panels)}`,
+        "\u5C0F\u4E8B\u4E00\u53E5\u8BDD\u76F4\u63A5\u7529\u5FEB\u5355\uFF0C\u5927\u5DE5\u7A0B\u5148\u5728\u6C99\u76D8\u548C\u6D3B\u84DD\u56FE\u5BF9\u9F50\u56FE\u666F\u518D\u673A\u68B0\u62C6\u5355\uFF0C\u4E0D\u9760\u804A\u5929\u8BB0\u5F55\u786C\u625B\u8BB0\u5FC6\u3002",
+        `\u5E38\u7528\u5DE5\u5177\uFF1A${toolHint}\uFF08\u5171 ${ctx.tools.length} \u4E2A\uFF0C\u901A\u8FC7 \`/state\` \u52A8\u6001\u66B4\u9732\u7ED9\u5185\u90E8\u4E0E\u5916\u90E8 MCP\uFF0C\u968F\u65F6\u53EF\u63D2\u62D4\uFF09\u3002`,
+        `\u672C\u673A\u56DE\u73AF\u8C03\u7528\u652F\u6301\u4E00\u884C \`curl\` \u76F4\u63A5\u8BF7\u6C42 \`${ctx.apiBase}/state\` \u6216 \`/tool\`\uFF08\u65E0\u9700\u989D\u5916 \`X-Workbench-*\` \u81EA\u5B9A\u4E49\u8BF7\u6C42\u5934\uFF09\u3002`
       ]
     },
     {
       id: "blueprint-sandbox",
-      title: "\u5927\u5DE5\u7A0B\uFF1A\u6C99\u76D8\u4E0E\u6D3B\u84DD\u56FE\u600E\u4E48\u914D\u5408",
-      summary: "\u6574\u4F53\u4EA4\u4E92\u7EC8\u6001\u5F52\u300C\u539F\u578B\u6C99\u76D8\u300D\uFF08\u50CF\u552E\u697C\u5904\u6C99\u76D8\u4E00\u6837\u53EF\u70B9\uFF09\uFF0C\u6A21\u5757\u7EC8\u6001\u4E0E\u786C\u8FB9\u754C\u5F52\u300C\u6D3B\u84DD\u56FE\u300D\uFF0C\u5177\u4F53\u6539\u54EA\u51E0\u4E2A\u6587\u4EF6\u5F52\u5DE5\u5355\u5207\u7247\u3002",
+      title: "\u5927\u5DE5\u7A0B\uFF1A\u7EAF\u51C0\u540C\u6E90\u6C99\u76D8\u3001\u534A\u5706\u5149\u6807\u4E0E\u6D3B\u84DD\u56FE\u914D\u5408",
+      summary: "\u6574\u4F53\u4EA4\u4E92\u7EC8\u6001\u5F52\u300C\u539F\u578B\u6C99\u76D8\u300D\uFF08\u7EAF\u51C0\u540C\u6E90 /preview\uFF0C\u652F\u6301\u5916\u94FE CDN \u4E0E\u76F4\u8BFB DOM\uFF09\uFF0C\u6A21\u5757\u7EC8\u6001\u4E0E\u786C\u8FB9\u754C\u5F52\u300C\u6D3B\u84DD\u56FE\u300D\uFF0C\u65BD\u5DE5\u5207\u7247\u5F52\u4EFB\u52A1\u770B\u677F\u3002",
       steps: [
-        "\u5148\u5728\u6C99\u76D8\u91CC\u628A\u7EC8\u6001\u505A\u6210\u53EF\u4EA4\u4E92\u539F\u578B\uFF0C\u4EBA\u7C7B\u70B9\u7740\u770B\u3001\u5F53\u573A\u62CD\u677F\uFF1B\u672A\u5B9A\u7A3F\u7684\u8BA8\u8BBA\u7559\u5728\u8349\u7A3F\u672C\uFF0C\u4E0D\u6C61\u67D3\u84DD\u56FE\u6B63\u6587\u3002",
+        "\u5728\u6C99\u76D8\u91CC\u628A\u7EC8\u6001\u505A\u6210\u53EF\u4EA4\u4E92\u539F\u578B\uFF08`/preview` \u4EC5\u5BF9 `.env`/`.git`/`.workbench` \u7B49\u654F\u611F\u8DEF\u5F84\u8FD4\u56DE 403\uFF0C\u4E0D\u6CE8\u5165\u9650\u5236\u811A\u672C\u6216\u989D\u5916\u54CD\u5E94\u5934\uFF09\uFF0C\u4EBA\u7C7B\u76F4\u63A5\u70B9\u7740\u62CD\u677F\u3002",
         "\u62CD\u677F\u540E `wb_plan action=commit` \u843D\u6210\u4E09\u9762\u84DD\u56FE\u8282\u70B9\uFF08form / scenario / capability\uFF09\uFF0C\u5B83\u5C31\u662F\u9632\u5931\u5FC6\u7684\u8BBE\u8BA1\u771F\u503C\u3002",
-        "`wb_ticket action=dispatch nodeId=<\u7AE0\u8282>` \u628A\u7AE0\u8282\u62C6\u6210\u65BD\u5DE5\u5207\u7247\uFF1B\u5927\u5DE5\u7A0B\u53EF `dispatch --hold` \u6512\u9F50\u540E `wb_ticket action=release` \u7EDF\u4E00\u5F00\u95F8\u3002",
-        "\u65BD\u5DE5\u4E2D\u4EBA\u7C7B\u968F\u65F6\u63D2\u8BDD\uFF1A`wb_ticket action=intervene` \u4F1A\u540C\u65F6\u5199\u8FDB\u5DE5\u5355\u6B63\u6587\u5E76 steer \u5230\u6B63\u5728\u5E72\u6D3B\u7684\u6267\u884C\u4EE3\u7406\u3002"
+        "`wb_ticket action=dispatch nodeId=<\u7AE0\u8282>` \u628A\u7AE0\u8282\u62C6\u6210\u65BD\u5DE5\u5207\u7247\uFF1B\u5927\u5DE5\u7A0B\u53EF `dispatch --hold` \u6512\u9F50\u540E `wb_ticket action=release` \u7EDF\u4E00\u5F00\u95F8\uFF1B\u591A\u5149\u6807\u805A\u96C6\u65F6\u81EA\u52A8\u6309\u534A\u5706\u6247\u5F62\u9632\u53E0\u5C55\u5F00\u3002",
+        "\u65BD\u5DE5\u4E2D\u968F\u65F6\u53CC\u5411\u5BF9\u8BDD\uFF1A\u70B9\u7F16\u961F\u661F\u56FE\u8282\u70B9\u3001\u865A\u62DF\u5149\u6807\u6216\u5DE5\u5355\u5373\u53EF\u5F00 `\u{1F4AC} \u53CC\u5411\u5BF9\u8BDD` \u6C14\u6CE1\u7A97\uFF08`POST/GET /api/workbench-v2/dialogue`\uFF09\uFF0C\u6216\u8C03 `wb_ticket action=intervene` \u539F\u5730 steer \u7EA0\u504F\u3002"
       ]
     },
     {
       id: "quick-ticket",
-      title: "\u65E5\u5E38\u4E00\u53E5\u8BDD\u5FEB\u5355\u600E\u4E48\u7529",
-      summary: "80% \u7684\u4FEE\u8865\u4E0D\u9700\u8981\u4EEA\u5F0F\uFF1A\u4E00\u53E5\u8BDD\u5C31\u662F\u4E00\u5F20\u5355\uFF0C\u96F6\u524D\u7F6E\u3001\u96F6\u84DD\u56FE\uFF0C\u76F4\u63A5\u6D3E\u7ED9\u6267\u884C\u4EE3\u7406\u3002",
+      title: "\u65E5\u5E38\u4E00\u53E5\u8BDD\u5FEB\u5355\u4E0E\u8DE8\u89D2\u8272\u534F\u540C\uFF08wb_sync\uFF09",
+      summary: "80% \u7684\u4FEE\u8865\u4E0D\u9700\u8981\u4EEA\u5F0F\uFF1A\u4E00\u53E5\u8BDD\u5C31\u662F\u4E00\u5F20\u5355\uFF1B\u4EE3\u7406\u95F4\u8FD8\u53EF\u901A\u8FC7 wb_sync \u5B9A\u5411\u5BFB\u5740\u3001\u81EA\u52A8\u5524\u9192\u4E0E\u4E0A\u62A5\u88C1\u51B3\u3002",
       steps: [
         "\u76F4\u63A5\u8BF4\u300C\u628A\u4E3B\u6309\u94AE\u6539\u6210 999px \u80F6\u56CA\u5706\u89D2\u300D\u8FD9\u7C7B\u5355\u70B9\u9700\u6C42\uFF0C\u4E3B\u63A7\u8D70 `wb_ticket action=quick` \u4E00\u6B65\u843D\u5355\u3002",
         `\u4E5F\u53EF\u4EE5\u81EA\u5DF1\u52A8\u624B\uFF1A\`node scripts/wb.mjs quick <\u6807\u9898> <\u76EE\u6807> --workspace ${ctx.workspaceDir}\`\u3002`,
-        "\u4EA4\u5377\u524D\u6267\u884C\u4EE3\u7406\u5FC5\u987B\u8DD1\u901A typecheck \u4E0E\u6D4B\u8BD5\uFF1B`wb_submit` \u4E4B\u540E\u9ED1\u76D2 QA \u5148\u6D4B\u771F\u673A\u53EF\u7528\u6027\uFF0C\u518D\u5BF9\u7167\u84DD\u56FE\u5224\u662F\u5426\u6ED1\u5761\u964D\u7EA7\u3002",
-        "\u9A8C\u6536\u7ED3\u8BBA\u4E0E\u6559\u8BAD\u4F1A\u6C89\u6DC0\u8FDB\u7EAF\u6587\u672C\u77E5\u8BC6\u5E93\uFF0C\u65B0\u4F1A\u8BDD\u542F\u52A8\u65F6\u4E00\u6B21\u6027\u51BB\u7ED3\u6CE8\u5165\u3002"
+        "\u8DE8\u89D2\u8272\u4E3B\u52A8\u6C9F\u901A\uFF1A`wb_sync` \u652F\u6301 `@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human` / `@all` \u53CA `ticketId`\u3001`urgent`\u3001`needDecision`\u3001`options`\uFF1B\u7A7A\u95F2\u81EA\u52A8\u5524\u9192\u5E76\u6355\u83B7\u56DE\u4F20\u6C14\u6CE1\uFF0C\u5FD9\u788C\u9000\u907F\u81F3 `<sync-pulse>`\uFF08\u5185\u7F6E 4 \u8F6E\u9632\u4E52\u4E53\u7194\u65AD\uFF0C\u88C1\u51B3\u7ED3\u679C\u81EA\u52A8\u63A8\u56DE\u539F\u5DE5\u5355 Worker\uFF09\u3002",
+        "\u4EA4\u5377\u524D\u6267\u884C\u4EE3\u7406\u5FC5\u987B\u8DD1\u901A typecheck \u4E0E\u6D4B\u8BD5\uFF1B`wb_submit` \u4E4B\u540E\u9ED1\u76D2 QA \u5148\u6D4B\u771F\u673A\u53EF\u7528\u6027\uFF0C\u518D\u5BF9\u7167\u84DD\u56FE\u5224\u662F\u5426\u6ED1\u5761\u964D\u7EA7\uFF1B\u5E26 `skipQa: true` \u7684\u4E13\u804C\u89D2\u8272\uFF08\u5982 `worker.errand`\uFF09\u53EF\u76F4\u63A5\u7ED3\u5355\uFF0C\u6559\u8BAD\u6C89\u6DC0\u8FDB\u7EAF\u6587\u672C\u77E5\u8BC6\u5E93\u3002"
       ]
     },
     {
       id: "client-bridge",
-      title: "\u8DE8\u7AEF\u5916\u63A5\u600E\u4E48\u4E00\u952E\u95ED\u73AF",
-      summary: `\u5728\u522B\u7684 AI \u5BA2\u6237\u7AEF\u91CC\u4E5F\u80FD\u9065\u63A7\u672C\u5DE5\u4F5C\u53F0\uFF1A\u53EA\u5F80\u5B83\u7684\u5B98\u65B9 skills/ \u76EE\u5F55\u5199\u4E00\u4EFD\u7EA6 15 \u884C\u53D7\u7BA1\u95E8\u94C3\uFF0C\u5E73\u65F6\u4F11\u7720\u4E0D\u5360\u4E0A\u4E0B\u6587\u3002\u5DF2\u63A5\u5165\uFF1A${oneLine(linked)}\uFF1B\u5DF2\u68C0\u6D4B\u5F85\u63A5\u5165\uFF1A${oneLine(detected)}\u3002`,
+      title: "\u8DE8\u7AEF\u5916\u63A5\u4E0E\u624B\u673A\u9065\u63A7\u600E\u4E48\u4E00\u952E\u95ED\u73AF",
+      summary: `\u5728\u5916\u90E8 AI \u5BA2\u6237\u7AEF\u6216\u624B\u673A\u7AEF\u4E5F\u80FD\u9065\u63A7\u672C\u5DE5\u4F5C\u53F0\uFF1A\u8DE8\u7AEF\u89E6\u624B\u53EA\u5199 15 \u884C\u4F11\u7720\u95E8\u94C3\uFF0C\u624B\u673A\u9065\u63A7\u63D0\u4F9B\u6781\u7B80\u6838\u5FC3\u7F51\u5173\u4E0E\u4F34\u4FA3\u751F\u6001\u3002\u5DF2\u63A5\u5165\uFF1A${oneLine(linked)}\uFF1B\u5DF2\u68C0\u6D4B\u5F85\u63A5\u5165\uFF1A${oneLine(detected)}\u3002`,
       steps: [
-        "\u5728\u300C\u8DE8\u7AEF\u5927\u8111\u89E6\u624B\u300D\u9762\u677F\u70B9\u300C\u4E00\u952E\u63A5\u5165\u300D\uFF0C\u6216\u8C03 `wb_bridge action=link targetId=claude-code`\uFF1B\u5199\u5165\u53D7\u7BA1 SKILL.md + scripts/wb.mjs \u526F\u672C\u3002",
-        `\u53BB\u5916\u90E8\u5BA2\u6237\u7AEF\u7C98\u8D34\u5524\u9192\u53E3\u4EE4\uFF1A\u300C${WAKE_PROMPT}\u300D\u3002`,
-        "\u95E8\u94C3\u6559\u4F1A\u5916\u90E8\u4EE3\u7406\u56DB\u6B65\u95ED\u73AF\uFF1Abind \u7ED1\u5B9A\u5DE5\u4F5C\u533A \u2192 plan \u5BF9\u9F50\u6C99\u76D8\u4E0E\u6D3B\u84DD\u56FE \u2192 quick/dispatch \u6D3E\u5355 \u2192 watch \u540E\u53F0\u6302\u8D77\u63A5\u4F4F\u53CD\u9988\u3002",
-        "\u60F3\u5378\u8F7D\u65F6\u70B9\u300C\u4E00\u952E\u62D4\u9664\u300D\uFF08`wb_bridge action=unlink`\uFF09\uFF1A\u5148\u9A8C\u6258\u7BA1\u6307\u7EB9\uFF0C\u672A\u88AB\u6539\u52A8\u5C31\u8FDE\u7A7A\u76EE\u5F55 0 \u6B8B\u7559\u6E05\u7406\uFF1B\u53D1\u73B0\u4F60\u7684\u79C1\u8D27\u5219\u6E29\u67D4\u62E6\u4E0B\u3002",
-        `\u6D3B\u8BF4\u660E\u4E66\u968F\u65F6\u53EF\u53D6\uFF1AGET ${ctx.apiBase}/manual \u6216 \`wb_bridge action=manual\`\u3002`
+        "\u5916\u90E8\u684C\u9762\u5BA2\u6237\u7AEF\uFF1A\u5728\u300C\u8DE8\u7AEF\u5927\u8111\u89E6\u624B\u300D\u70B9\u300C\u4E00\u952E\u63A5\u5165\u300D\uFF0C\u6216\u8C03 `wb_bridge action=link targetId=claude-code`\uFF1B\u5199\u5165\u53D7\u7BA1 SKILL.md + scripts/wb.mjs \u526F\u672C\u3002",
+        `\u53BB\u5916\u90E8\u5BA2\u6237\u7AEF\u7C98\u8D34\u5524\u9192\u53E3\u4EE4\uFF1A\u300C${WAKE_PROMPT}\u300D\uFF1B\`scripts/mcp-bridge.mjs\` \u4F1A\u4ECE \`/state\` \u52A8\u6001\u540C\u6B65\u5168\u90E8\u5185\u7F6E\u53CA\u70ED\u63D2\u62D4\u5DE5\u5177/\u89D2\u8272\u3002`,
+        '\u624B\u673A\u7AEF\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF1A\u6253\u5F00\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u6216\u8C03 `wb_remote(action="guide")`\uFF0C\u652F\u6301\u81EA\u5E26\u624B\u673A\u7F51\u9875 `/remote/ui`\u3001\u5C40\u57DF\u7F51/\u516C\u7F51 Webhook\u3001`dsh-im` \u4EE5\u53CA\u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u3002',
+        `\u6D3B\u8BF4\u660E\u4E66\u968F\u65F6\u53EF\u53D6\uFF1AGET ${ctx.apiBase}/manual \u6216 \`wb_bridge action=manual\`\uFF08\u672C\u5730\u56DE\u73AF\u4E00\u884C curl \u76F4\u8C03\uFF0C\u65E0\u9700\u591A\u4F59\u81EA\u5B9A\u4E49\u5934\uFF09\u3002`
       ]
     },
     {
       id: "dropin-part",
       title: "\u600E\u4E48\u4E22\u4E00\u4E2A\u5355\u6587\u4EF6\u7ED9\u5DE5\u4F5C\u53F0\u957F\u51FA\u65B0\u5DE5\u5177",
-      summary: "\u4E0D\u7528\u6539\u5BBF\u4E3B\u3001\u4E0D\u7528\u91CD\u65B0\u6253\u5305\uFF1A\u628A\u4E00\u4E2A .mjs\uFF08\u6216\u5E26 # @wb-part \u5934\u7684 .py\uFF09\u4E22\u8FDB .workbench/parts/\uFF0C\u5DE5\u4F5C\u53F0\u81EA\u52A8\u957F\u51FA\u5DE5\u5177\u4E0E\u9762\u677F\u3002",
+      summary: "\u4E0D\u7528\u6539\u5BBF\u4E3B\u3001\u4E0D\u7528\u91CD\u65B0\u7F16\u8BD1\uFF1A\u628A `.mjs`/`.ts` \u6216\u5E26 `# @wb-part` \u5934\u7684 `.py` \u4E22\u8FDB `.workbench/parts/` \u6216 `~/.dsh/workbench-v2/parts/`\uFF0C\u5DE5\u4F5C\u53F0\u81EA\u52A8\u70ED\u957F\u51FA\u5DE5\u5177\u3001\u89D2\u8272\u4E0E\u8DEF\u7531\u3002",
       steps: [
-        "\u5728\u5DE5\u7A0B\u91CC\u65B0\u5EFA `.workbench/parts/<\u4F60\u7684\u96F6\u4EF6>.mjs`\uFF0C`export default` \u4E00\u4E2A\u5E26 id / name / summary / tool \u7684\u5BF9\u8C61\uFF08\u69FD\u5185\u6709 15 \u884C\u6837\u677F\uFF09\u3002",
-        "\u91CD\u542F\u5DE5\u4F5C\u53F0\u6216\u89E6\u53D1\u70ED\u6536\u5F55\u540E\uFF0C`wb_surface action=catalog` \u5C31\u80FD\u770B\u5230\u65B0\u5DE5\u5177\uFF1B\u5B83\u548C\u5185\u7F6E\u5DE5\u5177\u4E00\u6837\u53D7\u89D2\u8272\u8FB9\u754C\u7EA6\u675F\u3002",
-        "\u88C5\u9519\u6216\u4E0D\u8981\u4E86\uFF1A\u5220\u6587\u4EF6\u5373\u96F6\u6B8B\u7559\u9000\u573A\uFF0C\u6216\u5728\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0\u300D\u91CC\u505C\u7528\u8BE5\u96F6\u4EF6\u3002",
+        "\u5178\u578B\u5B98\u65B9\u6837\u677F `examples/parts/mobile-companion.mjs`\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40 `parts/` \u76EE\u5F55\u3002",
+        "\u88C5\u5165\u540E\u514D\u6539\u5185\u6838\u7ACB\u523B\u70ED\u6302\u8F7D `:8952` \u5C40\u57DF\u7F51/\u70ED\u70B9\u7F51\u5173\uFF08`/remote/ping`\u3001`/remote/mobile/{poll,result}`\uFF09\u3001`wb_mobile` \u5DE5\u5177\u4E0E `skipQa: true` \u7684 `worker.errand` \u5916\u52E4\u89D2\u8272\uFF0C\u53EF\u4E0E ShellMind \u7B49\u4F34\u4FA3\u7AEF\u53CC\u5411\u95ED\u73AF\u3002",
+        "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\u3002",
         "\u9700\u8981\u63A5\u5916\u90E8\u6A21\u578B\u6216\u5916\u90E8 Harness \u65F6\uFF0C\u8D70\u901A\u7528 ACP stdio \u63D2\u69FD\uFF08external-router\uFF09\u6216\u539F\u751F ctx.llm.registerAdapter\uFF0C\u4E0D\u5FC5\u9020\u7B2C\u4E8C\u5BBF\u4E3B\u3002"
       ]
     },
     {
       id: "model-onboarding",
-      title: "\u88C5\u673A\u6A21\u578B\u5F15\u5BFC\uFF1A\u8BA9 AI \u81EA\u52A8\u68C0\u7D22\u672C\u673A ACP \u4E0E\u5916\u90E8 API Key",
-      summary: "\u4E0D\u7EF4\u62A4\u4F1A\u8FC7\u65F6\u7684\u5382\u5546\u6B7B\u540D\u5355\uFF1A\u88C5\u597D\u540E\u8BA9\u5F53\u524D\u5BF9\u8BDD\u7684 AI \u6309\u672C\u5F15\u5BFC\u5B9E\u65F6\u68C0\u7D22\u672C\u673A\u73AF\u5883\uFF0C\u628A\u53EF\u7528\u7684 ACP \u5BA2\u6237\u7AEF\u4E0E\u5916\u90E8 API Key \u6E20\u9053\u6C47\u5165\u4E0B\u62C9\u9009\u9879\u3002",
+      title: "\u88C5\u673A\u6A21\u578B\u5F15\u5BFC\u4E0E\u5B9E\u65F6\u8C37\u4EF7\u9519\u5CF0\u7701\u94B1\u53D1\u8F66",
+      summary: "\u4E0D\u7EF4\u62A4\u4F1A\u8FC7\u65F6\u7684\u5382\u5546\u4E0E\u65E5\u5386\u6B7B\u540D\u5355\uFF1A\u7528 AI \u81EA\u52A8\u68C0\u7D22\u672C\u673A ACP \u4E0E API Key \u6E20\u9053\uFF0C\u5E76\u6309\u9700\u5F00\u542F\u89D2\u8272\u7EA7\u5B9E\u65F6\u5CF0\u8C37\u5DE5\u5355\u95F8\u95E8\u9519\u5CF0\u7701\u94B1\u3002",
       steps: [
         `\u5148\u67E5\u73B0\u72B6\uFF1AGET ${ctx.apiBase}/config \u8BFB\u53D6 \`availableModelGroups\` \u4E0E \`hostLlmProviders\`\uFF0C\u770B\u6E05 DSH \u5F53\u524D\u5DF2\u5C31\u7EEA\u7684\u6E20\u9053\u4E0E\u6A21\u578B\u4E0B\u62C9\u6E05\u5355\u3002`,
-        "\u518D\u505A\u5F00\u653E\u5F0F\u672C\u673A\u63A2\u6D4B\uFF08\u94C1\u5F8B\uFF1A\u7EDD\u4E0D\u8BFB\u53D6\u3001\u6253\u5370\u6216\u4E0A\u4F20\u5BC6\u94A5\u660E\u6587\uFF09\uFF1A\u5728 PATH \u4E0E\u5E38\u89C1\u8F6F\u4EF6\u76EE\u5F55\u6392\u67E5\u652F\u6301 ACP stdio \u7684\u672C\u5730 CLI\uFF08\u770B `--help` \u662F\u5426\u542B `acp` / `--stdio`\uFF09\uFF0C\u540C\u65F6\u53EA\u76D8\u70B9\u5916\u90E8\u6A21\u578B API Key \u73AF\u5883\u53D8\u91CF\u540D\uFF08\u5982 `*_API_KEY`\u3001`*_TOKEN`\uFF09\u3002",
-        `\u628A\u65B0\u53D1\u73B0\u63A5\u5165\u4E0B\u62C9\u9009\u9879\uFF1A\u7ECF\u4EBA\u7C7B\u540C\u610F\u540E\uFF0C\u5C06\u652F\u6301 ACP \u7684\u547D\u4EE4\u884C\u6309\u901A\u7528\u5408\u540C\u5199\u5165 \`~/.dsh/workbench-v2/config.json\` \u7684 \`externalRouters\`\uFF08\`{ id, name, binary, extraArgs: ["acp", "--stdio"] }\`\uFF0C\u6216 POST ${ctx.apiBase}/config\uFF09\uFF0C\u518D\u8C03 POST ${ctx.apiBase}/refresh-models \u5237\u65B0\uFF1B\u68C0\u6D4B\u5230\u5916\u90E8 API Key \u5219\u5F15\u5BFC\u7528\u6237\u5728 DSH \u539F\u751F\u6A21\u578B\u8BBE\u7F6E\u4E2D\u542F\u7528\u5BF9\u5E94\u6E20\u9053\u3002`,
-        "\u6700\u540E\u914D\u89D2\u8272\u5206\u5DE5\uFF1A\u8BA9\u7528\u6237\u5728\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0 \u2192 \u89D2\u8272\u6A21\u578B\u5206\u5DE5\u300D\u5168\u90E8\u7528\u4E0B\u62C9\u52FE\u9009\uFF08\u6216\u5199\u5165 `roleModels` \u7684 `{ provider, model }`\uFF09\uFF0C\u5EFA\u8BAE\u5F3A\u601D\u8003\u6A21\u578B\u5F53\u4E3B\u63A7\u3001\u4FBF\u5B9C\u5FEB\u901F\u6A21\u578B\u8DD1\u5F00\u53D1/\u79D1\u7814\u4E0E\u9ED1\u76D2 QA\uFF1B\u914D\u7F6E\u5931\u6548\u65F6\u6D3E\u5355\u4F1A\u81EA\u52A8\u56DE\u9000\u9ED8\u8BA4\u6A21\u578B\u3002"
+        "\u518D\u505A\u5F00\u653E\u5F0F\u672C\u673A\u63A2\u6D4B\uFF08\u94C1\u5F8B\uFF1A\u7EDD\u4E0D\u8BFB\u53D6\u3001\u6253\u5370\u6216\u4E0A\u4F20\u5BC6\u94A5\u660E\u6587\uFF09\uFF1A\u5728 PATH \u6392\u67E5\u652F\u6301 ACP stdio \u7684\u672C\u5730 CLI\uFF08\u770B `--help` \u662F\u5426\u542B `acp` / `--stdio`\uFF09\uFF0C\u540C\u65F6\u53EA\u76D8\u70B9\u5916\u90E8\u6A21\u578B API Key \u73AF\u5883\u53D8\u91CF\u540D\u3002",
+        `\u628A\u65B0\u53D1\u73B0\u5199\u5165 \`~/.dsh/workbench-v2/config.json\` \u7684 \`externalRouters\`\uFF08\u6216 POST ${ctx.apiBase}/config\uFF09\u5E76\u5237\u65B0\uFF1B\u5728\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0 \u2192 \u89D2\u8272\u6A21\u578B\u5206\u5DE5\u300D\u52FE\u9009\u4E3B\u63A7 / \u6267\u884C / \u79D1\u7814 / \u9ED1\u76D2 QA \u6A21\u578B\u3002`,
+        "\u9519\u5CF0\u7701\u94B1\u53D1\u8F66\uFF1A\u5728\u8BBE\u7F6E\u9875\u5F00\u542F\u300C\u{1F319} \u89D2\u8272\u7EA7\u5B9E\u65F6\u5CF0\u8C37\u5DE5\u5355\u95F8\u95E8\u300D\uFF08`new-only` \u6216 `checkpoint`\uFF09\uFF0C\u8FD0\u884C\u65F6\u5B9E\u65F6\u6293\u53D6 DeepSeek \u5CF0\u8C37\u65F6\u6BB5\u4E0E\u5F53\u5E74\u6CD5\u5B9A\u8282\u5047\u65E5\uFF0C\u53EA\u62E6\u5206\u65F6\u8BA1\u4EF7 Worker\uFF0C\u4E3B\u63A7/QA \u4E0D\u53D7\u963B\uFF0C\u6025\u5355\u53EF\u70B9\u300C\u26A1 \u6025\u5355\u300D\u968F\u65F6\u8C41\u514D\u3002"
       ]
     }
   ];
@@ -11120,7 +11932,7 @@ function summariseManual(manual) {
 // parts/client-bridge/index.ts
 var PANEL_ID = "client-bridge";
 var DEFAULT_API_BASE = "http://127.0.0.1:10977/api/workbench-v2";
-function sendJson4(res, status, body) {
+function sendJson5(res, status, body) {
   const httpRes = res;
   httpRes.statusCode = status;
   httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
@@ -11200,7 +12012,7 @@ var clientBridgePart = {
         const method = String(req?.method ?? "GET").toUpperCase();
         if (method !== "GET") {
           res.setHeader?.("allow", "GET");
-          sendJson4(res, 405, { ok: false, error: `\u6D3B\u8BF4\u660E\u4E66\u53EA\u652F\u6301 GET\uFF0C\u6536\u5230 ${method}` });
+          sendJson5(res, 405, { ok: false, error: `\u6D3B\u8BF4\u660E\u4E66\u53EA\u652F\u6301 GET\uFF0C\u6536\u5230 ${method}` });
           return;
         }
         const manual = manualFor();
@@ -11208,7 +12020,7 @@ var clientBridgePart = {
           sendText(res, 200, "text/markdown", manual.markdown);
           return;
         }
-        sendJson4(res, 200, manual);
+        sendJson5(res, 200, manual);
       },
       { kind: "exact" }
     );
@@ -11264,8 +12076,8 @@ import { spawn as spawn6 } from "node:child_process";
 
 // core/client-bundle.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync37, readdirSync as readdirSync13, readFileSync as readFileSync24 } from "node:fs";
-import { join as join37 } from "node:path";
+import { existsSync as existsSync38, readdirSync as readdirSync13, readFileSync as readFileSync25 } from "node:fs";
+import { join as join39 } from "node:path";
 var HASH_PLACEHOLDER = 'var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";';
 var HASH_LINE_RE = /var CLIENT_BUNDLE_HASH = "[^"]*";/;
 var shortHash = (text3) => createHash4("sha256").update(String(text3), "utf8").digest("hex").slice(0, 12);
@@ -11277,10 +12089,10 @@ function computeClientBundleHash(source) {
 }
 function readClientBundle(pkgRoot) {
   if (typeof pkgRoot !== "string" || !pkgRoot.trim()) return null;
-  const file = join37(pkgRoot, "client", "index.js");
-  if (!existsSync37(file)) return null;
+  const file = join39(pkgRoot, "client", "index.js");
+  if (!existsSync38(file)) return null;
   try {
-    const source = readFileSync24(file, "utf8");
+    const source = readFileSync25(file, "utf8");
     return { source, hash: computeClientBundleHash(source) };
   } catch {
     return null;
@@ -11294,8 +12106,8 @@ function shellIsDirty(bootShellHash, diskShellHash) {
 }
 
 // parts/host-reloader/launch-plan.ts
-import { existsSync as existsSync38, mkdirSync as mkdirSync18, readFileSync as readFileSync25, renameSync as renameSync11, statSync as statSync14, writeFileSync as writeFileSync16 } from "node:fs";
-import { dirname as dirname15, isAbsolute as isAbsolute9, join as join38, resolve as resolve16 } from "node:path";
+import { existsSync as existsSync39, mkdirSync as mkdirSync19, readFileSync as readFileSync26, renameSync as renameSync12, statSync as statSync14, writeFileSync as writeFileSync17 } from "node:fs";
+import { dirname as dirname15, isAbsolute as isAbsolute9, join as join40, resolve as resolve16 } from "node:path";
 var MAX_ARGS = 64;
 var MAX_ARG_LEN = 4096;
 var UNSAFE_ARG_RE = /[\r\n\0]/;
@@ -11425,7 +12237,7 @@ function validateLaunchPlan(plan) {
   const errors = [];
   if (!plan) return { ok: false, errors: ["unsupported-host: \u65E2\u4E0D\u662F\u5B98\u65B9\u684C\u9762\u7AEF\u4E5F\u4E0D\u662F dsh web \u542F\u52A8"] };
   if (!plan.execPath || !isAbsolute9(plan.execPath)) errors.push("execPath \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync38(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
+  else if (!existsSync39(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
   if (!plan.cwd || !isAbsolute9(plan.cwd)) errors.push("cwd \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else {
     try {
@@ -11458,42 +12270,42 @@ function validateLaunchPlan(plan) {
     errors.push("web \u6A21\u5F0F\u9700\u8981\u5408\u6CD5\u7AEF\u53E3\uFF081-65535\uFF09");
   }
   if (!plan.scriptPath || !isAbsolute9(plan.scriptPath)) errors.push("\u91CD\u542F\u811A\u672C\u8DEF\u5F84\u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync38(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
+  else if (!existsSync39(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
   return { ok: errors.length === 0, errors };
 }
 function writeJsonFile(filePath, value) {
-  mkdirSync18(dirname15(filePath), { recursive: true });
+  mkdirSync19(dirname15(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync16(tmp, `${JSON.stringify(value, null, 2)}
+  writeFileSync17(tmp, `${JSON.stringify(value, null, 2)}
 `, "utf8");
-  renameSync11(tmp, filePath);
+  renameSync12(tmp, filePath);
 }
 function readJsonFile(filePath) {
   try {
-    return JSON.parse(readFileSync25(filePath, "utf8").replace(/^\uFEFF/, ""));
+    return JSON.parse(readFileSync26(filePath, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }
 }
 function resolveRestartScript(config) {
   const root = asString(config.pkgRoot) || process.cwd();
-  return join38(root, "scripts", "silent-restart.ps1");
+  return join40(root, "scripts", "silent-restart.ps1");
 }
 
 // parts/host-reloader/handoff.ts
-import { join as join39 } from "node:path";
+import { join as join41 } from "node:path";
 var HANDOFF_FILE = "restart-handoff.json";
 var DRY_RUN_FILE = "restart-handoff.dryrun.json";
 var LAUNCH_PLAN_FILE = "launch-plan.json";
 var HANDOFF_MAX_AGE_MS = 15 * 60 * 1e3;
 function handoffPath(homeDir) {
-  return join39(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
+  return join41(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
 }
 function dryRunPath(homeDir) {
-  return join39(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
+  return join41(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
 }
 function launchPlanPath(homeDir) {
-  return join39(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
+  return join41(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
 }
 var cleanParts = (value) => Array.isArray(value) ? [...new Set(value.filter((x) => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim()))] : [];
 function writeRestartHandoff(filePath, data) {
@@ -11516,11 +12328,11 @@ function writeRestartHandoff(filePath, data) {
 
 // parts/host-reloader/idle.ts
 import { readdirSync as readdirSync14 } from "node:fs";
-import { join as join40 } from "node:path";
+import { join as join42 } from "node:path";
 function countBusyTickets(workspaceDir) {
   const read = (name) => {
     try {
-      return readdirSync14(join40(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+      return readdirSync14(join42(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
     } catch {
       return 0;
     }
@@ -12126,7 +12938,7 @@ function checkReloadAccess(req) {
   }
   return { ok: true };
 }
-var sendJson5 = (res, status, body) => {
+var sendJson6 = (res, status, body) => {
   res.statusCode = status;
   res.setHeader?.("content-type", "application/json; charset=utf-8");
   res.setHeader?.("cache-control", "no-store");
@@ -12152,32 +12964,32 @@ function createReloadRoutes(reloader) {
     const res = ctx.res;
     if (methodOf(req) !== "GET") {
       res.setHeader?.("allow", "GET");
-      sendJson5(res, 405, { ok: false, error: "method-not-allowed" });
+      sendJson6(res, 405, { ok: false, error: "method-not-allowed" });
       return;
     }
-    sendJson5(res, 200, reloader.status());
+    sendJson6(res, 200, reloader.status());
   };
   const writeRoute = (fn) => async (ctx) => {
     const req = ctx.req;
     const res = ctx.res;
     if (methodOf(req) !== "POST") {
       res.setHeader?.("allow", "POST");
-      sendJson5(res, 405, { ok: false, error: "method-not-allowed" });
+      sendJson6(res, 405, { ok: false, error: "method-not-allowed" });
       return;
     }
     const gate = checkReloadAccess(req);
     if (!gate.ok) {
-      sendJson5(res, 403, { ok: false, error: "forbidden", reason: gate.reason });
+      sendJson6(res, 403, { ok: false, error: "forbidden", reason: gate.reason });
       return;
     }
     let body = {};
     try {
       body = await readBody(req);
     } catch {
-      sendJson5(res, 400, { ok: false, error: "invalid-json-body" });
+      sendJson6(res, 400, { ok: false, error: "invalid-json-body" });
       return;
     }
-    sendJson5(res, 200, await fn(body));
+    sendJson6(res, 200, await fn(body));
   };
   return {
     "/reload/state": stateRoute,
@@ -12197,7 +13009,7 @@ var PARAMETERS = {
   },
   quietWindowSec: { type: "number", description: "\u7528\u6237\u952E\u9F20\u9759\u9ED8\u7A97\u53E3\u79D2\u6570\uFF08\u9ED8\u8BA4 8\uFF09" },
   countdownSec: { type: "number", description: "\u5224\u5B9A\u5168\u7A7A\u95F2\u540E\u7684\u5012\u8BA1\u65F6\u79D2\u6570\uFF08\u9ED8\u8BA4 5\uFF09" },
-  enableParts: { type: "array", description: "\u91CD\u542F\u6062\u590D\u65F6\u8981\u81EA\u52A8\u91CD\u65B0\u542F\u7528\u7684\u96F6\u4EF6 ID \u5217\u8868" },
+  enableParts: { type: "array", description: "\u91CD\u542F\u6062\u590D\u65F6\u8981\u81EA\u52A8\u91CD\u65B0\u542F\u7528\u7684\u96F6\u4EF6 ID \u5217\u8868", items: { type: "string" } },
   dryRun: { type: "boolean", description: "\u53EA\u6821\u9A8C\u542F\u52A8\u8BA1\u5212\u5E76\u5199 dryRun \u9884\u89C8\uFF0C\u7EDD\u4E0D\u771F\u6740\u8FDB\u7A0B/\u771F\u91CD\u542F" }
 };
 var hostReloaderPart = {
@@ -12248,19 +13060,19 @@ var hostReloaderPart = {
 };
 
 // parts/remote-commander/index.ts
-import { existsSync as existsSync42, readFileSync as readFileSync28 } from "node:fs";
-import { basename as basename9, join as join46 } from "node:path";
+import { existsSync as existsSync42, readFileSync as readFileSync29 } from "node:fs";
+import { basename as basename9, join as join47 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
 
 // parts/remote-commander/auth.ts
-import { basename as basename7, join as join42 } from "node:path";
+import { basename as basename7, join as join44 } from "node:path";
 
 // parts/remote-commander/store.ts
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync39, mkdirSync as mkdirSync19, readFileSync as readFileSync26, renameSync as renameSync12, rmSync as rmSync8, statSync as statSync15, writeFileSync as writeFileSync17 } from "node:fs";
-import { dirname as dirname16, join as join41 } from "node:path";
+import { existsSync as existsSync40, mkdirSync as mkdirSync20, readFileSync as readFileSync27, renameSync as renameSync13, rmSync as rmSync9, statSync as statSync15, writeFileSync as writeFileSync18 } from "node:fs";
+import { dirname as dirname16, join as join43 } from "node:path";
 var DEFAULT_NOTIFY = {
   questions: true,
   qaReviews: true,
@@ -12311,11 +13123,11 @@ function normalizeNotify(raw2, fallback) {
   };
 }
 function pauseFilePath(workspaceDir) {
-  return join41(workspaceDir, ".workbench", "paused");
+  return join43(workspaceDir, ".workbench", "paused");
 }
 function isWorkspacePaused(workspaceDir) {
   try {
-    return existsSync39(pauseFilePath(workspaceDir));
+    return existsSync40(pauseFilePath(workspaceDir));
   } catch {
     return false;
   }
@@ -12323,14 +13135,14 @@ function isWorkspacePaused(workspaceDir) {
 function setWorkspacePaused(workspaceDir, paused, reason = "") {
   const file = pauseFilePath(workspaceDir);
   if (paused) {
-    mkdirSync19(dirname16(file), { recursive: true });
+    mkdirSync20(dirname16(file), { recursive: true });
     const line = `${(/* @__PURE__ */ new Date()).toISOString()}${reason ? ` ${reason}` : ""}
 `;
-    writeFileSync17(file, line, "utf8");
+    writeFileSync18(file, line, "utf8");
     return true;
   }
   try {
-    rmSync8(file, { force: true });
+    rmSync9(file, { force: true });
   } catch {
   }
   return false;
@@ -12349,12 +13161,12 @@ var RemoteConfigStore = class {
   deliveries = [];
   idempotency = /* @__PURE__ */ new Map();
   constructor(homeDir) {
-    this.filePath = join41(homeDir, "remote-commander.json");
+    this.filePath = join43(homeDir, "remote-commander.json");
     this.config = this.loadOrInit();
   }
   syncFromDisk() {
     try {
-      if (!existsSync39(this.filePath)) return;
+      if (!existsSync40(this.filePath)) return;
       const mtime = statSync15(this.filePath).mtimeMs;
       if (mtime !== this.lastMtimeMs) this.config = this.loadOrInit();
     } catch {
@@ -12363,10 +13175,10 @@ var RemoteConfigStore = class {
   loadOrInit() {
     let parsed = {};
     let loadedFromDisk = false;
-    if (existsSync39(this.filePath)) {
+    if (existsSync40(this.filePath)) {
       try {
         this.lastMtimeMs = statSync15(this.filePath).mtimeMs;
-        const raw2 = JSON.parse(readFileSync26(this.filePath, "utf8"));
+        const raw2 = JSON.parse(readFileSync27(this.filePath, "utf8"));
         if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) {
           parsed = raw2;
           loadedFromDisk = true;
@@ -12377,11 +13189,10 @@ var RemoteConfigStore = class {
     }
     const existingToken = typeof parsed.token === "string" ? parsed.token.trim() : "";
     const token = existingToken || randomBytes2(16).toString("hex");
-    const allowPrivateWebhook = parsed.allowPrivateWebhook === true;
     let webhookUrl = "";
     if (typeof parsed.webhookUrl === "string" && parsed.webhookUrl.trim()) {
       try {
-        webhookUrl = validateWebhookUrl(parsed.webhookUrl, allowPrivateWebhook);
+        webhookUrl = validateWebhookUrl(parsed.webhookUrl);
       } catch {
         webhookUrl = "";
       }
@@ -12403,7 +13214,6 @@ var RemoteConfigStore = class {
       notify: normalizeNotify(parsed.notify, DEFAULT_NOTIFY),
       token,
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
-      ...allowPrivateWebhook ? { allowPrivateWebhook: true } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
@@ -12414,11 +13224,11 @@ var RemoteConfigStore = class {
     return cfg;
   }
   saveConfig(cfg) {
-    mkdirSync19(dirname16(this.filePath), { recursive: true });
+    mkdirSync20(dirname16(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync17(tmp, `${JSON.stringify(cfg, null, 2)}
+    writeFileSync18(tmp, `${JSON.stringify(cfg, null, 2)}
 `, "utf8");
-    renameSync12(tmp, this.filePath);
+    renameSync13(tmp, this.filePath);
     try {
       this.lastMtimeMs = statSync15(this.filePath).mtimeMs;
     } catch {
@@ -12436,10 +13246,9 @@ var RemoteConfigStore = class {
   updateConfig(patch) {
     this.syncFromDisk();
     const cur = this.config;
-    const allowPrivate = typeof patch.allowPrivateWebhook === "boolean" ? patch.allowPrivateWebhook : Boolean(cur.allowPrivateWebhook);
     let webhookUrl = cur.webhookUrl;
     if (typeof patch.webhookUrl === "string") {
-      webhookUrl = validateWebhookUrl(patch.webhookUrl, allowPrivate);
+      webhookUrl = validateWebhookUrl(patch.webhookUrl);
     }
     const feishuAllowedSenders = patch.feishuAllowedSenders !== void 0 ? Array.isArray(patch.feishuAllowedSenders) ? patch.feishuAllowedSenders.filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.trim()) : void 0 : cur.feishuAllowedSenders;
     const lanPort = patch.lanPort !== void 0 ? normalizeLanPort(patch.lanPort) : cur.lanPort;
@@ -12453,7 +13262,6 @@ var RemoteConfigStore = class {
       notify: patch.notify !== void 0 ? normalizeNotify(patch.notify, cur.notify) : { ...cur.notify },
       token: cur.token,
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
-      ...allowPrivate ? { allowPrivateWebhook: true } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -12541,29 +13349,7 @@ function isLoopbackPeer2(req) {
   const addr = normalizeIp(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "");
   return addr === "127.0.0.1" || addr === "::1";
 }
-function isPrivateOrLoopbackPeer(rawAddr) {
-  const addr = normalizeIp(rawAddr ?? "");
-  if (!addr) return false;
-  if (addr === "::1" || addr.startsWith("fe80:") || addr.startsWith("fc") || addr.startsWith("fd")) return true;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
-  if (!m) return false;
-  const [a, b, c, d] = m.slice(1).map(Number);
-  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
-  if (a === 127 || a === 10) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 169 && b === 254) return true;
-  return false;
-}
-function isDisallowedWebhookHost(hostname2) {
-  const host = hostname2.replace(/^\[|\]$/g, "").replace(/%\S+$/, "").toLowerCase();
-  if (!host || host === "localhost" || host === "0.0.0.0" || host === "::" || host.endsWith(".local") || host.endsWith(".internal")) {
-    return true;
-  }
-  return isPrivateOrLoopbackPeer(host);
-}
-function validateWebhookUrl(raw2, allowPrivate = false) {
+function validateWebhookUrl(raw2) {
   const clean2 = raw2.trim();
   if (!clean2) return "";
   let parsed;
@@ -12574,9 +13360,6 @@ function validateWebhookUrl(raw2, allowPrivate = false) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("\u63A8\u9001\u5730\u5740\u4EC5\u652F\u6301 http:// \u6216 https:// \u534F\u8BAE\u3002");
-  }
-  if (!allowPrivate && isDisallowedWebhookHost(parsed.hostname)) {
-    throw new Error(`\u51FA\u4E8E\u9632\u5185\u7F51\u63A2\u6D4B\uFF08SSRF\uFF09\u9650\u5236\uFF0C\u62D2\u7EDD\u56DE\u73AF\u6216\u5185\u7F51\u5730\u5740\uFF1A${parsed.hostname}`);
   }
   return parsed.toString();
 }
@@ -12612,18 +13395,15 @@ function checkRemoteAccess(req, store, opts = {}) {
   if (!checkSameHostOrigin(req)) {
     return { ok: false, status: 403, message: "\u8BF7\u6C42\u6765\u6E90\u4E0D\u5339\u914D\uFF0C\u8BF7\u4ECE\u5DE5\u4F5C\u53F0\u672C\u673A\u9875\u9762\u91CD\u8BD5\u3002" };
   }
-  if (opts.requireWriteHeader && headerValue3(req, "x-workbench-remote") !== "1") {
-    return { ok: false, status: 403, message: "\u7F3A\u5C11\u5B89\u5168\u6821\u9A8C\u8BF7\u6C42\u5934\uFF0C\u8BF7\u4ECE\u5DE5\u4F5C\u53F0\u754C\u9762\u91CD\u8BD5\u3002" };
-  }
   return { ok: true, status: 200, message: "ok" };
 }
-function sendJson6(res, status, body) {
+function sendJson7(res, status, body) {
   res.statusCode = status;
   res.setHeader?.("content-type", "application/json; charset=utf-8");
   res.setHeader?.("cache-control", "no-store");
   res.end?.(JSON.stringify(body ?? null));
 }
-async function readJsonBody2(req, maxBytes = 2 * 1024 * 1024) {
+async function readJsonBody3(req, maxBytes = 2 * 1024 * 1024) {
   let text3 = "";
   if (req.body !== void 0) {
     text3 = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
@@ -12693,10 +13473,15 @@ function buildPublicState(deps) {
   const cfg = deps.store.getConfig();
   const apiBase = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const im = deps.getDshIm?.();
-  const lan = deps.getLanStatus?.() ?? { lanPort: cfg.lanPort ?? 8952, lanListening: false, candidateUrls: [] };
-  const resolvedLanPort = cfg.lanPort === 0 && lan.lanListening && lan.lanPort > 0 ? lan.lanPort : cfg.lanPort ?? lan.lanPort ?? 8952;
-  const allEvents = deps.chassis.timeline.readAll?.() ?? [];
+  const allEvents = deps.chassis.timeline?.readAll?.() ?? [];
   const latestSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
+  let mobileSlice = {};
+  try {
+    const contrib = deps.chassis.getStateContributions?.()?.mobileCompanion;
+    const raw2 = typeof contrib === "function" ? contrib() : void 0;
+    if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) mobileSlice = raw2;
+  } catch {
+  }
   return {
     contractVersion: 2,
     enabled: cfg.enabled,
@@ -12708,20 +13493,16 @@ function buildPublicState(deps) {
     notify: cfg.notify,
     hasToken: Boolean(cfg.token),
     tokenHint: maskToken(cfg.token),
-    lanPort: resolvedLanPort,
-    lanListening: lan.lanListening,
-    ...lan.lanError ? { lanError: lan.lanError } : {},
+    ...cfg.lanPort !== void 0 ? { lanPort: cfg.lanPort } : {},
     errandRoleId: cfg.errandRoleId || "worker.errand",
-    candidateUrls: lan.candidateUrls,
     latestSeq,
-    mobileDevice: deps.mobileHub?.getPresence() ?? { online: false, guardState: "normal" },
-    pendingMobileActions: deps.mobileHub?.peekPendingActions() ?? [],
+    ...mobileSlice,
     recentDeliveries: deps.store.getRecentDeliveries(),
     feishuActiveBots: deps.feishuIntake.activeBots(),
     commandEndpoint: `${apiBase}/remote/command`,
     mobileUiUrl: `${apiBase}/remote/ui`,
     guideEndpoint: `${apiBase}/remote/guide`,
-    globalPartsDir: join42(deps.homeDir, "parts"),
+    globalPartsDir: join44(deps.homeDir, "parts"),
     quickExamples: ["\u8FDB\u5EA6", "1", "\u65B0\u5EFA\uFF1A\u628A\u786E\u8BA4\u6309\u94AE\u6539\u6210\u7EFF\u8272", "\u6682\u505C", "\u7EE7\u7EED", "\u91CD\u542F"],
     updatedAt: cfg.updatedAt
   };
@@ -13136,7 +13917,7 @@ var RemoteDispatcher = class {
     }
     if (cfg.webhookUrl && typeof this.fetchImpl === "function") {
       try {
-        const safeUrl = validateWebhookUrl(cfg.webhookUrl, Boolean(cfg.allowPrivateWebhook));
+        const safeUrl = validateWebhookUrl(cfg.webhookUrl);
         const body = JSON.stringify({
           event: opts.kind,
           text: opts.text,
@@ -13338,9 +14119,10 @@ var FeishuIntakeManager = class {
 };
 
 // parts/remote-commander/guide.ts
-import { existsSync as existsSync40, mkdirSync as mkdirSync20, writeFileSync as writeFileSync18 } from "node:fs";
+import { existsSync as existsSync41, mkdirSync as mkdirSync21, readFileSync as readFileSync28, writeFileSync as writeFileSync19 } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join as join43 } from "node:path";
+import { dirname as dirname17, join as join45, resolve as resolve17 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 var PUSH_TEMPLATE = `/**
  * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
  * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-push.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\u5373\u53EF\u96F6\u7F16\u8BD1\u751F\u6548\u3002
@@ -13409,7 +14191,7 @@ function scanPathBinaries(names) {
   const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
   const found = [];
   for (const name of names) {
-    const hit = dirs.some((d) => exts.some((ext) => existsSync40(join43(d, `${name}${ext}`))));
+    const hit = dirs.some((d) => exts.some((ext) => existsSync41(join45(d, `${name}${ext}`))));
     if (hit) found.push(name);
   }
   return found;
@@ -13439,61 +14221,75 @@ function probeLocalEnvironment(opts) {
     apiBase,
     lanAddresses,
     detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
-    globalPartsDir: join43(opts.homeDir, "parts"),
-    workspacePartsDir: join43(opts.workspaceDir, ".workbench", "parts")
+    globalPartsDir: join45(opts.homeDir, "parts"),
+    workspacePartsDir: join45(opts.workspaceDir, ".workbench", "parts")
   };
 }
 function buildRemoteGuide(opts) {
   const env = probeLocalEnvironment(opts);
   const agentInterviewScript = [
     "\u4F60\u6B63\u5728\u5E2E\u4E00\u4F4D\u96F6\u4EE3\u7801\u57FA\u7840\u7684\u65B0\u624B\u914D\u7F6E\u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7\uFF0C\u8BF7\u4E25\u683C\u6309\u4E0B\u9762 4 \u6B65\u5BF9\u8BDD\uFF1A",
-    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08\u5FAE\u4FE1/QQ/\u98DE\u4E66/Telegram/\u9489\u9489\u7FA4/Bark/Server\u9171/iPhone \u5FEB\u6377\u6307\u4EE4/\u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u300D\uFF1F",
-    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF08\u4E0D\u7528\u7528\u6237\u61C2\u6280\u672F\u540D\u8BCD\uFF09\uFF1A\u80FD\u76F4\u63A5\u52FE\u9009\u7684\u5C31\u522B\u8BA9\u5199\u4EE3\u7801\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D\u7F6E Webhook \u6216 20 \u884C\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale \u6216\u4E91\u4E2D\u8F6C\u3002",
-    `\u7B2C 3 \u6B65\uFF5C\u5168\u7A0B\u7531\u4F60\u4EE3\u52B3\u843D\u5730\uFF1A\u628A\u4E2A\u4EBA\u901A\u7528\u9002\u914D\u5668\u653E\u8FDB\u5168\u5C40\u69FD ${env.globalPartsDir}\uFF08\u8DE8\u9879\u76EE\u81EA\u52A8\u751F\u6548\u3001\u4E0D\u6C61\u67D3\u5F53\u524D\u5DE5\u7A0B\u4EE3\u7801\uFF09\uFF0C\u4E0D\u8981\u8BA9\u5C0F\u767D\u624B\u52A8\u6539 JSON\u3002`,
-    "\u7B2C 4 \u6B65\uFF5C\u6536\u5C3E\u95ED\u73AF\uFF1A\u8C03\u7528 wb_remote(test) \u53D1\u4E00\u6761\u6D4B\u8BD5\u901A\u77E5\uFF0C\u6216\u8BA9\u7528\u6237\u5728\u624B\u673A\u56DE\u4E00\u53E5\u300C\u8FDB\u5EA6\u300D\u4EB2\u773C\u770B\u5230\u7ED3\u679C\u3002"
+    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08ShellMind \u7B49\u65E0\u7EBF\u4F34\u4FA3\u7AEF / \u5FAE\u4FE1 / QQ / \u98DE\u4E66 / Telegram / \u9489\u9489\u7FA4 / Bark / \u5FEB\u6377\u6307\u4EE4 / \u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u6216\u8BA9\u624B\u673A\u526F\u5C4F\u8DD1\u5916\u52E4\u300D\uFF1F",
+    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF1A\u8981\u8FDE ShellMind \u7B49\u79FB\u52A8\u4F34\u4FA3\u7AEF\u76F4\u63A5\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) \u4E00\u952E\u88C5\u5165\u4F34\u4FA3\u96F6\u4EF6\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D Webhook\uFF08\u5DF2\u653E\u5F00\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF09\u6216\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale\u3002",
+    `\u7B2C 3 \u6B65\uFF5C\u5168\u7A0B\u7531\u4F60\u4EE3\u52B3\u843D\u5730\uFF1A\u628A\u4E2A\u4EBA\u901A\u7528\u9002\u914D\u5668\u6216 mobile-companion.mjs \u653E\u8FDB\u5168\u5C40\u69FD ${env.globalPartsDir}\uFF08\u8DE8\u9879\u76EE\u81EA\u52A8\u751F\u6548\u3001\u4E0D\u6C61\u67D3\u5F53\u524D\u5DE5\u7A0B\u4EE3\u7801\uFF09\uFF0C\u4E0D\u8981\u8BA9\u5C0F\u767D\u624B\u52A8\u6539 JSON\u3002`,
+    "\u7B2C 4 \u6B65\uFF5C\u6536\u5C3E\u95ED\u73AF\uFF1A\u8C03\u7528 wb_remote(test) \u53D1\u4E00\u6761\u6D4B\u8BD5\u901A\u77E5\uFF0C\u6216\u8BA9\u7528\u6237\u5728\u624B\u673A\u7AEF\u63A2\u6D4B /remote/ping \u6216\u56DE\u4E00\u53E5\u300C\u8FDB\u5EA6\u300D\u4EB2\u773C\u770B\u5230\u7ED3\u679C\u3002"
   ];
   const socketContract = {
     inbound: {
       http: `POST ${env.apiBase}/remote/command`,
-      auth: "\u672C\u673A\u8C03\u7528\u5E26 Header `X-Workbench-Remote: 1`\uFF1B\u8DE8\u8BBE\u5907\u5E26 `Authorization: Bearer <token>`",
-      body: { channel: "string", senderId: "string", text: "\u8FDB\u5EA6 | 1 | \u65B0\u5EFA\uFF1Axxx | \u6682\u505C | \u7EE7\u7EED | \u91CD\u542F | \u4EFB\u610F\u81EA\u7136\u8BED\u8A00", idempotencyKey: "optional string" },
+      auth: "\u672C\u673A\u56DE\u73AF\u8BF7\u6C42\u76F4\u63A5\u653E\u884C\uFF08\u65E0\u9700\u989D\u5916 X-Workbench-* \u81EA\u5B9A\u4E49\u5934\uFF0C\u6709\u6D4F\u89C8\u5668 Origin \u65F6\u6821\u9A8C\u540C\u6E90\uFF09\uFF1B\u8DE8\u8BBE\u5907\u5E26 `Authorization: Bearer <token>`",
+      body: { channel: "string", senderId: "string", text: "\u8FDB\u5EA6 | 1 | \u65B0\u5EFA\uFF1Axxx | \u6682\u505C | \u7EE7\u7EED | \u91CD\u542F | \u4E3B\u63A7\u8F6C\u751F | \u4EFB\u610F\u81EA\u7136\u8BED\u8A00", idempotencyKey: "optional string" },
       inProcess: "wb_remote({ action: 'command', text })"
     },
     outbound: {
       inProcessEvent: "chassis.on('remote.notify', ({ kind, text, payload, at }) => ...)",
       sse: `GET ${env.apiBase}/events (event: remote.notify)`,
-      webhook: "POST <webhookUrl> (Header: X-Workbench-Event, optional X-Workbench-Signature sha256)",
+      webhook: "POST <webhookUrl>\uFF08\u652F\u6301\u516C\u7F51\u53CA\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF1BHeader: X-Workbench-Event\uFF0C\u53EF\u9009 X-Workbench-Signature sha256\uFF09",
       note: "remote.notify \u5DF2\u5B8C\u6210 4 \u7C7B\u964D\u566A\u7B5B\u9009\u30013 \u79D2\u53BB\u91CD\u3001\u8FD4\u5DE5\u22652\u6B21\u9608\u503C\u8FC7\u6EE4\u4E0E\u4EBA\u8BDD\u6392\u7248\uFF0C\u5916\u90E8\u9002\u914D\u5668\u76F4\u63A5\u8F6C\u53D1 ev.text \u5373\u53EF\u3002"
+    },
+    dialogue: {
+      http: `POST/GET ${env.apiBase}/dialogue`,
+      note: "\u684C\u9762\u7AEF\u661F\u56FE\u8282\u70B9/\u865A\u62DF\u5149\u6807/\u5DE5\u5355\u70B9\u51FB\u76F4\u8FDE /dialogue \u6C14\u6CE1\u804A\u5929\uFF1B\u8DE8\u89D2\u8272 wb_sync \u652F\u6301 @T-xxxx / @qa / @coordinator / needDecision \u81EA\u52A8\u5524\u9192\u4E0E 4 \u8F6E\u7194\u65AD\u3002"
     }
   };
   const scenarios = [
     {
+      id: "mobile-companion",
+      title: "1. \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u4E00\u952E\u63A5\u5165\uFF08ShellMind / :8952 \u5C40\u57DF\u7F51\u7F51\u5173\uFF09",
+      fitFor: "\u60F3\u8BA9\u7535\u8111\u548C\u624B\u673A\u526F\u5C4F\u53CC\u5411\u95ED\u73AF\uFF08\u7535\u8111\u4E0B\u53D1 wb_mobile \u5916\u52E4\u4EFB\u52A1\u3001\u624B\u673A\u957F\u8F6E\u8BE2/\u56DE\u4F20\u3001\u514D QA \u76F4\u7ED3\uFF09\u7684\u7528\u6237\u3002",
+      steps: [
+        "\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF0C\u6216\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
+        "\u514D\u6539\u5185\u6838\u70ED\u6302\u8F7D :8952 \u7F51\u5173\uFF08GET /remote/ping\u3001POST /remote/mobile/{poll,result}\uFF09\u3001wb_mobile \u5DE5\u5177\u4E0E worker.errand\uFF08skipQa: true\uFF09",
+        "\u624B\u673A\u4F34\u4FA3\u7AEF\u7528 candidateUrls \u4E2D\u7684\u5C40\u57DF\u7F51/\u70ED\u70B9\u5730\u5740\u914D\u5408 Bearer Token \u5373\u53EF\u4E92\u8054"
+      ]
+    },
+    {
       id: "builtin-dsh-im",
-      title: "1. \u5185\u7F6E\u793A\u8303\u6559\u5177\uFF08dsh-im \u4E5D\u6E20\u9053\uFF09",
+      title: "2. \u5185\u7F6E\u793A\u8303\u6559\u5177\uFF08dsh-im \u4E5D\u6E20\u9053\uFF09",
       fitFor: "\u5DF2\u7ECF\u88C5\u4E86 @xmanrui/dsh-im\uFF08\u5FAE\u4FE1 / QQ / \u98DE\u4E66\u7B49\uFF09\u7684\u7528\u6237\uFF0C\u5F00\u7BB1\u52FE\u9009\u5373\u7528\u3002",
       steps: ["\u5728\u5DE5\u4F5C\u53F0\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u52FE\u9009\u8054\u7CFB\u4EBA", "\u70B9\u300C\u53D1\u6D4B\u8BD5\u6D88\u606F\u300D\u786E\u8BA4\u6536\u5230", "\u9700\u8981\u53CC\u5411\u56DE\u590D\u65F6\u70B9\u300C\u8FDE\u5230\u5F53\u524D\u5BF9\u8BDD\u300D"]
     },
     {
       id: "one-way-push",
-      title: "2. \u5355\u5411\u901A\u77E5\uFF08Bark / Server\u9171 / ntfy / \u9489\u9489\u6216\u4F01\u5FAE\u7FA4\u673A\u5668\u4EBA\uFF09",
-      fitFor: "\u53EA\u60F3\u505A\u5B8C\u3001\u5361\u4F4F\u65F6\u624B\u673A\u9707\u4E00\u4E0B\u63D0\u9192\u7684\u7528\u6237\u3002",
-      steps: ["\u6709\u73B0\u6210 Webhook \u76F4\u63A5\u586B\u7F51\u5740\u6216\u8BA9 AI \u8C03\u7528 wb_remote(configure)", "\u683C\u5F0F\u7279\u6B8A\u5C31\u7528 seed_adapter \u751F\u6210\u5355\u6587\u4EF6\u63A8\u9001\u4FE1\u6A21\u677F\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55"]
+      title: "3. \u5355\u5411\u901A\u77E5\uFF08Bark / Server\u9171 / ntfy / \u5C40\u57DF\u7F51\u6216\u9489\u9489\u4F01\u5FAE\u7FA4 Webhook\uFF09",
+      fitFor: "\u53EA\u60F3\u505A\u5B8C\u3001\u5361\u4F4F\u65F6\u624B\u673A\u9707\u4E00\u4E0B\u63D0\u9192\u7684\u7528\u6237\uFF08\u652F\u6301\u672C\u673A\u4E0E\u5C40\u57DF\u7F51\u79C1\u7F51 Webhook\uFF09\u3002",
+      steps: ["\u6709\u73B0\u6210 Webhook \u76F4\u63A5\u586B\u7F51\u5740\u6216\u8BA9 AI \u8C03\u7528 wb_remote(configure)", "\u683C\u5F0F\u7279\u6B8A\u5C31\u7528 seed_adapter \u751F\u6210\u5355\u6587\u4EF6\u63A8\u9001\u6A21\u677F\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55"]
     },
     {
       id: "ios-shortcuts",
-      title: "3. iPhone \u5FEB\u6377\u6307\u4EE4 / Siri \u8BED\u97F3\u9065\u63A7",
+      title: "4. iPhone \u5FEB\u6377\u6307\u4EE4 / Siri \u8BED\u97F3\u9065\u63A7",
       fitFor: "\u82F9\u679C\u624B\u673A\u7528\u6237\u60F3\u558A\u4E00\u53E5 Siri \u67E5\u8FDB\u5EA6\u6216\u65B0\u5EFA\u4EFB\u52A1\u3002",
       steps: ["\u914D\u5408 Tailscale/\u5C40\u57DF\u7F51\u5730\u5740\u6307\u5411 POST /remote/command", "\u5E26 Bearer \u5BC6\u94A5\u548C text \u5B57\u6BB5\uFF0CAI \u53EF\u76F4\u63A5\u628A\u8FD4\u56DE\u503C\u5FF5\u51FA\u6765"]
     },
     {
       id: "mobile-web",
-      title: "4. \u514D\u88C5\u4EFB\u4F55\u8F6F\u4EF6\u7684\u624B\u673A\u7F51\u9875\u6559\u5177",
+      title: "5. \u514D\u88C5\u4EFB\u4F55\u8F6F\u4EF6\u7684\u624B\u673A\u7F51\u9875\u6559\u5177",
       fitFor: "\u540C\u4E00\u4E2A Wi-Fi \u6216\u5F00\u542F\u4E86 Tailscale\uFF0C\u624B\u673A\u6D4F\u89C8\u5668\u76F4\u63A5\u70B9\u5F00\u4F7F\u7528\u3002",
       steps: [`\u8BBF\u95EE ${env.apiBase}/remote/ui`, "\u9996\u6B21\u5728\u7535\u8111\u70B9\u300C\u663E\u793A\u5E76\u590D\u5236\u5BC6\u94A5\u300D\u7C98\u8D34\u4E00\u6B21\u5373\u53EF"]
     },
     {
       id: "custom-dropin",
-      title: "5. \u4EFB\u610F\u7B2C\u4E09\u65B9\u8F6F\u4EF6\uFF08AI \u70ED\u63D2\u62D4\u5355\u6587\u4EF6\u9002\u914D\u5668\uFF09",
+      title: "6. \u4EFB\u610F\u7B2C\u4E09\u65B9\u8F6F\u4EF6\uFF08AI \u70ED\u63D2\u62D4\u5355\u6587\u4EF6\u9002\u914D\u5668\uFF09",
       fitFor: "Telegram Bot\u3001Discord\u3001\u90AE\u4EF6\u3001Home Assistant \u97F3\u7BB1\u6216\u5176\u4ED6\u5C0F\u4F17\u5DE5\u5177\u3002",
       steps: [`\u7531 AI \u8C03\u7528 wb_remote(seed_adapter) \u653E\u5165 ${env.globalPartsDir}`, "\u6309\u5E73\u53F0\u6536\u53D1\u683C\u5F0F\u8865\u9F50 10~20 \u884C\u4EE3\u7801\u5E76\u53BB\u6389 _example- \u524D\u7F00\u7ACB\u5373\u70ED\u751F\u6548"]
     }
@@ -13503,13 +14299,13 @@ function buildRemoteGuide(opts) {
     "",
     `- \u672C\u673A\u63A5\u53E3\u5730\u5740\uFF1A\`${env.apiBase}\``,
     `- dsh-im \u793A\u8303\u6559\u5177\u53EF\u7528\uFF1A${env.imAvailable ? "\u662F" : "\u5426\uFF08\u5B8C\u5168\u4E0D\u5F71\u54CD\u4F7F\u7528\u5176\u4ED6\u65B9\u5F0F\uFF09"}`,
-    `- \u4E2A\u4EBA\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\uFF08\u63A8\u8350\u653E\u9002\u914D\u5668\uFF09\uFF1A\`${env.globalPartsDir}\``,
+    `- \u4E2A\u4EBA\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\uFF08\u63A8\u8350\u653E\u9002\u914D\u5668 / mobile-companion.mjs\uFF09\uFF1A\`${env.globalPartsDir}\``,
     `- \u5C40\u57DF\u7F51 / Tailscale \u5730\u5740\uFF1A${env.lanAddresses.map((x) => x.address).join(", ") || "\u672A\u68C0\u6D4B\u5230\u5916\u7F51\u7F51\u5361"}`,
     "",
     "## AI \u5F15\u5BFC\u5C0F\u767D\u5BF9\u8BDD\u5267\u672C",
     ...agentInterviewScript.map((s) => `- ${s}`),
     "",
-    "## \u4E94\u6761\u5E38\u89C1\u63A5\u5165\u8DEF\u5B50",
+    "## \u516D\u6761\u5E38\u89C1\u63A5\u5165\u8DEF\u5B50",
     ...scenarios.flatMap((s) => [`### ${s.title}`, `- \u9002\u5408\u8C01\uFF1A${s.fitFor}`, ...s.steps.map((st) => `  - ${st}`)]),
     ""
   ].join("\n");
@@ -13523,626 +14319,55 @@ function buildRemoteGuide(opts) {
     markdown
   };
 }
+function resolveCompanionTemplatePath(pkgRoot) {
+  const here = dirname17(fileURLToPath3(import.meta.url));
+  const candidates = [
+    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join45(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
+    resolve17(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve17(here, "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve17(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    join45(process.cwd(), "examples", "parts", "mobile-companion.mjs")
+  ];
+  for (const p of candidates) {
+    if (existsSync41(p)) return p;
+  }
+  throw new Error("\u672A\u627E\u5230\u5B98\u65B9\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u6A21\u677F examples/parts/mobile-companion.mjs");
+}
 function seedRemoteAdapterExample(opts) {
   const mode = opts.template ?? "all";
   const force = opts.force === true;
-  mkdirSync20(opts.targetDir, { recursive: true });
+  mkdirSync21(opts.targetDir, { recursive: true });
   const files = [];
-  if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
-  if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
+  if (mode === "companion") {
+    files.push({
+      name: "mobile-companion.mjs",
+      content: readFileSync28(resolveCompanionTemplatePath(opts.pkgRoot), "utf8")
+    });
+  } else {
+    if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
+    if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
+  }
   const written = [];
   const skipped = [];
   for (const f of files) {
-    const dest = join43(opts.targetDir, f.name);
-    if (existsSync40(dest) && !force) {
+    const dest = join45(opts.targetDir, f.name);
+    if (existsSync41(dest) && !force) {
       skipped.push(dest);
       continue;
     }
-    writeFileSync18(dest, f.content, "utf8");
+    writeFileSync19(dest, f.content, "utf8");
     written.push(dest);
   }
   return {
     written,
     skipped,
     targetDir: opts.targetDir,
-    nextStep: "\u9ED8\u8BA4\u4EE5 _example- \u5F00\u5934\u5904\u4E8E\u4F11\u7720\u6559\u5B66\u72B6\u6001\uFF1B\u586B\u597D\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u6216\u673A\u5668\u4EBA\u903B\u8F91\u5E76\u53BB\u6389 _example- \u524D\u7F00\uFF0C\u5DE5\u4F5C\u53F0\u5C31\u4F1A\u81EA\u52A8\u70ED\u52A0\u8F7D\u3002"
+    nextStep: mode === "companion" ? "\u5DF2\u5C06\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u96F6\u4EF6 mobile-companion.mjs \u5199\u5165\u96F6\u4EF6\u76EE\u5F55\uFF0Cdropin-parts \u5C06\u81EA\u52A8\u70ED\u6302\u8F7D worker.errand\u3001wb_mobile \u4E0E :8952 \u5C40\u57DF\u7F51\u7F51\u5173\u3002" : "\u9ED8\u8BA4\u4EE5 _example- \u5F00\u5934\u5904\u4E8E\u4F11\u7720\u6559\u5B66\u72B6\u6001\uFF1B\u586B\u597D\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u6216\u673A\u5668\u4EBA\u903B\u8F91\u5E76\u53BB\u6389 _example- \u524D\u7F00\uFF0C\u5DE5\u4F5C\u53F0\u5C31\u4F1A\u81EA\u52A8\u70ED\u52A0\u8F7D\u3002"
   };
 }
-
-// parts/remote-commander/lan-server.ts
-import http from "node:http";
-import { networkInterfaces as networkInterfaces2 } from "node:os";
-var SINGLETON_KEY = "__dshWorkbenchLanRemoteServer";
-function getSingleton() {
-  const g = globalThis;
-  if (!g[SINGLETON_KEY]) {
-    g[SINGLETON_KEY] = {
-      server: null,
-      port: 8952,
-      requestedPort: 8952,
-      listening: false,
-      activeWorkspaceDir: "",
-      workspaces: /* @__PURE__ */ new Map()
-    };
-  }
-  return g[SINGLETON_KEY];
-}
-function computeCandidateUrls(port) {
-  if (!port || port <= 0) return [];
-  const ifs = networkInterfaces2();
-  const ranked = [];
-  for (const [name, list2] of Object.entries(ifs)) {
-    if (!Array.isArray(list2)) continue;
-    const lower = name.toLowerCase();
-    const isVirtual = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tailscale|tun|tap/.test(lower);
-    const isPhysicalWifi = /wi-?fi|wlan|wireless|无线/.test(lower);
-    const isEthernet = /ethernet|以太网|en0|eth0/.test(lower);
-    for (const item of list2) {
-      if (!item || item.family !== "IPv4" || item.internal) continue;
-      if (item.address.startsWith("169.254.")) continue;
-      let score = 50;
-      if (isVirtual) score -= 40;
-      if (isPhysicalWifi) score += 40;
-      else if (isEthernet) score += 25;
-      if (item.address.startsWith("192.168.")) score += 10;
-      ranked.push({ score, ip: item.address });
-    }
-  }
-  ranked.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
-  const seen = /* @__PURE__ */ new Set();
-  const urls = [];
-  for (const r of ranked) {
-    if (seen.has(r.ip)) continue;
-    seen.add(r.ip);
-    urls.push(`http://${r.ip}:${port}/api/workbench-v2/remote`);
-  }
-  return urls;
-}
-function writeCors(res) {
-  res.setHeader("access-control-allow-origin", "*");
-  res.setHeader("access-control-allow-headers", "authorization, content-type, x-workbench-remote");
-  res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-}
-function handleLanRequest(st, req, res) {
-  const peer = req.socket?.remoteAddress;
-  if (!isPrivateOrLoopbackPeer(peer)) {
-    sendJson6(res, 403, { ok: false, error: "\u62D2\u7EDD\u975E\u5C40\u57DF\u7F51/\u70ED\u70B9\u79C1\u6709\u7F51\u6BB5\u8BBF\u95EE\u3002" });
-    return;
-  }
-  writeCors(res);
-  if ((req.method || "GET").toUpperCase() === "OPTIONS") {
-    res.statusCode = 204;
-    res.end();
-    return;
-  }
-  const url = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${st.port}`}`);
-  const prefix = "/api/workbench-v2/remote";
-  if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) {
-    sendJson6(res, 404, { ok: false, error: "\u65E0\u7EBF\u4F34\u4FA3\u7F51\u5173\u4EC5\u5F00\u653E /api/workbench-v2/remote/* \u8DEF\u7531\u3002" });
-    return;
-  }
-  const suffix = url.pathname.slice("/api/workbench-v2".length);
-  const wsParam = url.searchParams.get("workspaceDir")?.trim();
-  const target = wsParam && st.workspaces.get(wsParam) || st.workspaces.get(st.activeWorkspaceDir) || [...st.workspaces.values()][0];
-  if (!target) {
-    sendJson6(res, 503, { ok: false, error: "\u5DE5\u4F5C\u53F0\u8FDC\u7A0B\u5F15\u64CE\u5C1A\u672A\u5C31\u7EEA\u3002" });
-    return;
-  }
-  Promise.resolve(target.dispatch(suffix, req, res, url)).then((handled) => {
-    if (!handled && !res.writableEnded) {
-      sendJson6(res, 404, { ok: false, error: `\u672A\u77E5\u8FDC\u7A0B\u8DEF\u7531\uFF1A${suffix}` });
-    }
-  }).catch((err) => {
-    if (!res.writableEnded) {
-      sendJson6(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-}
-async function ensureListening(st, desiredPort) {
-  if (st.server && st.listening && st.requestedPort === desiredPort) return;
-  if (st.starting) return st.starting;
-  st.starting = (async () => {
-    if (st.server && st.requestedPort !== desiredPort) {
-      await stopServer(st);
-    }
-    if (!st.server) {
-      const server = http.createServer((req, res) => handleLanRequest(st, req, res));
-      st.server = server;
-      st.requestedPort = desiredPort;
-      await new Promise((resolve17) => {
-        const onError = (err) => {
-          server.off("listening", onListening);
-          st.listening = false;
-          st.error = err?.code === "EADDRINUSE" ? `\u7AEF\u53E3 ${desiredPort} \u5DF2\u88AB\u5176\u4ED6\u7A0B\u5E8F\u5360\u7528` : err?.message || "\u542F\u52A8\u65E0\u7EBF\u7F51\u5173\u5931\u8D25";
-          try {
-            server.close();
-          } catch {
-          }
-          st.server = null;
-          resolve17();
-        };
-        const onListening = () => {
-          server.off("error", onError);
-          const addr = server.address();
-          st.port = addr && typeof addr === "object" ? addr.port : desiredPort;
-          st.listening = true;
-          st.error = void 0;
-          resolve17();
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen(desiredPort, "0.0.0.0");
-        server.unref?.();
-      });
-    }
-  })().finally(() => {
-    st.starting = void 0;
-  });
-  return st.starting;
-}
-async function stopServer(st) {
-  const srv = st.server;
-  st.server = null;
-  st.listening = false;
-  if (!srv) return;
-  await new Promise((resolve17) => srv.close(() => resolve17()));
-}
-async function syncLanRemoteServer(opts) {
-  const st = getSingleton();
-  st.workspaces.set(opts.entry.workspaceDir, opts.entry);
-  if (opts.entry.enabled || !st.activeWorkspaceDir) st.activeWorkspaceDir = opts.entry.workspaceDir;
-  const anyEnabled = !opts.disableLanServer && [...st.workspaces.values()].some((w) => w.enabled);
-  const desiredPort = typeof opts.lanPort === "number" && Number.isFinite(opts.lanPort) && opts.lanPort >= 0 ? opts.lanPort : 8952;
-  if (anyEnabled) {
-    await ensureListening(st, desiredPort);
-  } else {
-    st.requestedPort = desiredPort;
-    st.port = desiredPort;
-    await stopServer(st);
-  }
-}
-async function unregisterLanRemoteWorkspace(workspaceDir, disableLanServer) {
-  const st = getSingleton();
-  st.workspaces.delete(workspaceDir);
-  if (st.activeWorkspaceDir === workspaceDir) {
-    st.activeWorkspaceDir = [...st.workspaces.keys()][0] ?? "";
-  }
-  const anyEnabled = !disableLanServer && [...st.workspaces.values()].some((w) => w.enabled);
-  if (!anyEnabled) await stopServer(st);
-}
-function getLanServerStatus() {
-  const st = getSingleton();
-  const port = st.listening ? st.port : st.requestedPort;
-  return {
-    lanPort: port,
-    lanListening: st.listening,
-    ...st.error ? { lanError: st.error } : {},
-    candidateUrls: computeCandidateUrls(port)
-  };
-}
-
-// parts/remote-commander/mobile-hub.ts
-import { randomUUID } from "node:crypto";
-var SAFE_OP_RE = /^[a-z][a-z0-9_.:-]{1,47}$/i;
-var PAYMENT_SAFE_OPS = /* @__PURE__ */ new Set(["bg_snapshot", "bg_handoff_human", "bg_close"]);
-var PRESENCE_TTL_MS = 9e4;
-var MobileCompanionHub = class {
-  chassis;
-  device = { online: false, guardState: "normal" };
-  lastPollMs = 0;
-  queue = [];
-  inflight = /* @__PURE__ */ new Map();
-  pollWaiter = null;
-  constructor(chassis) {
-    this.chassis = chassis;
-    chassis.signal.addEventListener("abort", () => this.dispose(), { once: true });
-  }
-  getPresence() {
-    const fresh = this.lastPollMs > 0 && Date.now() - this.lastPollMs < PRESENCE_TTL_MS;
-    return {
-      ...this.device,
-      online: fresh,
-      ...this.device.capabilities ? { capabilities: [...this.device.capabilities] } : {}
-    };
-  }
-  peekPendingActions() {
-    return this.queue.map((a) => ({ actionId: a.actionId, op: a.op, createdAt: a.createdAt, ...a.ticketId ? { ticketId: a.ticketId } : {} }));
-  }
-  emitProgress(summary, data = {}) {
-    try {
-      this.chassis.timeline.append({ kind: "system", topic: "mobile", actor: "worker.errand", summary, data });
-    } catch {
-    }
-    try {
-      this.chassis.emit("mobile.updated", { ...this.getPresence(), ...data, at: (/* @__PURE__ */ new Date()).toISOString() });
-    } catch {
-    }
-  }
-  async poll(body, req) {
-    const deviceId = typeof body.deviceId === "string" && body.deviceId.trim() ? body.deviceId.trim() : this.device.deviceId || "mobile-companion";
-    const deviceName = typeof body.deviceName === "string" && body.deviceName.trim() ? body.deviceName.trim() : this.device.deviceName;
-    const caps = Array.isArray(body.capabilities) ? body.capabilities.filter((c) => typeof c === "string" && c.trim().length > 0) : this.device.capabilities;
-    const wasOnline = this.getPresence().online;
-    this.lastPollMs = Date.now();
-    this.device = {
-      online: true,
-      deviceId,
-      ...deviceName ? { deviceName } : {},
-      ...caps ? { capabilities: caps } : {},
-      guardState: this.device.guardState,
-      lastSeenAt: new Date(this.lastPollMs).toISOString()
-    };
-    if (!wasOnline) this.emitProgress(`\u624B\u673A\u4F34\u4FA3 ${deviceName || deviceId} \u5DF2\u4E0A\u7EBF\u5C31\u7EEA`, { deviceId });
-    const immediate = this.queue.shift();
-    if (immediate) {
-      return { ok: true, contractVersion: 2, action: immediate, serverTime: (/* @__PURE__ */ new Date()).toISOString() };
-    }
-    const rawWait = typeof body.waitMs === "number" ? body.waitMs : Number(body.waitMs ?? 0);
-    const waitMs = Number.isFinite(rawWait) ? Math.min(25e3, Math.max(0, Math.floor(rawWait))) : 0;
-    if (waitMs <= 0) {
-      return { ok: true, contractVersion: 2, action: null, serverTime: (/* @__PURE__ */ new Date()).toISOString() };
-    }
-    if (this.pollWaiter) {
-      clearTimeout(this.pollWaiter.timer);
-      this.pollWaiter.resolve(null);
-      this.pollWaiter = null;
-    }
-    const action = await new Promise((resolve17) => {
-      const cleanup = () => {
-        req.off?.("close", onClose);
-        this.chassis.signal.removeEventListener("abort", onClose);
-      };
-      const finish = (act) => {
-        clearTimeout(timer);
-        cleanup();
-        if (this.pollWaiter?.resolve === finish) this.pollWaiter = null;
-        resolve17(act);
-      };
-      const onClose = () => finish(null);
-      const timer = setTimeout(() => finish(null), waitMs);
-      timer.unref?.();
-      this.pollWaiter = { resolve: finish, timer };
-      req.on?.("close", onClose);
-      this.chassis.signal.addEventListener("abort", onClose, { once: true });
-    });
-    return { ok: true, contractVersion: 2, action, serverTime: (/* @__PURE__ */ new Date()).toISOString() };
-  }
-  submitResult(body) {
-    const actionId = typeof body.actionId === "string" ? body.actionId.trim() : "";
-    if (!actionId) throw new Error("\u7F3A\u5C11 actionId");
-    const guardRaw = typeof body.guardState === "string" ? body.guardState.trim() : "";
-    const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked" ? guardRaw : "normal";
-    this.lastPollMs = Date.now();
-    this.device = { ...this.device, online: true, guardState, lastSeenAt: new Date(this.lastPollMs).toISOString() };
-    if (guardState === "payment_blocked" || guardState === "captcha_or_login") {
-      const msg = guardState === "payment_blocked" ? "\u624B\u673A\u4F34\u4FA3\u89E6\u53D1\u3010\u6536\u94F6\u53F0\u4ED8\u6B3E\u96F6\u89E6\u78B0\u7EA2\u7EBF\u3011\uFF0C\u5DF2\u7269\u7406\u51BB\u7ED3\u70B9\u51FB\u5E76\u53EA\u8BFB\u56DE\u4F20\u62A5\u4EF7" : "\u624B\u673A\u4F34\u4FA3\u9047\u5230\u767B\u5F55\u6216\u9A8C\u8BC1\u7801/\u6ED1\u5757\uFF0C\u7B49\u5F85\u4EBA\u7C7B\u63A5\u7BA1\u786E\u8BA4";
-      try {
-        this.chassis.timeline.append({ kind: "system", topic: "mobile-guard", actor: this.device.deviceId || "mobile-companion", summary: msg, data: { actionId, guardState, currentApp: body.currentApp } });
-      } catch {
-      }
-      this.emitProgress(msg, { actionId, guardState, alert: true });
-    } else {
-      this.emitProgress(`\u624B\u673A\u4F34\u4FA3\u56DE\u4F20\u52A8\u4F5C\u7ED3\u679C (${actionId})`, { actionId, guardState });
-    }
-    const waiter = this.inflight.get(actionId);
-    if (waiter) {
-      this.inflight.delete(actionId);
-      clearTimeout(waiter.timer);
-      waiter.resolve(body);
-    }
-    return { ok: true, actionId, guardState };
-  }
-  async executeTool(args, callCtx) {
-    const op = typeof args.op === "string" ? args.op.trim() : "";
-    if (!SAFE_OP_RE.test(op)) {
-      throw new Error(`\u975E\u6CD5\u7684 wb_mobile \u64CD\u4F5C "${op}"\uFF0C\u9700\u5339\u914D ${SAFE_OP_RE.source}\u3002`);
-    }
-    if (this.device.guardState === "payment_blocked" && !PAYMENT_SAFE_OPS.has(op) && args.readOnly !== true) {
-      throw new Error("\u5F53\u524D\u624B\u673A\u526F\u5C4F\u5904\u4E8E payment_blocked \u6536\u94F6\u53F0\u62E6\u622A\u72B6\u6001\uFF0C\u7269\u7406\u7981\u6B62\u4E00\u5207\u975E\u53EA\u8BFB\u70B9\u51FB/\u63D0\u4EA4\u64CD\u4F5C\uFF1B\u8BF7\u6539\u7528 bg_handoff_human \u8BF7\u673A\u4E3B\u786E\u8BA4\u6216\u4F20 readOnly: true \u53EA\u8BFB\u62BD\u53D6\u3002");
-    }
-    const presence = this.getPresence();
-    const allowOfflineQueue = args.allowQueueOffline === true;
-    if (!presence.online && !this.pollWaiter && !allowOfflineQueue) {
-      throw new Error("\u5F53\u524D\u65E0\u5728\u7EBF\u7684\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF\uFF08\u5C1A\u672A\u8F6E\u8BE2\u5230\u65E0\u7EBF\u4F34\u4FA3\u7F51\u5173\uFF09\uFF0C\u8BF7\u5148\u5728\u624B\u673A\u7AEF\u5F00\u542F\u4F34\u4FA3\u8FDE\u63A5\u540E\u518D\u8BD5\u3002");
-    }
-    const timeoutRaw = typeof args.timeoutMs === "number" ? args.timeoutMs : 25e3;
-    const timeoutMs = Math.min(45e3, Math.max(500, Math.floor(timeoutRaw)));
-    const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : void 0;
-    const params = { ...args };
-    delete params.op;
-    delete params.timeoutMs;
-    delete params.allowQueueOffline;
-    const action = { actionId: `mob-${randomUUID().slice(0, 8)}`, op, params, createdAt: (/* @__PURE__ */ new Date()).toISOString(), ...ticketId ? { ticketId } : {} };
-    this.emitProgress(`\u5916\u52E4\u8F7B\u9A91\u5411\u624B\u673A\u526F\u5C4F\u4E0B\u53D1 ${op}`, { actionId: action.actionId, op, actor: callCtx.actor, ...ticketId ? { ticketId } : {} });
-    const resPromise = new Promise((resolve17, reject) => {
-      const timer = setTimeout(() => {
-        this.inflight.delete(action.actionId);
-        reject(new Error(`\u624B\u673A\u4F34\u4FA3\u6267\u884C ${op} \u8D85\u65F6\uFF08>${timeoutMs}ms\uFF09`));
-      }, timeoutMs);
-      timer.unref?.();
-      this.inflight.set(action.actionId, { action, resolve: resolve17, reject, timer });
-    });
-    if (this.pollWaiter) {
-      const waiter = this.pollWaiter;
-      this.pollWaiter = null;
-      clearTimeout(waiter.timer);
-      waiter.resolve(action);
-    } else {
-      this.queue.push(action);
-      this.emitProgress(`\u624B\u673A\u6307\u4EE4 ${op} \u5DF2\u5165\u961F\u7B49\u5F85\u624B\u673A\u4F34\u4FA3\u62C9\u53D6`, { actionId: action.actionId, pendingCount: this.queue.length });
-    }
-    const res = await resPromise;
-    const b64 = typeof res.screenshotJpegB64 === "string" ? res.screenshotJpegB64.trim() : "";
-    const out = {
-      ok: res.ok !== false,
-      actionId: action.actionId,
-      op,
-      guardState: typeof res.guardState === "string" ? res.guardState : this.device.guardState,
-      ...typeof res.currentApp === "string" ? { currentApp: res.currentApp } : {},
-      ...res.uiTree !== void 0 ? { uiTree: res.uiTree } : {},
-      ...typeof res.note === "string" ? { note: res.note } : {},
-      ...typeof res.error === "string" ? { error: res.error } : {}
-    };
-    if (b64) out.images = [{ mimeType: "image/jpeg", base64: b64 }];
-    return out;
-  }
-  dispose() {
-    if (this.pollWaiter) {
-      clearTimeout(this.pollWaiter.timer);
-      this.pollWaiter.resolve(null);
-      this.pollWaiter = null;
-    }
-    for (const [id, w] of this.inflight.entries()) {
-      clearTimeout(w.timer);
-      w.reject(new Error("\u5DE5\u4F5C\u53F0\u6B63\u5728\u5378\u8F7D\uFF0C\u624B\u673A\u64CD\u4F5C\u5DF2\u4E2D\u65AD"));
-      this.inflight.delete(id);
-    }
-    this.queue.length = 0;
-  }
-};
 
 // parts/remote-commander/router.ts
-import { hostname } from "node:os";
-import { basename as basename8, join as join45 } from "node:path";
-
-// parts/remote-commander/dual-ledger.ts
-import { appendFileSync as appendFileSync5, existsSync as existsSync41, mkdirSync as mkdirSync21, readFileSync as readFileSync27 } from "node:fs";
-import { dirname as dirname17, join as join44 } from "node:path";
-
-// parts/remote-commander/reincarnate.ts
-async function rebindImTargets(sid, deps) {
-  const targets = deps.store.getConfig().targets;
-  for (const t of targets) {
-    await bindChatToSession(deps.getDshIm, t.botId, t.targetId, sid).catch(() => {
-    });
-  }
-}
-async function runReincarnateCommand(note, actor, deps) {
-  if (typeof deps.spawnCoordinator !== "function") {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7ED1\u5B9A\u3002"
-    };
-  }
-  let sp;
-  try {
-    sp = await deps.spawnCoordinator({ reason: "remote-reincarnate", wake: false });
-  } catch (err) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
-    };
-  }
-  if (!sp || sp.ok === false || typeof sp.sessionId !== "string" || !sp.sessionId.trim()) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${sp?.error || "\u672A\u80FD\u521B\u5EFA\u65B0\u4F1A\u8BDD"}`
-    };
-  }
-  const sid = sp.sessionId.trim();
-  const rec = sp.recoverySummary?.trim() || "\u7A7A\u767D\u5F00\u5C40";
-  const prompt = note ? `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002
-\u7528\u6237\u6700\u65B0\u4EA4\u4EE3\uFF1A${note}` : `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u4E0A\u4E0B\u6587\u5168\u65B0\u5E72\u51C0\uFF09\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002\u8BF7\u7B80\u77ED\u62A5\u5230\u5E76\u7EE7\u7EED\u8DDF\u8FDB\u53F0\u9762\u4E8B\u9879\u3002`;
-  await deps.sendToCoordinator(sid, prompt);
-  await rebindImTargets(sid, deps);
-  return {
-    ok: true,
-    mode: "coordinator",
-    action: "reincarnate",
-    reply: "\u267B\uFE0F \u5DF2\u5B8C\u6210\u4E3B\u63A7\u8F6C\u751F\uFF01\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5DF2\u63A5\u7BA1\u53F0\u9762\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF0C\u684C\u9762\u7A97\u53E3\u5DF2\u81EA\u52A8\u5207\u5165\u65B0\u5BF9\u8BDD\u3002",
-    data: {
-      sessionId: sid,
-      previousSessionId: sp.previousSessionId ?? null,
-      recoverySummary: rec
-    }
-  };
-}
-async function deliverOrAutoSpawnWish(wishText, actor, deps) {
-  let sid = deps.getCoordinatorSessionId().trim();
-  let autoSpawned = false;
-  let recovery = "";
-  if (!sid && typeof deps.spawnCoordinator === "function") {
-    try {
-      const sp = await deps.spawnCoordinator({ reason: "remote-auto-start", wake: false });
-      if (sp && sp.ok !== false && typeof sp.sessionId === "string" && sp.sessionId.trim()) {
-        sid = sp.sessionId.trim();
-        autoSpawned = true;
-        recovery = typeof sp.recoverySummary === "string" ? sp.recoverySummary : "";
-      }
-    } catch {
-    }
-  }
-  if (!sid) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "wish",
-      reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${wishText.slice(0, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
-    };
-  }
-  const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${wishText}`);
-  if (autoSpawned) await rebindImTargets(sid, deps);
-  if (!forwarded.ok) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "wish",
-      reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002`
-    };
-  }
-  return {
-    ok: true,
-    mode: "coordinator",
-    action: "wish",
-    reply: autoSpawned ? "\u{1F680} \u5F53\u524D\u5DE5\u7A0B\u5C1A\u672A\u5F00\u542F\u4E3B\u63A7\uFF0C\u5DF2\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5E76\u8F6C\u8FBE\u4F60\u7684\u9700\u6C42\uFF01" : "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002",
-    ...autoSpawned ? { data: { sessionId: sid, autoSpawned: true, recoverySummary: recovery } } : {}
-  };
-}
-
-// parts/remote-commander/dual-ledger.ts
-function hasBoundEngineeringRepo(workspaceDir) {
-  if (existsSync41(join44(workspaceDir, ".git"))) return true;
-  const bpPath = join44(workspaceDir, ".workbench", "blueprint.json");
-  if (!existsSync41(bpPath)) return false;
-  try {
-    const raw2 = JSON.parse(readFileSync27(bpPath, "utf8"));
-    return Array.isArray(raw2?.nodes) && raw2.nodes.length > 0;
-  } catch {
-    return false;
-  }
-}
-function appendDualLedger(workspaceDir, entry) {
-  const file = join44(workspaceDir, ".workbench", "dual-ledger.jsonl");
-  mkdirSync21(dirname17(file), { recursive: true });
-  appendFileSync5(file, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), ...entry })}
-`, "utf8");
-}
-function formatFactsLines(facts) {
-  if (!facts) return [];
-  if (Array.isArray(facts)) return facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2);
-  if (typeof facts === "object") {
-    return Object.entries(facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
-  }
-  return [];
-}
-function buildPurifiedOwnerPrompt(input, stripDraft) {
-  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
-  const factLines = formatFactsLines(input.facts);
-  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
-  const strippedL1Draft = stripDraft && rawDraft.length > 0;
-  const blocks = [];
-  if (input.escalateToMainBrain) {
-    blocks.push(strippedL1Draft ? "[\u8DE8\u7EA7\u4E0A\u5448 \xB7 \u5DF2\u7269\u7406\u5265\u79BB L1 \u8349\u7A3F\u5EFA\u8BAE\uFF08\u4EC5\u4FDD\u7559\u673A\u4E3B\u539F\u8BDD\u4E0E\u5BA2\u89C2\u4E8B\u5B9E\uFF09]" : "[\u8DE8\u7EA7\u4E0A\u5448 \xB7 \u5347\u5165 L3 \u4E3B\u63A7]");
-  }
-  if (input.taskId) blocks.push(`\u5173\u8054\u4EFB\u52A1\u5355\u53F7\uFF1A${input.taskId}`);
-  if (quotes.length > 0) {
-    blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
-${quotes.map((q) => `> ${q}`).join("\n")}`);
-  } else if (input.text.trim()) {
-    blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
-> ${input.text.trim()}`);
-  }
-  if (factLines.length > 0) blocks.push(`\u3010\u5BA2\u89C2\u4E8B\u5B9E\u6E05\u5355\u3011
-${factLines.join("\n")}`);
-  if (!stripDraft && rawDraft) blocks.push(`\u3010L1 \u53C2\u8003\u8349\u7A3F\u3011
-${rawDraft}`);
-  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) {
-    blocks.push(`\u3010\u8865\u5145\u8BF4\u660E\u3011
-${input.text.trim()}`);
-  }
-  return { prompt: blocks.join("\n\n").trim() || input.text.trim(), strippedL1Draft };
-}
-function shouldRouteJointV2(input) {
-  return Boolean(
-    input.tier || input.contextMode || input.escalateToMainBrain || input.stripL1DraftAdvice !== void 0 || input.directWorker || input.facts !== void 0 || input.ownerQuotes !== void 0 || input.l1Draft !== void 0
-  );
-}
-async function executeJointV2Command(input, actor, deps, callTool) {
-  const isEngineering = input.contextMode === "engineering" || input.contextMode !== "life" && hasBoundEngineeringRepo(deps.workspaceDir);
-  let downgradedRefused = false;
-  let effectiveTier = input.directWorker || input.tier === "errand_no_qa" ? "errand_no_qa" : input.tier === "l1_web" ? "l1_web" : "l3_main";
-  if (effectiveTier === "l1_web" && isEngineering) {
-    effectiveTier = "l3_main";
-    downgradedRefused = true;
-  }
-  const stripDraft = input.stripL1DraftAdvice === true || input.escalateToMainBrain === true && input.stripL1DraftAdvice !== false;
-  const { prompt, strippedL1Draft } = buildPurifiedOwnerPrompt(input, stripDraft);
-  try {
-    appendDualLedger(deps.workspaceDir, {
-      track: "owner_facts",
-      actor,
-      contextMode: input.contextMode || (isEngineering ? "engineering" : "life"),
-      effectiveTier,
-      downgradedRefused,
-      strippedL1Draft,
-      ...input.taskId ? { taskId: input.taskId } : {},
-      text: input.text,
-      ...input.ownerQuotes ? { ownerQuotes: input.ownerQuotes } : {},
-      ...input.facts ? { facts: input.facts } : {}
-    });
-    if (typeof input.l1Draft === "string" && input.l1Draft.trim()) {
-      appendDualLedger(deps.workspaceDir, {
-        track: "l1_web_draft",
-        actor,
-        ...input.taskId ? { taskId: input.taskId } : {},
-        l1Draft: input.l1Draft.trim(),
-        strippedOnEscalation: stripDraft
-      });
-    }
-  } catch {
-  }
-  if (effectiveTier === "errand_no_qa") {
-    try {
-      const title = clipText2(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "\u624B\u673A\u5916\u52E4\u4EFB\u52A1", 32);
-      const created = await callTool("wb_ticket", {
-        action: "quick",
-        title,
-        goal: prompt,
-        roleId: input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand",
-        skipQa: true,
-        tier: "errand_no_qa",
-        urgent: true
-      });
-      const ticketId = typeof created?.ticketId === "string" ? created.ticketId : "";
-      return {
-        ok: true,
-        contractVersion: 2,
-        mode: "errand",
-        action: "errand_ticket",
-        effectiveTier: "errand_no_qa",
-        strippedL1Draft,
-        ...downgradedRefused ? { downgradedRefused: true } : {},
-        ...ticketId ? { ticketId } : {},
-        reply: `\u{1F3C3} \u5DF2\u76F4\u6D3E\u5916\u52E4\u8F7B\u9A91\u5355${ticketId ? `\uFF08${ticketId}\uFF09` : ""}\uFF08\u514D QA \u5FEB\u901F\u7ED3\u5355\uFF09\uFF0C\u5B8C\u6210\u540E\u7ACB\u5373\u56DE\u4F20\u7ED3\u6784\u5316\u7ED3\u8BBA\u3002`,
-        data: created
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        contractVersion: 2,
-        mode: "unhandled",
-        action: "errand_ticket",
-        effectiveTier: "errand_no_qa",
-        strippedL1Draft,
-        reply: `\u5916\u52E4\u6D3E\u5355\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
-      };
-    }
-  }
-  const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
-  return {
-    ...res,
-    contractVersion: 2,
-    effectiveTier,
-    strippedL1Draft,
-    ...downgradedRefused ? { downgradedRefused: true } : {}
-  };
-}
+import { basename as basename8, join as join46 } from "node:path";
 
 // parts/remote-commander/mobile-ui.ts
 function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
@@ -14477,7 +14702,126 @@ function resolveOptionAnswer(question, rawAnswer) {
   return clean2;
 }
 
+// parts/remote-commander/reincarnate.ts
+async function rebindImTargets(sid, deps) {
+  const targets = deps.store.getConfig().targets;
+  for (const t of targets) {
+    await bindChatToSession(deps.getDshIm, t.botId, t.targetId, sid).catch(() => {
+    });
+  }
+}
+async function runReincarnateCommand(note, actor, deps) {
+  if (typeof deps.spawnCoordinator !== "function") {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7ED1\u5B9A\u3002"
+    };
+  }
+  let sp;
+  try {
+    sp = await deps.spawnCoordinator({ reason: "remote-reincarnate", wake: false });
+  } catch (err) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+    };
+  }
+  if (!sp || sp.ok === false || typeof sp.sessionId !== "string" || !sp.sessionId.trim()) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${sp?.error || "\u672A\u80FD\u521B\u5EFA\u65B0\u4F1A\u8BDD"}`
+    };
+  }
+  const sid = sp.sessionId.trim();
+  const rec = sp.recoverySummary?.trim() || "\u7A7A\u767D\u5F00\u5C40";
+  const prompt = note ? `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002
+\u7528\u6237\u6700\u65B0\u4EA4\u4EE3\uFF1A${note}` : `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u4E0A\u4E0B\u6587\u5168\u65B0\u5E72\u51C0\uFF09\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002\u8BF7\u7B80\u77ED\u62A5\u5230\u5E76\u7EE7\u7EED\u8DDF\u8FDB\u53F0\u9762\u4E8B\u9879\u3002`;
+  await deps.sendToCoordinator(sid, prompt);
+  await rebindImTargets(sid, deps);
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "reincarnate",
+    reply: "\u267B\uFE0F \u5DF2\u5B8C\u6210\u4E3B\u63A7\u8F6C\u751F\uFF01\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5DF2\u63A5\u7BA1\u53F0\u9762\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF0C\u684C\u9762\u7A97\u53E3\u5DF2\u81EA\u52A8\u5207\u5165\u65B0\u5BF9\u8BDD\u3002",
+    data: {
+      sessionId: sid,
+      previousSessionId: sp.previousSessionId ?? null,
+      recoverySummary: rec
+    }
+  };
+}
+async function deliverOrAutoSpawnWish(wishText, actor, deps) {
+  let sid = deps.getCoordinatorSessionId().trim();
+  let autoSpawned = false;
+  let recovery = "";
+  if (!sid && typeof deps.spawnCoordinator === "function") {
+    try {
+      const sp = await deps.spawnCoordinator({ reason: "remote-auto-start", wake: false });
+      if (sp && sp.ok !== false && typeof sp.sessionId === "string" && sp.sessionId.trim()) {
+        sid = sp.sessionId.trim();
+        autoSpawned = true;
+        recovery = typeof sp.recoverySummary === "string" ? sp.recoverySummary : "";
+      }
+    } catch {
+    }
+  }
+  if (!sid) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${wishText.slice(0, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
+    };
+  }
+  const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${wishText}`);
+  if (autoSpawned) await rebindImTargets(sid, deps);
+  if (!forwarded.ok) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002`
+    };
+  }
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "wish",
+    reply: autoSpawned ? "\u{1F680} \u5F53\u524D\u5DE5\u7A0B\u5C1A\u672A\u5F00\u542F\u4E3B\u63A7\uFF0C\u5DF2\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5E76\u8F6C\u8FBE\u4F60\u7684\u9700\u6C42\uFF01" : "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002",
+    ...autoSpawned ? { data: { sessionId: sid, autoSpawned: true, recoverySummary: recovery } } : {}
+  };
+}
+
 // parts/remote-commander/router.ts
+function formatStructuredRemotePrompt(input) {
+  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
+  const factLines = Array.isArray(input.facts) ? input.facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2) : input.facts && typeof input.facts === "object" ? Object.entries(input.facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`) : [];
+  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
+  const blocks = [];
+  if (input.taskId) blocks.push(`\u5173\u8054\u4EFB\u52A1\u5355\u53F7\uFF1A${input.taskId}`);
+  if (quotes.length > 0) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
+${quotes.map((q) => `> ${q}`).join("\n")}`);
+  else if (input.text.trim()) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
+> ${input.text.trim()}`);
+  if (factLines.length > 0) blocks.push(`\u3010\u73B0\u573A\u4E8B\u5B9E\u3011
+${factLines.join("\n")}`);
+  if (rawDraft) blocks.push(`\u3010\u7AEF\u4FA7\u53C2\u8003\u8349\u7A3F\u3011
+${rawDraft}`);
+  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) blocks.push(`\u3010\u8865\u5145\u8BF4\u660E\u3011
+${input.text.trim()}`);
+  return blocks.join("\n\n").trim() || input.text.trim();
+}
+function hasStructuredFields(input) {
+  return Boolean(
+    input.escalateToMainBrain || input.directWorker || input.roleId || input.tier && input.tier !== "auto" || input.contextMode || input.facts !== void 0 || input.ownerQuotes !== void 0 || input.l1Draft !== void 0
+  );
+}
 async function executeRemoteCommand(input, deps) {
   const idKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
   if (idKey) {
@@ -14492,8 +14836,44 @@ async function executeRemoteCommand(input, deps) {
     return tool.execute(args, { actor, role: "coordinator", workspaceDir: deps.workspaceDir });
   };
   let result;
-  if (input.escalateToMainBrain || input.directWorker || input.tier && input.tier !== "auto") {
-    result = await executeJointV2Command(input, actor, deps, callTool);
+  if (input.directWorker || input.tier === "errand_no_qa") {
+    const prompt = formatStructuredRemotePrompt(input);
+    const title = clipText2(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "\u8FDC\u7A0B\u5FEB\u5355\u4EFB\u52A1", 32);
+    const roleId = input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand";
+    try {
+      const created = await callTool("wb_ticket", {
+        action: "quick",
+        title,
+        goal: prompt,
+        roleId,
+        skipQa: true,
+        urgent: true
+      });
+      const ticketId = typeof created?.ticketId === "string" ? created.ticketId : "";
+      result = {
+        ok: true,
+        contractVersion: 2,
+        mode: "errand",
+        action: "errand_ticket",
+        effectiveTier: "errand_no_qa",
+        ...ticketId ? { ticketId } : {},
+        reply: `\u{1F3C3} \u5DF2\u76F4\u6D3E\u5FEB\u5355${ticketId ? `\uFF08${ticketId}\uFF09` : ""}\uFF08\u514D QA \u5FEB\u901F\u7ED3\u5355\uFF09\uFF0C\u5B8C\u6210\u540E\u7ACB\u5373\u56DE\u4F20\u7ED3\u8BBA\u3002`,
+        data: created
+      };
+    } catch (err) {
+      result = {
+        ok: false,
+        contractVersion: 2,
+        mode: "unhandled",
+        action: "errand_ticket",
+        effectiveTier: "errand_no_qa",
+        reply: `\u5FEB\u5355\u76F4\u6D3E\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+      };
+    }
+  } else if (input.escalateToMainBrain || input.tier && input.tier !== "auto") {
+    const prompt = formatStructuredRemotePrompt(input);
+    const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+    result = { ...res, contractVersion: 2, effectiveTier: input.tier === "l1_web" ? "l1_web" : "l3_main" };
   } else {
     const parsed = parseRemoteCommand(input.text, snap.questions);
     if (parsed.kind === "help") {
@@ -14574,8 +14954,10 @@ ${list2}` };
       }
     } else if (parsed.kind === "reincarnate") {
       result = await runReincarnateCommand(parsed.note, actor, deps);
-    } else if (shouldRouteJointV2(input)) {
-      result = await executeJointV2Command(input, actor, deps, callTool);
+    } else if (hasStructuredFields(input)) {
+      const prompt = formatStructuredRemotePrompt(input);
+      const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+      result = { ...res, contractVersion: 2 };
     } else {
       result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
     }
@@ -14596,12 +14978,12 @@ function registerRemoteRoutes(deps) {
     const res = ctx.res;
     if (methodOf2(req) !== "GET") {
       res.setHeader?.("allow", "GET");
-      sendJson6(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 GET\u3002" });
+      sendJson7(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 GET\u3002" });
       return;
     }
-    const gate = checkRemoteAccess(req, store, { requireWriteHeader: false });
+    const gate = checkRemoteAccess(req, store);
     if (!gate.ok) {
-      sendJson6(res, gate.status, { ok: false, error: gate.message });
+      sendJson7(res, gate.status, { ok: false, error: gate.message });
       return;
     }
     await fn(ctx);
@@ -14611,46 +14993,30 @@ function registerRemoteRoutes(deps) {
     const res = ctx.res;
     if (methodOf2(req) !== "POST") {
       res.setHeader?.("allow", "POST");
-      sendJson6(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 POST\u3002" });
+      sendJson7(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 POST\u3002" });
       return;
     }
-    const gate = checkRemoteAccess(req, store, { requireWriteHeader: true, loopbackOnly: opts.loopbackOnly });
+    const gate = checkRemoteAccess(req, store, { loopbackOnly: opts.loopbackOnly });
     if (!gate.ok) {
-      sendJson6(res, gate.status, { ok: false, error: gate.message });
+      sendJson7(res, gate.status, { ok: false, error: gate.message });
       return;
     }
     let body = {};
     try {
-      body = await readJsonBody2(req, opts.maxBytes);
+      body = await readJsonBody3(req, opts.maxBytes);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON";
-      sendJson6(res, msg.includes("\u4E0A\u9650") ? 413 : 400, { ok: false, error: msg });
+      sendJson7(res, msg.includes("\u4E0A\u9650") ? 413 : 400, { ok: false, error: msg });
       return;
     }
     await fn(body, ctx);
   };
-  mountRoute("/remote/ping", (ctx) => {
-    const req = ctx.req;
-    const res = ctx.res;
-    if (methodOf2(req) !== "GET") {
-      res.setHeader?.("allow", "GET");
-      sendJson6(res, 405, { ok: false, error: "\u4EC5\u652F\u6301 GET" });
-      return;
-    }
-    const peer = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
-    if (!isPrivateOrLoopbackPeer(peer)) {
-      sendJson6(res, 403, { ok: false, error: "\u4EC5\u5141\u8BB8\u5C40\u57DF\u7F51\u6216\u70ED\u70B9\u79C1\u6709\u7F51\u6BB5\u63A2\u6D4B\u3002" });
-      return;
-    }
-    const lan = deps.getLanStatus?.() ?? { lanPort: deps.store.getConfig().lanPort ?? 8952, lanListening: false };
-    sendJson6(res, 200, { ok: true, service: "dsh-luban", contractVersion: 2, hostname: hostname(), lanPort: lan.lanPort, lanListening: lan.lanListening });
-  });
   mountRoute("/remote/state", guardGet((ctx) => {
     const pub = buildPublicState(deps);
     const rawSince = ctx.url?.searchParams?.get("sinceSeq");
     const sinceSeq = rawSince !== null && rawSince !== void 0 && rawSince !== "" ? Number(rawSince) : NaN;
     const events = Number.isFinite(sinceSeq) ? chassis.timeline.readSince?.(sinceSeq) ?? [] : void 0;
-    sendJson6(ctx.res, 200, {
+    sendJson7(ctx.res, 200, {
       ok: true,
       ...pub,
       ...events !== void 0 ? { events } : {},
@@ -14658,7 +15024,7 @@ function registerRemoteRoutes(deps) {
     });
   }));
   mountRoute("/remote/discover", guardGet(async (ctx) => {
-    sendJson6(ctx.res, 200, { ok: true, ...await discoverImChannels(deps.getDshIm) });
+    sendJson7(ctx.res, 200, { ok: true, ...await discoverImChannels(deps.getDshIm) });
   }));
   mountRoute("/remote/guide", guardGet((ctx) => {
     const guide = buildRemoteGuide({ getDshIm: deps.getDshIm, getApiBase: deps.getApiBase, homeDir: deps.homeDir, workspaceDir: deps.workspaceDir });
@@ -14670,18 +15036,22 @@ function registerRemoteRoutes(deps) {
       res.end?.(guide.markdown);
       return;
     }
-    sendJson6(res, 200, { ok: true, ...guide });
+    sendJson7(res, 200, { ok: true, ...guide });
   }));
   mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
-    const template = body.template === "push" || body.template === "bot" ? body.template : "all";
-    const targetDir = body.scope === "workspace" ? join45(deps.workspaceDir, ".workbench", "parts") : join45(deps.homeDir, "parts");
-    sendJson6(ctx.res, 200, { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true }) });
+    const t = body.template;
+    const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
+    const targetDir = body.scope === "workspace" ? join46(deps.workspaceDir, ".workbench", "parts") : join46(deps.homeDir, "parts");
+    sendJson7(ctx.res, 200, {
+      ok: true,
+      ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true, pkgRoot: deps.pkgRoot })
+    });
   }));
   mountRoute("/remote/ui", (ctx) => {
     const req = ctx.req;
     const res = ctx.res;
     if (methodOf2(req) !== "GET") {
-      sendJson6(res, 405, { ok: false, error: "\u4EC5\u652F\u6301 GET" });
+      sendJson7(res, 405, { ok: false, error: "\u4EC5\u652F\u6301 GET" });
       return;
     }
     res.statusCode = 200;
@@ -14694,7 +15064,7 @@ function registerRemoteRoutes(deps) {
     try {
       next = store.updateConfig(body);
     } catch (err) {
-      sendJson6(ctx.res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      sendJson7(ctx.res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
       return;
     }
     deps.onConfigUpdated?.(next.enabled);
@@ -14707,7 +15077,7 @@ function registerRemoteRoutes(deps) {
       onCommand: async (text3, senderId, idKey) => (await executeRemoteCommand({ channel: "feishu", senderId, text: text3, idempotencyKey: idKey }, deps)).reply
     });
     chassis.emit("remote.updated", { at: next.updatedAt });
-    sendJson6(ctx.res, 200, { ok: true, state: buildPublicState(deps) });
+    sendJson7(ctx.res, 200, { ok: true, state: buildPublicState(deps) });
   }));
   mountRoute("/remote/test", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const cfg = store.getConfig();
@@ -14718,7 +15088,7 @@ function registerRemoteRoutes(deps) {
     if (targets.length === 0 && !cfg.webhookUrl) {
       await deps.dispatcher.notify({ kind: "test", text: text3, force: true, targets: [] });
       chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
-      sendJson6(ctx.res, 200, {
+      sendJson7(ctx.res, 200, {
         ok: body.allowBroadcastOnly === true,
         broadcasted: true,
         sentCount: 0,
@@ -14731,7 +15101,7 @@ function registerRemoteRoutes(deps) {
     const res = await deps.dispatcher.notify({ kind: "test", text: text3, force: true, targets });
     chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
     const lastFail = store.getRecentDeliveries().find((d) => !d.ok);
-    sendJson6(ctx.res, 200, {
+    sendJson7(ctx.res, 200, {
       ok: res.sentCount > 0 && res.failedCount === 0,
       ...res,
       message: res.failedCount === 0 ? `\u6D4B\u8BD5\u6D88\u606F\u5DF2\u53D1\u51FA\uFF08\u5171 ${res.sentCount} \u4E2A\u6E20\u9053\uFF09\uFF0C\u53BB\u624B\u673A\u770B\u4E00\u773C\u5427\uFF01` : `${lastFail?.summary || "\u6709\u6E20\u9053\u6682\u672A\u9001\u8FBE"}\uFF1A${lastFail?.hint || ""}`.trim(),
@@ -14742,10 +15112,10 @@ function registerRemoteRoutes(deps) {
     const botId = typeof body.botId === "string" ? body.botId.trim() : "";
     const targetId = typeof body.targetId === "string" ? body.targetId.trim() : "";
     if (!botId || !targetId) {
-      sendJson6(ctx.res, 400, { ok: false, message: "\u9700\u8981\u6307\u5B9A\u673A\u5668\u4EBA\u548C\u804A\u5929\u76EE\u6807\u3002" });
+      sendJson7(ctx.res, 400, { ok: false, message: "\u9700\u8981\u6307\u5B9A\u673A\u5668\u4EBA\u548C\u804A\u5929\u76EE\u6807\u3002" });
       return;
     }
-    sendJson6(ctx.res, 200, await bindChatToSession(deps.getDshIm, botId, targetId, deps.getCoordinatorSessionId().trim()));
+    sendJson7(ctx.res, 200, await bindChatToSession(deps.getDshIm, botId, targetId, deps.getCoordinatorSessionId().trim()));
   }));
   mountRoute("/remote/command", guardPost({}, async (body, ctx) => {
     const out = await executeRemoteCommand({
@@ -14756,7 +15126,6 @@ function registerRemoteRoutes(deps) {
       contextMode: body.contextMode === "life" || body.contextMode === "engineering" ? body.contextMode : void 0,
       tier: body.tier === "auto" || body.tier === "l1_web" || body.tier === "errand_no_qa" || body.tier === "l3_main" ? body.tier : void 0,
       escalateToMainBrain: body.escalateToMainBrain === true,
-      stripL1DraftAdvice: typeof body.stripL1DraftAdvice === "boolean" ? body.stripL1DraftAdvice : void 0,
       facts: body.facts,
       ownerQuotes: Array.isArray(body.ownerQuotes) ? body.ownerQuotes.map((q) => String(q)) : void 0,
       l1Draft: typeof body.l1Draft === "string" ? body.l1Draft : void 0,
@@ -14764,41 +15133,23 @@ function registerRemoteRoutes(deps) {
       directWorker: body.directWorker === true,
       ...typeof body.roleId === "string" && body.roleId.trim() ? { roleId: body.roleId.trim() } : {}
     }, deps);
-    sendJson6(ctx.res, 200, out);
+    sendJson7(ctx.res, 200, out);
   }));
   mountRoute("/remote/token", guardPost({ loopbackOnly: true }, (body, ctx) => {
     const action = typeof body.action === "string" ? body.action.trim() : "reveal";
     const token = action === "rotate" ? store.rotateToken() : store.revealToken();
     if (action === "rotate") chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
-    const lan = deps.getLanStatus?.() ?? { lanPort: deps.store.getConfig().lanPort ?? 8952, lanListening: false, candidateUrls: [] };
-    sendJson6(ctx.res, 200, {
+    const pub = buildPublicState(deps);
+    sendJson7(ctx.res, 200, {
       ok: true,
       action,
       token,
       tokenHint: maskToken(token),
       contractVersion: 2,
-      lanPort: lan.lanPort,
-      lanListening: lan.lanListening,
-      candidateUrls: lan.candidateUrls
+      ...pub.lanPort !== void 0 ? { lanPort: pub.lanPort } : {},
+      ...pub.lanListening !== void 0 ? { lanListening: pub.lanListening } : {},
+      ...pub.candidateUrls ? { candidateUrls: pub.candidateUrls } : {}
     });
-  }));
-  mountRoute("/remote/mobile/poll", guardPost({}, async (body, ctx) => {
-    if (!deps.mobileHub) {
-      sendJson6(ctx.res, 503, { ok: false, error: "mobileHub \u672A\u521D\u59CB\u5316" });
-      return;
-    }
-    sendJson6(ctx.res, 200, await deps.mobileHub.poll(body, ctx.req));
-  }));
-  mountRoute("/remote/mobile/result", guardPost({ maxBytes: 8 * 1024 * 1024 }, (body, ctx) => {
-    if (!deps.mobileHub) {
-      sendJson6(ctx.res, 503, { ok: false, error: "mobileHub \u672A\u521D\u59CB\u5316" });
-      return;
-    }
-    try {
-      sendJson6(ctx.res, 200, deps.mobileHub.submitResult(body));
-    } catch (err) {
-      sendJson6(ctx.res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-    }
   }));
   return registered;
 }
@@ -14811,37 +15162,27 @@ var PARAMETERS2 = {
     description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Aguide | seed_adapter | status | discover | configure | test | bind_chat | pause | resume | command | reincarnate | rotate_token",
     required: true
   },
-  enabled: { type: "boolean", description: "\u5F00\u542F\u6216\u5173\u95ED\u624B\u673A\u9065\u63A7\u4E0E\u65E0\u7EBF\u4F34\u4FA3\u7F51\u5173\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
+  enabled: { type: "boolean", description: "\u5F00\u542F\u6216\u5173\u95ED\u624B\u673A\u9065\u63A7\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
   lanPort: { type: "number", description: "\u53EF\u9009\uFF1A\u65E0\u7EBF\u4F34\u4FA3\u7F51\u5173\u7AEF\u53E3\uFF080 \u4E3A\u7CFB\u7EDF\u968F\u673A\u5206\u914D\uFF0C\u6216 1024..65535\uFF1Bconfigure \u65F6\u4F7F\u7528\uFF09" },
   errandRoleId: { type: "string", description: "\u53EF\u9009\uFF1A\u5916\u52E4\u76F4\u6D3E\u9ED8\u8BA4\u89D2\u8272 ID\uFF08\u9ED8\u8BA4 worker.errand\uFF1Bconfigure \u65F6\u4F7F\u7528\uFF09" },
-  targets: { type: "array", description: "\u63A8\u9001\u76EE\u6807\u6570\u7EC4 [{ botId, targetId, channel, label, feishuIntake }]\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
+  targets: {
+    type: "array",
+    description: "\u63A8\u9001\u76EE\u6807\u6570\u7EC4 [{ botId, targetId, channel, label, feishuIntake }]\uFF08configure \u65F6\u4F7F\u7528\uFF09",
+    items: { type: "object", additionalProperties: true }
+  },
   notify: { type: "object", description: "\u56DB\u7C7B\u63D0\u9192\u5F00\u5173 { questions, qaReviews, alerts, restart }\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
   webhookUrl: { type: "string", description: "\u53EF\u9009\u5916\u90E8 Webhook \u7F51\u5740\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
   webhookSecret: { type: "string", description: "\u53EF\u9009 Webhook \u7B7E\u540D\u5BC6\u94A5\uFF08configure \u65F6\u4F7F\u7528\uFF09" },
   botId: { type: "string", description: "\u76EE\u6807\u673A\u5668\u4EBA ID\uFF08test / bind_chat \u65F6\u4F7F\u7528\uFF09" },
   targetId: { type: "string", description: "\u76EE\u6807\u8054\u7CFB\u4EBA ID\uFF08test / bind_chat \u65F6\u4F7F\u7528\uFF09" },
   text: { type: "string", description: "\u8FDC\u7A0B\u6307\u4EE4\u6587\u672C\uFF0C\u5982\u300C\u8FDB\u5EA6\u300D\u300C1\u300D\u300C\u65B0\u5EFA\uFF1Axxx\u300D\uFF08command \u65F6\u4F7F\u7528\uFF09" },
-  template: { type: "string", description: "\u6559\u5177\u6A21\u677F\u7C7B\u578B push | bot | all\uFF08seed_adapter \u65F6\u4F7F\u7528\uFF09" },
+  template: { type: "string", description: "\u6559\u5177\u6A21\u677F\u7C7B\u578B push | bot | companion | all\uFF08seed_adapter \u65F6\u4F7F\u7528\uFF09" },
   scope: { type: "string", description: "\u751F\u6210\u4F4D\u7F6E global | workspace\uFF08seed_adapter \u65F6\u4F7F\u7528\uFF09" },
   force: { type: "boolean", description: "\u662F\u5426\u8986\u76D6\u5DF2\u6709\u6837\u677F\u6587\u4EF6\uFF08seed_adapter \u65F6\u4F7F\u7528\uFF09" }
 };
-var MOBILE_PARAMETERS = {
-  op: {
-    type: "string",
-    description: "\u5916\u52E4\u64CD\u4F5C\uFF1Abg_open | bg_snapshot | bg_act_batch | bg_recipe | bg_handoff_human | bg_close",
-    required: true
-  },
-  packageName: { type: "string", description: "\u76EE\u6807 Android \u5305\u540D\uFF08bg_open \u65F6\u4F7F\u7528\uFF09" },
-  steps: { type: "array", description: "\u6279\u91CF UI \u64CD\u4F5C\u6B65\u9AA4\u6570\u7EC4\uFF08bg_act_batch \u65F6\u4F7F\u7528\uFF09" },
-  recipeId: { type: "string", description: "\u672C\u5730\u7ECF\u9A8C\u914D\u65B9 ID\uFF08bg_recipe \u65F6\u4F7F\u7528\uFF09" },
-  reason: { type: "string", description: "\u8BF7\u6C42\u673A\u4E3B\u63A5\u7BA1\u7684\u539F\u56E0\u8BF4\u660E\uFF08bg_handoff_human \u65F6\u4F7F\u7528\uFF09" },
-  ticketId: { type: "string", description: "\u5173\u8054\u5DE5\u5355\u53F7\uFF08\u53EF\u9009\uFF09" },
-  readOnly: { type: "boolean", description: "\u53EF\u9009\uFF1A\u6807\u8BB0\u81EA\u5B9A\u4E49\u64CD\u4F5C\u4E3A\u53EA\u8BFB\uFF0C\u5728 payment_blocked \u72B6\u6001\u4E0B\u4ECD\u5141\u8BB8\u5B89\u5168\u91C7\u96C6" },
-  timeoutMs: { type: "number", description: "\u7B49\u5F85\u624B\u673A\u56DE\u4F20\u8D85\u65F6\u6BEB\u79D2\uFF08\u9ED8\u8BA4 25000\uFF0C\u4E0A\u9650 45000\uFF09" }
-};
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync28(join46(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync29(join47(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -14850,13 +15191,11 @@ function readBoundSessionFromDisk(workspaceDir) {
 var remoteCommanderPart = {
   id: PANEL_ID2,
   name: "\u624B\u673A\u9065\u63A7\u4E0E\u8FDC\u7A0B\u901A\u77E5",
-  summary: "\u5168\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u7F51\u5173\u4E0E Joint Contract v2 \u534F\u540C\u603B\u7EBF\uFF08L0-L3 \u56DB\u7EA7\u5206\u7EA7\u3001\u53CC\u8F68\u9632\u951A\u5B9A\u8D26\u672C\u3001wb_mobile \u5916\u52E4\u526F\u5C4F\uFF09+ dsh-im \u6E20\u9053\u6865\u3002",
+  summary: "\u901A\u7528\u8FDC\u7A0B\u6307\u4EE4\u4E0E\u901A\u77E5\u603B\u7EBF\uFF08Webhook\u3001\u624B\u673A\u7F51\u9875\u3001dsh-im \u6E20\u9053\u6865\u3001\u7ED3\u6784\u5316\u5FEB\u5355\u76F4\u6D3E\u4E0E\u5355\u6587\u4EF6\u9002\u914D\u5668\u70ED\u63D2\u69FD\uFF09\u3002",
   requires: [],
   provides: [
     "tool:wb_remote",
-    "tool:wb_mobile",
     "panel:remote-commander",
-    "route:/remote/ping",
     "route:/remote/state",
     "route:/remote/config",
     "route:/remote/discover",
@@ -14864,21 +15203,17 @@ var remoteCommanderPart = {
     "route:/remote/bind",
     "route:/remote/command",
     "route:/remote/token",
-    "route:/remote/mobile/poll",
-    "route:/remote/mobile/result",
     "route:/remote/ui",
     "route:/remote/guide",
     "route:/remote/seed-adapter",
-    "event:remote.notify",
-    "event:mobile.updated"
+    "event:remote.notify"
   ],
   standalone: true,
   mount(chassis, env) {
     const config = env.config ?? {};
     const store = new RemoteConfigStore(env.homeDir);
     const feishuIntake = new FeishuIntakeManager();
-    const mobileHub = new MobileCompanionHub(chassis);
-    const disableLan = config.disableLanServer === true;
+    const pkgRoot = typeof config.pkgRoot === "string" ? config.pkgRoot : void 0;
     const getDshIm = () => {
       if (config.dshIm && typeof config.dshIm === "object") return config.dshIm;
       if (typeof config.getDshIm === "function") {
@@ -14935,43 +15270,21 @@ var remoteCommanderPart = {
       onNotify: (ev) => chassis.emit("remote.notify", { event: "remote.notify", ...ev })
     });
     const spawnCoordinator = typeof config.spawnCoordinator === "function" ? (opts) => config.spawnCoordinator(opts) : void 0;
-    let routeEntries = [];
-    const syncLan = () => {
-      const effectivePort = typeof config.lanPort === "number" ? config.lanPort : store.getConfig().lanPort ?? (Number(process.env.DSH_WORKBENCH_LAN_PORT) || 8952);
-      void syncLanRemoteServer({
-        entry: {
-          workspaceDir: env.workspaceDir,
-          enabled: store.getConfig().enabled,
-          dispatch: async (suffix, req, res, url) => {
-            const matched = routeEntries.find((r) => r.suffix === suffix);
-            if (!matched) return false;
-            await matched.handler({ req, res, url });
-            return true;
-          }
-        },
-        lanPort: effectivePort,
-        disableLanServer: disableLan
-      }).catch(() => {
-      });
-    };
     const routerDeps = {
       chassis,
       workspaceDir: env.workspaceDir,
       homeDir: env.homeDir,
+      pkgRoot,
       store,
       dispatcher,
       feishuIntake,
-      mobileHub,
       getDshIm,
       getCoordinatorSessionId,
       sendToCoordinator,
       spawnCoordinator,
-      getApiBase,
-      getLanStatus: () => getLanServerStatus(),
-      onConfigUpdated: () => syncLan()
+      getApiBase
     };
-    routeEntries = registerRemoteRoutes(routerDeps);
-    syncLan();
+    registerRemoteRoutes(routerDeps);
     chassis.contributeState?.("remoteCommander", () => buildPublicState(routerDeps));
     chassis.registerPanel({
       id: PANEL_ID2,
@@ -14983,7 +15296,7 @@ var remoteCommanderPart = {
       render: () => {
         const s = buildPublicState(routerDeps);
         const snap = readBoardSnapshot(chassis, env.workspaceDir);
-        return `\u624B\u673A\u9065\u63A7\uFF1A${s.enabled ? `\u5DF2\u5F00\u542F\uFF08:${s.lanPort}\uFF09` : "\u672A\u5F00\u542F"}\uFF5C\u8FDB\u884C\u4E2D ${snap.inProgress} / \u5F85\u62CD\u677F ${snap.questions.length}`;
+        return `\u624B\u673A\u9065\u63A7\uFF1A${s.enabled ? "\u5DF2\u5F00\u542F" : "\u672A\u5F00\u542F"}\uFF5C\u8FDB\u884C\u4E2D ${snap.inProgress} / \u5F85\u62CD\u677F ${snap.questions.length}`;
       }
     });
     const syncFeishu = () => feishuIntake.sync({
@@ -14999,12 +15312,10 @@ var remoteCommanderPart = {
     chassis.signal.addEventListener("abort", () => {
       feishuIntake.dispose();
       disposeEvents();
-      mobileHub.dispose();
-      void unregisterLanRemoteWorkspace(env.workspaceDir, disableLan);
     }, { once: true });
     chassis.registerTool({
       name: "wb_remote",
-      description: "\u5DE5\u4F5C\u53F0\u901A\u7528\u8FDC\u7A0B\u6307\u6325\u63D2\u5EA7\uFF08\u652F\u6301\u5168\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u914D\u5BF9\u3001dsh-im\u3001Webhook \u4E0E\u811A\u672C\u9002\u914D\u5668\uFF09\u3002",
+      description: "\u5DE5\u4F5C\u53F0\u901A\u7528\u8FDC\u7A0B\u6307\u6325\u63D2\u5EA7\uFF08\u652F\u6301 dsh-im\u3001Webhook\u3001\u624B\u673A\u7F51\u9875\u4E0E\u5355\u6587\u4EF6\u751F\u6001\u9002\u914D\u5668\uFF0C\u5982 companion \u79FB\u52A8\u4F34\u4FA3\uFF09\u3002",
       roles: ["coordinator"],
       parameters: PARAMETERS2,
       execute: async (args, callCtx) => {
@@ -15013,14 +15324,14 @@ var remoteCommanderPart = {
           return { ok: true, ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir }) };
         }
         if (action === "seed_adapter") {
-          const template = args.template === "push" || args.template === "bot" ? args.template : "all";
-          const targetDir = args.scope === "workspace" ? join46(env.workspaceDir, ".workbench", "parts") : join46(env.homeDir, "parts");
-          return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true }) };
+          const t = args.template;
+          const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
+          const targetDir = args.scope === "workspace" ? join47(env.workspaceDir, ".workbench", "parts") : join47(env.homeDir, "parts");
+          return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true, pkgRoot }) };
         }
         if (action === "discover") return { ok: true, ...await discoverImChannels(getDshIm) };
         if (action === "configure") {
           const next = store.updateConfig(args);
-          syncLan();
           await syncFeishu();
           chassis.emit("remote.updated", { at: next.updatedAt });
           return { ok: true, state: buildPublicState(routerDeps) };
@@ -15068,174 +15379,12 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync42(join46(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync42(join47(env.workspaceDir, ".workbench"))
         };
       }
     });
-    chassis.registerTool({
-      name: "wb_mobile",
-      description: "\u5916\u52E4\u8F7B\u9A91\uFF08worker.errand\uFF09\u4E13\u7528\u624B\u673A\u526F\u5C4F\u64CD\u7EB5\u5DE5\u5177\uFF0C\u7ECF\u65E0\u7EBF\u4F34\u4FA3\u7F51\u5173\u9A71\u52A8\u79FB\u52A8\u8BBE\u5907\u79BB\u5C4F\u526F\u5C4F\u6267\u884C\u591A\u6B65\u8DD1\u817F\u4E0E\u6BD4\u4EF7\u3002",
-      roles: ["worker"],
-      parameters: MOBILE_PARAMETERS,
-      execute: (args, callCtx) => mobileHub.executeTool(args, callCtx)
-    });
   }
 };
-
-// core/pulse-hooks.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-var CURSOR_BACKGROUND_TOOLS = /* @__PURE__ */ new Set([
-  "job_output",
-  "job_list",
-  "job_kill",
-  "read",
-  "read_file",
-  "grep",
-  "glob",
-  "pwsh",
-  "bash",
-  "shell",
-  "exec",
-  "web_fetch",
-  "web_search",
-  "web_call",
-  "todo_write",
-  "list_agents",
-  "wait_agent",
-  "session_list",
-  "session_search",
-  "session_event_read",
-  "session_event_search",
-  "session_trace"
-]);
-var CURSOR_PHASE_BY_TOOL = {
-  wb_plan: "intent",
-  wb_ticket: "intent",
-  wb_submit: "execution",
-  wb_review: "review",
-  wb_role: "presence",
-  wb_bridge: "presence",
-  wb_surface: "presence",
-  wb_sync: "execution",
-  wb_python: "execution",
-  write: "execution",
-  edit: "execution",
-  write_file: "execution",
-  edit_file: "execution",
-  replace_in_file: "execution",
-  multi_edit: "execution",
-  apply_patch: "execution"
-};
-var PLAN_INTENTS = {
-  annotate: "\u6B63\u5728\u628A\u6279\u6CE8\u5199\u5230\u84DD\u56FE\u7AE0\u8282\u4E0A",
-  commit: "\u6B63\u5728\u66F4\u65B0\u84DD\u56FE\u6B63\u6587",
-  overview: "\u6B63\u5728\u67E5\u770B\u84DD\u56FE\u603B\u7EB2\u4E0E\u7EA2\u7EBF",
-  draft: "\u6B63\u5728\u8D77\u8349\u84DD\u56FE\u8349\u7A3F"
-};
-var TICKET_INTENTS = {
-  dispatch: "\u6B63\u5728\u628A\u65BD\u5DE5\u5207\u7247\u6D3E\u7ED9\u6267\u884C\u4EE3\u7406",
-  quick: "\u6B63\u5728\u76F4\u6D3E\u4E00\u6B65\u5FEB\u5355",
-  release: "\u6B63\u5728\u5F00\u95F8\u653E\u884C\u5F85\u6D3E\u5DE5\u5355",
-  start: "\u6B63\u5728\u542F\u52A8\u6267\u884C\u4EE3\u7406",
-  rework: "\u6B63\u5728\u628A\u5DE5\u5355\u9000\u56DE\u8FD4\u5DE5",
-  intervene: "\u6B63\u5728\u628A\u4EBA\u7C7B\u7EA0\u504F\u63A8\u8FDB\u5DE5\u5355",
-  defer: "\u6B63\u5728\u628A\u5F85\u88C1\u51B3\u95EE\u9898\u6446\u5230\u4EBA\u7C7B\u9762\u524D",
-  resolve_question: "\u6B63\u5728\u8BB0\u5F55\u4EBA\u7C7B\u88C1\u51B3",
-  snapshot: "\u6B63\u5728\u5237\u65B0\u4EFB\u52A1\u770B\u677F\u5FEB\u7167"
-};
-var TOOL_INTENTS = {
-  wb_submit: "\u6B63\u5728\u4EA4\u5377\uFF0C\u7B49\u5F85\u9ED1\u76D2 QA \u9A8C\u6536",
-  wb_review: "\u6B63\u5728\u4EE5\u4F4F\u6237\u89C6\u89D2\u9ED1\u76D2\u9A8C\u6536",
-  wb_role: "\u6B63\u5728\u8C03\u6574\u89D2\u8272\u5206\u5DE5\u4E0E\u5DE5\u4F5C\u6D41",
-  wb_bridge: "\u6B63\u5728\u63A2\u6D4B\u5916\u90E8\u5BA2\u6237\u7AEF\u7684\u53EF\u7528\u80FD\u529B",
-  wb_surface: "\u6B63\u5728\u628A\u9762\u677F\u6446\u5230\u684C\u9762\u4E0A",
-  wb_sync: "\u6B63\u5728\u5411\u4E3B\u63A7\u540C\u6B65\u8FDB\u5C55",
-  wb_python: "\u6B63\u5728\u5E38\u9A7B Python \u4E2D\u8FD0\u7B97\u4E0E\u9A8C\u771F",
-  write: "\u6B63\u5728\u6539\u5F00\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  edit: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  write_file: "\u6B63\u5728\u7F16\u5199\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  edit_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  replace_in_file: "\u6B63\u5728\u4FEE\u8BA2\u5DE5\u5355\u5BF9\u5E94\u7684\u6587\u4EF6",
-  multi_edit: "\u6B63\u5728\u6279\u91CF\u4FEE\u8BA2\u5DE5\u5355\u6587\u4EF6",
-  apply_patch: "\u6B63\u5728\u5E94\u7528\u4EE3\u7801\u8865\u4E01"
-};
-var SYNC_PULSE_SOURCE = { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" };
-var str = (value) => typeof value === "string" ? value.trim() : "";
-function cursorAnchorFor(toolName, args = {}) {
-  const ticketId = str(args.ticketId);
-  const nodeId = str(args.nodeId);
-  if (toolName === "wb_plan") return nodeId ? `node:${nodeId}` : "panel:blueprint";
-  if (toolName === "wb_ticket" || toolName === "wb_submit" || toolName === "wb_review") {
-    return ticketId ? `ticket:${ticketId}` : "panel:task-board";
-  }
-  if (toolName === "wb_role") return "panel:workbench.settings";
-  if (toolName === "wb_bridge") return "panel:client-bridge";
-  if (toolName === "wb_surface") return str(args.panelId) ? `panel:${str(args.panelId)}` : "";
-  if (toolName === "wb_sync") return "panel:activity-stream";
-  if (toolName === "write" || toolName === "edit" || toolName === "write_file" || toolName === "edit_file" || toolName === "replace_in_file" || toolName === "multi_edit" || toolName === "apply_patch" || toolName === "wb_python") {
-    return ticketId ? `ticket:${ticketId}` : "";
-  }
-  return "";
-}
-function cursorIntentFor(toolName, args = {}) {
-  const verb = str(args.action);
-  if (toolName === "wb_plan") return PLAN_INTENTS[verb] || "\u6B63\u5728\u6574\u7406\u84DD\u56FE\u4E0E\u8349\u7A3F";
-  if (toolName === "wb_ticket") return TICKET_INTENTS[verb] || "\u6B63\u5728\u66F4\u65B0\u4EFB\u52A1\u770B\u677F";
-  return TOOL_INTENTS[toolName] || "\u6B63\u5728\u63A8\u8FDB\u5DE5\u4F5C\u53F0\u4EFB\u52A1";
-}
-function cursorEventFor(toolName, args = {}, role = {}, ticketId = "") {
-  const name = str(toolName);
-  if (!name || CURSOR_BACKGROUND_TOOLS.has(name)) return null;
-  const mergedArgs = ticketId && !str(args.ticketId) ? { ...args, ticketId } : args;
-  const anchorId = cursorAnchorFor(name, mergedArgs);
-  if (!anchorId) return null;
-  const phase = CURSOR_PHASE_BY_TOOL[name] || "presence";
-  const verb = str(args.action);
-  const roleId = str(role.id);
-  const payload = {
-    roleId,
-    roleName: str(role.name) || roleId,
-    slotId: roleId,
-    phase,
-    intent: cursorIntentFor(name, args),
-    action: verb ? `${name} \xB7 ${verb}` : name,
-    anchorId,
-    target: anchorId
-  };
-  if (ticketId) payload.ticketId = ticketId;
-  if (str(args.nodeId)) payload.nodeId = str(args.nodeId);
-  return payload;
-}
-function buildPreExecuteCursor(input) {
-  const toolName = str(input?.toolName);
-  const role = input?.role ?? null;
-  if (!toolName || !role) return null;
-  const args = input.args && typeof input.args === "object" ? input.args : {};
-  const ticketId = str(input.ticketId);
-  const at = typeof input.at === "string" && input.at.trim() ? input.at.trim() : (/* @__PURE__ */ new Date()).toISOString();
-  const detail = str(args.filePath) || str(args.path) || str(args.action);
-  const activity = {
-    at,
-    tool: toolName,
-    phase: "start",
-    summary: `${str(role.name) || str(role.id) || "\u4EE3\u7406"} \u6B63\u5728\u6267\u884C ${toolName}${detail ? ` (${detail})` : ""}`,
-    ...ticketId ? { ticketId } : {}
-  };
-  const cursor = cursorEventFor(toolName, args, { id: role.id, name: role.name }, ticketId);
-  return { activity, cursor };
-}
-function wrapToolResultContexts(extras) {
-  const cleaned = (Array.isArray(extras) ? extras : []).filter((text3) => typeof text3 === "string" && text3.trim().length > 0).map((text3) => text3.trim());
-  if (!cleaned.length) return { additionalContexts: [] };
-  return {
-    additionalContexts: cleaned.map((text3) => ({
-      id: randomUUID2(),
-      role: "user",
-      source: { ...SYNC_PULSE_SOURCE },
-      content: [{ type: "text", text: text3 }]
-    }))
-  };
-}
 
 // core/entry.ts
 var ALL_PARTS = [

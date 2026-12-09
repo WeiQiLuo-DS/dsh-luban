@@ -200,9 +200,9 @@ describe("prototype preview and /preview route", () => {
     expect(htmlRes.status).toBe(200);
     expect(htmlRes.headers["content-type"]).toContain("text/html");
     expect(htmlRes.headers["x-content-type-options"]).toBe("nosniff");
-    expect(htmlRes.headers["content-security-policy"]).toContain("sandbox");
-    expect(htmlRes.body).toContain("__wbCursorQuery");
-    expect(htmlRes.body).toContain("__wbCursorRect");
+    expect(htmlRes.headers["content-security-policy"]).toBeUndefined();
+    expect(htmlRes.body).not.toContain("__wbCursorQuery");
+    expect(htmlRes.body).toBe("<link rel='stylesheet' href='assets/app.css'>");
 
     const cssViaQuery = await callRoute("/api/workbench-v2/preview?versionId=v1&asset=assets/app.css");
     expect(cssViaQuery.status).toBe(200);
@@ -871,12 +871,64 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
 
     const okHtml = await hitPreview("/api/workbench-v2/preview?versionId=root");
     expect(okHtml.status).toBe(200);
-    expect(okHtml.headers["content-security-policy"]).toContain("sandbox");
-    expect(okHtml.body).toMatch(/__wbCursorQuery.*<\/script><\/body>/);
+    expect(okHtml.headers["content-security-policy"]).toBeUndefined();
+    expect(okHtml.body).toBe("<html><body><h1>Root</h1></body></html>");
 
     for (const sensitive of [".env", ".git/config", ".workbench/blueprint.json"]) {
       const blocked = await hitPreview(`/api/workbench-v2/preview?versionId=root&asset=${encodeURIComponent(sensitive)}`);
       expect(blocked.status).toBe(403);
     }
+  });
+
+  it("allows coordinator, worker.*, and qa.* to call wb_ticket(open_question) and auto-opens questions from agent.sync(needDecision)", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    const opened: Array<Record<string, unknown>> = [];
+    kernel.getChassis().on("question.opened", (p) => opened.push(p as Record<string, unknown>));
+
+    const qWorker = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "open_question", topic: "db", question: "SQLite or Postgres?", options: ["SQLite", "Postgres"], ticketId: "T-0001" },
+      { actor: "worker.dev", role: "worker", roleId: "worker.dev" },
+    )) as { questionId: string; askedBy?: string };
+    const qQa = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "open_question", topic: "ux", question: "Should empty state show CTA?", ticketId: "T-0002" },
+      { actor: "qa.blackbox", role: "qa", roleId: "qa.blackbox" },
+    )) as { questionId: string; askedBy?: string };
+    expect(qWorker.askedBy).toBe("worker.dev");
+    expect(qQa.askedBy).toBe("qa.blackbox");
+
+    // agent.sync with needDecision: true auto-creates a pending question & writes questions.json
+    kernel.getChassis().emit("agent.sync", {
+      actor: "worker.research",
+      topic: "unit",
+      message: "Use mmol or mg/dL?",
+      ticketId: "T-0003",
+      needDecision: true,
+      options: ["mmol", "mg/dL"],
+      data: { ticketId: "T-0003", needDecision: true, options: ["mmol", "mg/dL"] },
+    });
+    // Duplicate sync already carrying questionId must not spawn a second question
+    kernel.getChassis().emit("agent.sync", {
+      actor: "worker.research",
+      topic: "unit",
+      message: "Already linked",
+      needDecision: true,
+      data: { questionId: "Q-existing", needDecision: true },
+    });
+
+    expect(opened).toHaveLength(3);
+    expect(opened[2]).toMatchObject({ ticketId: "T-0003", options: ["mmol", "mg/dL"], askedBy: "worker.research" });
+    const qFile = readJson<Array<{ questionId: string; ticketId?: string; askedBy?: string }>>(
+      join(dir, ".workbench", "questions.json"),
+    );
+    expect(qFile).toHaveLength(3);
+    expect(qFile[2]).toMatchObject({ ticketId: "T-0003", askedBy: "worker.research" });
+
+    const autoQid = opened[2].questionId as string;
+    await kernel.handleTool("wb_ticket", { action: "resolve_question", questionId: autoQid, answer: "Use mmol" }, { actor: "coordinator" });
+    const afterResolve = readJson<Array<{ questionId: string }>>(join(dir, ".workbench", "questions.json"));
+    expect(afterResolve.some((q) => q.questionId === autoQid)).toBe(false);
   });
 });

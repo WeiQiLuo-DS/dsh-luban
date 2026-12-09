@@ -148,7 +148,7 @@ export class OffPeakGate {
       this.deferredIds.delete(ticket.ticketId);
       return { deferred: false };
     }
-    if ((ticket.skipQa === true || ticket.tier === "errand_no_qa") && !isPeakEligibleModel(roleModel, this.liveCache?.schedules)) {
+    if (ticket.skipQa === true && !isPeakEligibleModel(roleModel, this.liveCache?.schedules)) {
       this.deferredIds.delete(ticket.ticketId);
       return { deferred: false };
     }

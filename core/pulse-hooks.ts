@@ -152,6 +152,81 @@ export function buildPreExecuteCursor(input: PreExecuteCursorInput): PreExecuteC
   return { activity, cursor };
 }
 
+export interface RecipientIdentity {
+  sessionId?: string;
+  actor?: string;
+  role?: string;
+  roleId?: string;
+  ticketId?: string;
+}
+
+const TICKET_ADDR_RE = /^t-\d+$/i;
+const HUMAN_ADDR_TOKENS = new Set(["human", "ui", "user"]);
+
+export function stripAtPrefix(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/^@+/, "") : "";
+}
+
+export function normalizeAddressToken(value: unknown): string {
+  return stripAtPrefix(value).toLowerCase();
+}
+
+export function isHumanAddress(value: unknown): boolean {
+  return HUMAN_ADDR_TOKENS.has(normalizeAddressToken(value));
+}
+
+export function isBroadcastAddress(value: unknown): boolean {
+  const token = normalizeAddressToken(value);
+  return !token || token === "broadcast" || token === "all";
+}
+
+/**
+ * Match a `wb_sync` / dialogue `to` target against a recipient identity:
+ * supports @coordinator/coordinator, @qa/@qa.blackbox/qa, @worker.<role>,
+ * @T-xxxx (case-insensitive), @human/@ui/user, @all/all/broadcast, and exact sessionId.
+ */
+export function matchRecipient(to: string | undefined, recipient: RecipientIdentity): boolean {
+  const rawNoAt = stripAtPrefix(to);
+  const token = rawNoAt.toLowerCase();
+  if (!token || token === "broadcast" || token === "all") return true;
+
+  const sessionId = recipient.sessionId?.trim() || "";
+  const actor = normalizeAddressToken(recipient.actor);
+  const role = normalizeAddressToken(recipient.role);
+  const roleId = normalizeAddressToken(recipient.roleId);
+  const ticketId = normalizeAddressToken(recipient.ticketId);
+
+  if (sessionId && rawNoAt === sessionId) return true;
+
+  if (HUMAN_ADDR_TOKENS.has(token)) {
+    return (
+      HUMAN_ADDR_TOKENS.has(actor) ||
+      HUMAN_ADDR_TOKENS.has(role) ||
+      HUMAN_ADDR_TOKENS.has(roleId) ||
+      HUMAN_ADDR_TOKENS.has(sessionId.toLowerCase())
+    );
+  }
+  if (token === "coordinator") {
+    return role === "coordinator" || roleId === "coordinator" || roleId.startsWith("coordinator.") || actor === "coordinator";
+  }
+  if (token === "qa") {
+    return role === "qa" || roleId === "qa" || roleId.startsWith("qa.") || actor === "qa" || actor.startsWith("qa.");
+  }
+  if (token.startsWith("qa.")) {
+    return roleId === token || actor === token || (role === "qa" && !roleId && actor === token);
+  }
+  if (token === "worker") {
+    return role === "worker" || roleId === "worker" || roleId.startsWith("worker.") || actor === "worker";
+  }
+  if (token.startsWith("worker.")) {
+    return roleId === token || role === token || actor === token;
+  }
+  if (TICKET_ADDR_RE.test(token)) {
+    return ticketId === token || actor === token || sessionId.toLowerCase() === token;
+  }
+  return Boolean((actor && actor === token) || (roleId && roleId === token) || (role && role === token));
+}
+
 /** Wrap collected tool-result contexts into DSH Session Format v4 messages (synthetic, never human). */
 export function wrapToolResultContexts(extras: string[]): { additionalContexts: unknown[] } {
   const cleaned = (Array.isArray(extras) ? extras : [])

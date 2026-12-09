@@ -28,7 +28,6 @@ function disposeRuntime() {
   runtimeDisposed = true;
   try { disconnectEvents(); } catch (e) {}
   try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
-  try { if (typeof disposeIframeCursorBridge === "function") disposeIframeCursorBridge(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
   try { stopReloadTicker(); } catch (e) {}
   try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}
@@ -101,6 +100,7 @@ function Overlay() {
   dockPeekRail(state),
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
+  typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }

@@ -50,6 +50,12 @@ function submitCursorPop(c) {
   closeCursorPop();
   if (c && c.ticketId) { interveneTicket(c.ticketId, text, "紧急纠偏"); return; }
   if (c && c.nodeId) { annotateBlueprintNode(c.nodeId, text); return; }
+  if (typeof sendDialogueMessage === "function") {
+    var rk = String((c && (c.roleId || c.roleName)) || "");
+    var t = /coordinator|主控/i.test(rk) ? "@coordinator" : (/qa|review|验收/i.test(rk) ? "@qa.blackbox" : ("@" + ((c && (c.roleId || c.agentId)) || "coordinator")));
+    sendDialogueMessage(t, text, "");
+    return;
+  }
   flash("这把光标没绑定工单或蓝图小节，无法原地插话");
 }
 /** Public hook for the prototype sandbox / black-box QA script: window.__dshWorkbenchCursor.point({...}). */
@@ -81,9 +87,13 @@ function cursorBadge(c, p) {
     })),
   h("div", {
     className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
-    title: "点击原地插话纠偏 · " + hint,
+    title: "点击开启双向对话 / 原地纠偏 · " + hint,
     style: { borderColor: c.color + "77", boxShadow: "0 10px 26px rgba(2,6,23,.38), 0 0 16px " + c.color + "2b" },
-    onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); toggleCursorPop(c); },
+    onClick: function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (!c.ticketId && !c.nodeId && typeof openRoleChatForCursor === "function") { openRoleChatForCursor(c); return; }
+      toggleCursorPop(c);
+    },
   },
   h("span", { className: "wb-cursor-badge-top" },
     h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
@@ -91,7 +101,12 @@ function cursorBadge(c, p) {
     h("span", { className: "wb-cursor-wave", "aria-hidden": "true" },
       h("i", { style: { background: c.color } }),
       h("i", { style: { background: c.color } }),
-      h("i", { style: { background: c.color } }))),
+      h("i", { style: { background: c.color } })),
+    h("button", {
+      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId,
+      title: "打开「" + hint + "」💬 双向对话",
+      onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); },
+    }, "💬 对话")),
   h("span", { className: "wb-cursor-badge-sub" },
     humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
   opened ? cursorPopover(c) : null);
@@ -103,7 +118,12 @@ function cursorPopover(c) {
     className: "wb-cursor-pop", "data-cursor-pop": c.agentId,
     onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); },
   },
-  h("div", { className: "wb-cursor-pop-head" }, "✋ 插话纠偏 · " + label),
+  h("div", { className: "wb-cursor-pop-head", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 } },
+    h("span", null, "✋ 插话纠偏 · " + label),
+    h("button", {
+      type: "button", className: "wb-cursor-chat-btn", "data-cursor-open-chat": c.agentId,
+      onClick: function () { closeCursorPop(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); },
+    }, "💬 双向对话")),
   h("div", { className: "wb-cursor-pop-row" },
     h("input", {
       className: "wb-cursor-pop-input", "data-cursor-pop-input": c.agentId, type: "text",

@@ -122,19 +122,29 @@ async function loadDropinFile(
       standalone: true,
     };
     if (disabled.has(meta.id)) { cleanup(); return { report: { ...meta, status: "disabled" }, cleanup: () => {} }; }
+    const dynamicProvides = new Set<string>(meta.provides);
     const trackedChassis: WorkbenchChassis = {
       ...chassis,
       signal: childAbort.signal,
       registerTool(t: WorkbenchToolDef) {
         chassis.registerTool(t);
+        dynamicProvides.add(`tool:${t.name}`);
         disposers.push(() => chassis.unregisterTool?.(t.name));
+      },
+      registerRole(role) {
+        chassis.registerRole(role);
+        dynamicProvides.add(`role:${role.id}`);
+        disposers.push(() => chassis.unregisterRole?.(role.id));
       },
       registerPanel(p) {
         chassis.registerPanel(p);
+        dynamicProvides.add(`panel:${p.id}`);
         disposers.push(() => chassis.unregisterPanel?.(p.id));
       },
       registerRoute(suffix, handler, opts) {
+        const cleanSuffix = suffix.startsWith("/") ? suffix : `/${suffix}`;
         chassis.registerRoute?.(suffix, handler, opts);
+        dynamicProvides.add(`route:${cleanSuffix}`);
         disposers.push(() => chassis.unregisterRoute?.(suffix));
       },
       contributeState(key, fn) {
@@ -151,14 +161,32 @@ async function loadDropinFile(
         disposers.push(off);
         return off;
       },
+      onPrepareWorker(hook) {
+        const off = chassis.onPrepareWorker?.(hook) ?? (() => {});
+        if (typeof off === "function") disposers.push(off);
+        return off;
+      },
+      onFinalizeTicket(hook) {
+        const off = chassis.onFinalizeTicket?.(hook) ?? (() => {});
+        if (typeof off === "function") disposers.push(off);
+        return off;
+      },
     };
     try {
       for (const tool of tools) trackedChassis.registerTool(tool);
-      if (typeof def.mount === "function") await def.mount(trackedChassis, env);
+      if (typeof def.mount === "function") {
+        const mountRet = await def.mount(trackedChassis, env);
+        if (typeof mountRet === "function") {
+          disposers.push(() => { void (mountRet as () => unknown)(); });
+        } else if (mountRet && typeof (mountRet as { dispose?: unknown }).dispose === "function") {
+          disposers.push(() => { void (mountRet as { dispose: () => unknown }).dispose(); });
+        }
+      }
     } catch (err) {
       cleanup();
       throw err;
     }
+    meta.provides = [...dynamicProvides];
     return { report: { ...meta, status: "active" }, cleanup };
   }
   cleanup();

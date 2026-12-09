@@ -144,7 +144,10 @@
     </div>
     <div class="dsh-top-actions">
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-split" data-active="true">双栏协作</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview">🏔 同源沙盘</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-fleet">编队星图</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-offpeak">🌙 谷价: 开闸</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">🧩 伴侣扩展</button>
       <button type="button" class="demo-btn hide-in-shot" id="btn-run-demo">✨ 演练流转</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
       <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-DS/dsh-luban" target="_blank" rel="noopener">GitHub ↗</a>
@@ -174,7 +177,7 @@
         <div class="msg-ai">
           <div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>
           已将需求拆解成 3 个章节并锁定活蓝图；程序已从蓝图零转述装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工。
-          <div class="msg-step">点击右侧看板任意工单卡片即可原地弹出工单小窗；点击桌面上的战术光标铭牌可直接给正在干活的代理插话。</div>
+          <div class="msg-step">点击右侧看板任意工单卡片、编队星图任意角色节点或桌面上的战术光标「💬 对话」胶囊，即可直接打开<b>双向对话气泡窗</b>与主控 / Worker / 黑盒 QA 实时沟通。</div>
         </div>
       </div>
     </div>
@@ -196,8 +199,15 @@
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>dsh-luban</b> 是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的开源多 Agent 协作工作台插件（MIT 协议，零第三方运行时依赖）。你正在看到的是直接加载仓库真实前端代码（<code>client/index.js</code>）的在线交互预览。
+      <b>dsh-luban</b> 是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的开源多 Agent 协作工作台插件（MIT 协议，零第三方运行时依赖）。核心定位：<b>「小模型的脚手架，大模型的省事儿通道，不限死任何东西」</b>。
     </p>
+    <div class="qa-item">
+      <b>本页可交互体验的核心特性</b>
+      • <b>🏔 同源沙盘</b>：纯净同源 <code>/preview</code>（无 <code>CSP: sandbox</code> 与探针注入，支持外链 CDN 与直读 DOM）。<br/>
+      • <b>🌙 实时谷价错峰发车</b>：顶栏点击「🌙 谷价」切换峰谷态，实机运行时实时抓取 DeepSeek 谷价窗口与法定节假日（ACP 主控/QA 不受阻，支持「⚡ 急单」豁免）。<br/>
+      • <b>✨ 半圆扇形编队</b>：点击「✨ 演练流转」，多光标聚集时自动按半圆扇形防叠展开。<br/>
+      • <b>🧩 热插拔伴侣扩展</b>：点击顶栏「🧩 伴侣扩展」进入「📱 手机遥控」，可一键热装入 <code>mobile-companion.mjs</code> 长出 <code>:8952</code> 无线网关、<code>wb_mobile</code> 与免 QA <code>worker.errand</code> 外勤轻骑。
+    </div>
     <div class="copy-row">
       <b>方式 1 · 一句话让电脑上的 AI 帮你装（推荐）</b>
       <button type="button" class="demo-btn" data-copy-target="prompt-copy">复制这句话</button>
@@ -263,7 +273,6 @@
       coordinator: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
       "worker.dev": { provider: "deepseek-account", model: "deepseek-flash" },
       "worker.research": { provider: "deepseek-account", model: "deepseek-flash" },
-      "worker.errand": { provider: "deepseek-account", model: "deepseek-flash" },
       "qa.blackbox": { provider: "external-agy", model: "gemini-4-carbon-high" }
     },
     availableModelGroups: [
@@ -288,7 +297,6 @@
       { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff", builtin: true },
       { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff", builtin: true },
       { id: "worker.research", name: "科研分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
-      { id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true, builtin: true },
       { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true }
     ],
     blueprint: {
@@ -306,27 +314,45 @@
         { id: "d1", topic: "sec-2", summary: "默认导出 UTF-8 BOM 以兼容 Windows Excel 直接双击打开", recordedAt: nowIso }
       ]
     },
-    previews: { currentVersionId: null, approvedVersionId: null, versions: [] },
+    previews: {
+      currentVersionId: "v1",
+      approvedVersionId: null,
+      versions: [{ versionId: "v1", filePath: "sandbox/report-v1.html", label: "报表导出沙盘 v1" }]
+    },
+    offpeak: {
+      mode: "new-only",
+      status: "offpeak",
+      msUntilSwitch: 5400000,
+      deferredCount: 0,
+      holidayYear: new Date().getFullYear(),
+      holidayCount: 28,
+      schedule: { windows: [{ label: "00:30-08:30 (谷价)" }, { label: "08:30-24:00 (标准)" }] },
+      fetchedAt: nowIso,
+      errors: []
+    },
     tickets: {
       columns: {
         backlog: [],
         inProgress: [
-          { ticketId: "T-0001", nodeId: "sec-1", title: "实现分块 CSV 解析与类型校验器", roleId: "worker.dev", column: "inProgress" },
-          { ticketId: "T-0004", nodeId: "sec-2", title: "调研竞品导出参数与字段映射（免QA直结）", roleId: "worker.errand", skipQa: true, column: "inProgress" }
+          { ticketId: "T-0001", nodeId: "sec-1", title: "实现分块 CSV 解析与类型校验器", roleId: "worker.dev", column: "inProgress" }
         ],
         inReview: [{ ticketId: "T-0002", nodeId: "sec-2", title: "生成统计汇总表与趋势图脚本", roleId: "worker.research", column: "inReview" }],
         done: [{ ticketId: "T-0003", nodeId: "sec-3", title: "CLI 参数解析与边界报错黑盒验收", roleId: "qa.blackbox", column: "done" }]
       },
       nodeProgress: {
         "sec-1": { done: 0, total: 1 },
-        "sec-2": { done: 0, total: 2 },
+        "sec-2": { done: 0, total: 1 },
         "sec-3": { done: 1, total: 1 }
       }
     },
     timelineTail: [
-      { id: "tl-1", kind: "ticket.dispatched", actor: "coordinator", summary: "向隔离工作树派发 T-0001 并唤醒执行代理", recordedAt: nowIso },
-      { id: "tl-2", kind: "ticket.submitted", actor: "worker.research", summary: "T-0002 已交卷提请黑盒验真", recordedAt: nowIso },
-      { id: "tl-3", kind: "qa.reviewed", actor: "qa.blackbox", summary: "T-0003 黑盒验收通过，安全合入主仓", recordedAt: nowIso }
+      { id: "tl-1", seq: 1, kind: "ticket.dispatched", actor: "coordinator", summary: "向隔离工作树派发 T-0001 并唤醒执行代理", recordedAt: nowIso },
+      { id: "tl-2", seq: 2, kind: "sync", topic: "dialogue.chat", actor: "coordinator", to: "@T-0001", summary: "请实现 50MB+ CSV 分块流式校验，遇异常行返回精确行号，并把字段规范同步给 @T-0002。", data: { ticketId: "T-0001", roleId: "coordinator" }, recordedAt: nowIso },
+      { id: "tl-3", seq: 3, kind: "sync", topic: "schema-sync", actor: "worker.dev", to: "@T-0002", summary: "已锁定分块解析输出 Schema：{ row, column, code, message }，@T-0002 趋势图脚本可直接消费。", data: { ticketId: "T-0001", roleId: "worker.dev" }, recordedAt: nowIso },
+      { id: "tl-4", seq: 4, kind: "sync", topic: "need-decision", actor: "worker.research", to: "@coordinator", summary: "Windows Excel 双击打开导出 CSV 是否默认附加 UTF-8 BOM？", data: { ticketId: "T-0002", roleId: "worker.research", needDecision: true, options: ["默认带 UTF-8 BOM", "纯 UTF-8 无 BOM"] }, recordedAt: nowIso },
+      { id: "tl-5", seq: 5, kind: "sync", topic: "qa-precheck", actor: "qa.blackbox", to: "@T-0001", summary: "已预置空文件、BOM 头与超大行边界用例，自检通过后直接交卷即可。", data: { ticketId: "T-0001", roleId: "qa.blackbox" }, recordedAt: nowIso },
+      { id: "tl-6", seq: 6, kind: "ticket.submitted", actor: "worker.research", summary: "T-0002 已交卷提请黑盒验真", recordedAt: nowIso },
+      { id: "tl-7", seq: 7, kind: "qa.reviewed", actor: "qa.blackbox", summary: "T-0003 黑盒验收通过，安全合入主仓", recordedAt: nowIso }
     ],
     questions: [],
     panels: [
@@ -355,6 +381,7 @@
       { id: "remote-commander", name: "手机遥控网关", status: "active" }
     ],
     clientBridge: { targets: [], wakePrompt: "" },
+    mobileCompanion: null,
     remoteCommander: {
       contractVersion: 2,
       enabled: true,
@@ -366,26 +393,14 @@
       notify: { questions: true, qaReviews: true, alerts: true, restart: true },
       hasToken: true,
       tokenHint: "demo-preview-only",
-      lanPort: 18920,
-      lanListening: true,
       errandRoleId: "worker.errand",
-      candidateUrls: ["http://192.168.1.100:18920", "http://127.0.0.1:18920"],
       latestSeq: 3,
-      mobileDevice: {
-        online: true,
-        deviceId: "companion-demo-01",
-        deviceName: "移动伴侣客户端 (演示)",
-        capabilities: ["bg_open", "bg_snapshot", "bg_act_batch"],
-        guardState: "normal",
-        lastSeenAt: nowIso
-      },
-      pendingMobileActions: [],
       recentDeliveries: [],
       feishuActiveBots: [],
       commandEndpoint: "/api/workbench-v2/remote/command",
       mobileUiUrl: "/api/workbench-v2/remote/ui",
       guideEndpoint: "/api/workbench-v2/remote/guide",
-      globalPartsDir: "~/.workbench/parts",
+      globalPartsDir: "~/.dsh/workbench-v2/parts",
       quickExamples: ["进度", "1", "暂停"],
       updatedAt: nowIso
     }
@@ -458,14 +473,118 @@
         maxConcurrentWorkers: 2
       });
     }
+    if (u.indexOf("/api/workbench-v2/dialogue") >= 0) {
+      var seqBase = mockState.timelineTail.length + 10;
+      if (opts && String(opts.method || "").toUpperCase() === "POST") {
+        var dTarget = String(body.target || (body.ticketId ? "@" + body.ticketId : "@coordinator")).trim();
+        var dMsg = String(body.message || "").trim();
+        var dTicket = body.ticketId ? String(body.ticketId).trim() : "";
+        var evObj = {
+          id: "tl-chat-" + Date.now(), seq: seqBase, kind: "sync", topic: "dialogue.chat",
+          actor: body.actor || "human", to: dTarget, summary: dMsg,
+          data: Object.assign({ fromRole: body.actor || "human" }, dTicket ? { ticketId: dTicket } : {}),
+          recordedAt: new Date().toISOString()
+        };
+        mockState.timelineTail.push(evObj);
+        setTimeout(function () {
+          var shortMsg = dMsg.length > 26 ? dMsg.slice(0, 26) + "…" : dMsg;
+          var tLow = (dTarget + " " + dTicket).toLowerCase();
+          var replyActor = /qa|黑盒/.test(tLow) ? "qa.blackbox"
+            : /coordinator|主控/.test(tLow) ? "coordinator"
+            : /research|t-0002/.test(tLow) ? "worker.research" : "worker.dev";
+          var replyText = replyActor === "qa.blackbox"
+            ? ("收到！黑盒 QA 已把「" + shortMsg + "」纳入真盒验收清单，实测后第一时间回传。")
+            : replyActor === "coordinator"
+            ? ("主控已收到「" + shortMsg + "」，已同步协调各隔离工位按最新口径推进。")
+            : replyActor === "worker.research"
+            ? ("科研代理（" + (dTicket || dTarget) + "）已收到：正在按「" + shortMsg + "」更新汇总与趋势图脚本。")
+            : ("执行代理（" + (dTicket || dTarget) + "）已收到：正在隔离工作树内按「" + shortMsg + "」实时调整代码，稍后跑测。");
+          var repEv = {
+            id: "tl-rep-" + Date.now(), seq: mockState.timelineTail.length + 11, kind: "sync", topic: "dialogue.reply",
+            actor: replyActor, to: "human", summary: replyText,
+            data: Object.assign({ roleId: replyActor, isReply: true, autoCaptured: true }, dTicket ? { ticketId: dTicket } : {}),
+            recordedAt: new Date().toISOString()
+          };
+          mockState.timelineTail.push(repEv);
+          if (window.__DEMO_MOD__ && window.__DEMO_MOD__.__internals) {
+            window.__DEMO_MOD__.__internals.store.ingest(Object.assign({ event: "agent.sync" }, repEv));
+          }
+        }, 600);
+        return okJson({ ok: true, target: dTarget, ticketId: dTicket || undefined, queued: true, seq: seqBase });
+      }
+      var mTarget = /[?&]target=([^&#]+)/.exec(u);
+      var mTicket = /[?&]ticketId=([^&#]+)/.exec(u);
+      var fTarget = mTarget ? decodeURIComponent(mTarget[1]).replace(/^@+/, "").toLowerCase() : "";
+      var fTicket = mTicket ? decodeURIComponent(mTicket[1]).toLowerCase() : "";
+      var items = mockState.timelineTail.filter(function (ev) {
+        if (ev.kind !== "sync") return false;
+        var evTk = ev.data && ev.data.ticketId ? String(ev.data.ticketId).toLowerCase() : "";
+        var evTo = String(ev.to || "").replace(/^@+/, "").toLowerCase();
+        var evAc = String(ev.actor || "").replace(/^@+/, "").toLowerCase();
+        if (fTicket && evTk !== fTicket && evTo !== fTicket) return false;
+        if (fTarget && fTarget !== "all" && evTo !== fTarget && evAc !== fTarget && evTk !== fTarget) return false;
+        return true;
+      }).slice(-50);
+      return okJson({ ok: true, items: items });
+    }
     if (u.indexOf("/api/workbench-v2/ticket") >= 0) {
       var m = /[?&]ticketId=([^&#]+)/.exec(u);
       var tid = m ? decodeURIComponent(m[1]) : "T-0001";
       var td = ticketDetails[tid] || ticketDetails["T-0001"];
       return okJson(Object.assign({ ticketId: tid, column: "in-progress", meta: {} }, td));
     }
+    if (u.indexOf("/api/workbench-v2/offpeak") >= 0) {
+      if (body.action === "configure" && typeof body.mode === "string") {
+        mockState.offpeak.mode = body.mode;
+        mockState.offpeak.status = body.mode === "off" ? "off" : (mockState.offpeak.status === "off" ? "offpeak" : mockState.offpeak.status);
+      } else if (body.action === "refresh") {
+        mockState.offpeak.fetchedAt = new Date().toISOString();
+      } else if (body.action === "exempt" && body.ticketId) {
+        mockState.tickets.columns.backlog.forEach(function (t) { if (t.ticketId === body.ticketId) t.urgent = true; });
+        mockState.offpeak.deferredCount = Math.max(0, (mockState.offpeak.deferredCount || 0) - 1);
+      }
+      return okJson({ ok: true, offpeak: mockState.offpeak });
+    }
     if (u.indexOf("/api/workbench-v2/remote/discover") >= 0) {
-      return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：无线移动伴侣网关已在线"] });
+      return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：可按需装入无线移动伴侣扩展零件"] });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/seed-adapter") >= 0) {
+      if (body.template === "companion") {
+        mockState.mobileCompanion = {
+          contractVersion: 2,
+          lanPort: 8952,
+          lanListening: true,
+          candidateUrls: ["http://192.168.1.100:8952", "http://127.0.0.1:8952"],
+          mobileDevice: {
+            online: true,
+            deviceId: "companion-demo-01",
+            deviceName: "无线移动伴侣客户端 (演示)",
+            capabilities: ["bg_open", "bg_snapshot", "bg_act_batch"],
+            guardState: "normal",
+            lastSeenAt: new Date().toISOString()
+          },
+          pendingMobileActions: []
+        };
+        if (!mockState.roles.some(function (r) { return r.id === "worker.errand"; })) {
+          mockState.roles.push({ id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true, builtin: false });
+        }
+        if (!mockState.parts.some(function (p) { return p.id === "mobile-companion"; })) {
+          mockState.parts.push({ id: "mobile-companion", name: "无线移动伴侣网关", status: "active" });
+        }
+        if (!mockState.tickets.columns.inProgress.some(function (t) { return t.ticketId === "T-0004"; })) {
+          mockState.tickets.columns.inProgress.push({
+            ticketId: "T-0004", nodeId: "sec-2", title: "外勤采集对照字段（免QA直结）", roleId: "worker.errand", skipQa: true, column: "inProgress"
+          });
+          mockState.tickets.nodeProgress["sec-2"].total = 2;
+        }
+        return okJson({
+          ok: true,
+          written: ["~/.dsh/workbench-v2/parts/mobile-companion.mjs"],
+          targetDir: "~/.dsh/workbench-v2/parts",
+          nextStep: "已装入 mobile-companion.mjs，热挂载 :8952 网关、wb_mobile 与 worker.errand。"
+        });
+      }
+      return okJson({ ok: true, written: [], skipped: [], targetDir: "~/.dsh/workbench-v2/parts" });
     }
     if (u.indexOf("/api/workbench-v2/remote/config") >= 0) {
       if (typeof body.enabled === "boolean") mockState.remoteCommander.enabled = body.enabled;
@@ -482,6 +601,15 @@
     }
     if (u.indexOf("/api/workbench-v2/tool") >= 0) {
       var args = body.args || {};
+      if (body.name === "wb_ticket" && args.action === "resolve_question") {
+        mockState.questions = (mockState.questions || []).filter(function (q) { return q.questionId !== args.questionId; });
+        mockState.timelineTail.push({
+          id: "tl-res-" + Date.now(), seq: mockState.timelineTail.length + 12, kind: "sync", topic: "dialogue.reply",
+          actor: "coordinator", to: "@T-0002", summary: "已采纳人类裁决「" + (args.answer || "") + "」，已推送至工位继续执行。",
+          data: { ticketId: "T-0002", roleId: "coordinator", isReply: true }, recordedAt: new Date().toISOString()
+        });
+        return okJson({ ok: true, data: { resolved: true } });
+      }
       if (body.name === "wb_ticket" && args.action === "intervene") {
         var target = ticketDetails[args.ticketId];
         if (target) {
@@ -568,7 +696,10 @@
   function wireControls(mod) {
     var int = mod.__internals;
     var btnSplit = document.getElementById("btn-view-split");
+    var btnPreview = document.getElementById("btn-view-preview");
     var btnFleet = document.getElementById("btn-view-fleet");
+    var btnOffpeak = document.getElementById("btn-toggle-offpeak");
+    var btnRemote = document.getElementById("btn-open-remote");
     var btnDemo = document.getElementById("btn-run-demo");
     var btnAbout = document.getElementById("btn-open-about");
     var btnCloseAbout = document.getElementById("btn-close-about");
@@ -576,7 +707,15 @@
 
     function setActiveTab(mode) {
       if (btnSplit) btnSplit.setAttribute("data-active", mode === "split" ? "true" : "false");
+      if (btnPreview) btnPreview.setAttribute("data-active", mode === "preview" ? "true" : "false");
       if (btnFleet) btnFleet.setAttribute("data-active", mode === "fleet" ? "true" : "false");
+    }
+
+    function syncOffpeakBtn() {
+      if (!btnOffpeak) return;
+      var peak = mockState.offpeak && mockState.offpeak.status === "peak";
+      btnOffpeak.textContent = peak ? "☀️ 峰时待机 (点此开闸)" : "🌙 谷价: 开闸";
+      btnOffpeak.setAttribute("data-active", peak ? "true" : "false");
     }
 
     if (btnSplit) {
@@ -588,6 +727,35 @@
         seedCursors(mod, true);
       });
     }
+    if (btnPreview) {
+      btnPreview.addEventListener("click", function () {
+        setActiveTab("preview");
+        int.openPanel("prototype-preview", { pinned: true });
+        int.store.set({ activeDockId: "prototype-preview", dockSplit: false });
+        setTimeout(function () {
+          var fr = document.querySelector("iframe.wb-preview-frame");
+          if (fr) {
+            fr.removeAttribute("sandbox");
+            fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
+              + '<h3 style="margin:0 0 8px">报表导出预览 v1（同源沙盘）</h3>'
+              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已移除 CSP sandbox 限制，父页面全息光标可直接穿透定位沙盘元素。</p>'
+              + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
+              + '</body></html>';
+            fr.onload = function () {
+              int.store.set({
+                cursors: {
+                  "qa.blackbox": {
+                    agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+                    badgeNo: "#03", selector: "#demo-export-btn", action: "wb_review", phase: "review",
+                    intent: "同源直击沙盘导出按钮", click: true, seenAt: Date.now()
+                  }
+                }
+              });
+            };
+          }
+        }, 60);
+      });
+    }
     if (btnFleet) {
       btnFleet.addEventListener("click", function () {
         setActiveTab("fleet");
@@ -595,6 +763,24 @@
         int.openPanel("activity-stream", { pinned: true });
         var cur = int.store.get().panels["activity-stream"];
         if (cur && !cur.maximized) int.toggleMaximizePanel("activity-stream");
+      });
+    }
+    if (btnOffpeak) {
+      syncOffpeakBtn();
+      btnOffpeak.addEventListener("click", function () {
+        var toPeak = mockState.offpeak.status !== "peak";
+        mockState.offpeak.status = toPeak ? "peak" : "offpeak";
+        mockState.offpeak.deferredCount = toPeak ? 1 : 0;
+        mockState.offpeak.fetchedAt = new Date().toISOString();
+        syncOffpeakBtn();
+        int.openPanel("task-board", { pinned: true });
+        int.loadState();
+      });
+    }
+    if (btnRemote) {
+      btnRemote.addEventListener("click", function () {
+        int.openPanel("remote-commander", { pinned: true });
+        int.store.set({ activeDockId: "remote-commander", dockSplit: false });
       });
     }
     var demoTimers = [];
@@ -611,50 +797,82 @@
         int.openPanel("task-board", { pinned: true });
         int.store.set({ dockSplit: window.innerWidth >= 768, activeDockId: "blueprint", fleetRehearsing: true });
         var t0 = Date.now();
-        int.store.set({
-          cursors: {
-            coordinator: {
-              agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-              badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
-              intent: "同时聚焦 T-0001 拆解边界（扇形防叠）", click: true, seenAt: t0
-            },
-            "worker.dev": {
-              agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
-              badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
-              intent: "隔离工位并行施工（半圆展开）", click: true, seenAt: t0
-            },
-            "worker.errand": {
-              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
-              badgeNo: "#04", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_mobile", phase: "execution",
-              intent: "协同核对字段规范（半圆展开）", click: true, seenAt: t0
-            }
+        var hasErrand = Boolean(mockState.mobileCompanion);
+        var cursors0 = {
+          coordinator: {
+            agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
+            badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
+            intent: "同时聚焦 T-0001 拆解边界（扇形防叠）", click: true, seenAt: t0
+          },
+          "worker.dev": {
+            agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
+            badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
+            intent: "隔离工位并行施工（半圆展开）", click: true, seenAt: t0
           }
-        });
+        };
+        if (hasErrand) {
+          cursors0["worker.errand"] = {
+            agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
+            badgeNo: "#04", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_mobile", phase: "execution",
+            intent: "协同核对字段规范（半圆展开）", click: true, seenAt: t0
+          };
+        } else {
+          cursors0["qa.blackbox"] = {
+            agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+            badgeNo: "#03", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_review", phase: "review",
+            intent: "预设验收基线（半圆展开）", click: true, seenAt: t0
+          };
+        }
+        int.store.set({ cursors: cursors0 });
+        function pushRehearsalSync(actor, to, topic, summary, dataObj) {
+          var ev = {
+            id: "tl-reh-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+            seq: mockState.timelineTail.length + 1, kind: "sync", topic: topic,
+            actor: actor, to: to, summary: summary, data: dataObj || {}, recordedAt: new Date().toISOString()
+          };
+          mockState.timelineTail.push(ev);
+          int.store.ingest(Object.assign({ event: "agent.sync" }, ev));
+        }
+        pushRehearsalSync("worker.dev", "@T-0002", "schema-sync",
+          "Worker-1 已对齐 CSV 分块流式 API Schema（row/code/detail），@T-0002 可直接消费生成趋势图。",
+          { ticketId: "T-0001", roleId: "worker.dev" });
         demoTimers.push(setTimeout(function () {
           var t1 = Date.now();
-          int.store.set({
-            cursors: {
-              coordinator: {
-                agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-                badgeNo: "#01", anchorId: "node:sec-2", nodeId: "sec-2", action: "wb_plan", phase: "intent",
-                intent: "巡检蓝图 1.2 并对齐图表标准", click: true, seenAt: t1
-              },
-              "worker.errand": {
-                agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
-                badgeNo: "#04", anchorId: "ticket:T-0004", ticketId: "T-0004", nodeId: "sec-2", action: "wb_mobile", phase: "execution",
-                intent: "操控移动副屏采回对比结论（免QA直结）", click: true, seenAt: t1
-              },
-              "qa.blackbox": {
-                agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-                badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_review", phase: "review",
-                intent: "实测产物并对照蓝图", click: true, seenAt: t1
-              }
+          var cursors1 = {
+            coordinator: {
+              agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
+              badgeNo: "#01", anchorId: "node:sec-2", nodeId: "sec-2", action: "wb_plan", phase: "intent",
+              intent: "巡检蓝图 1.2 并响应 @T-0002 决策请求", click: true, seenAt: t1
+            },
+            "qa.blackbox": {
+              agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+              badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_review", phase: "review",
+              intent: "实测产物并对照蓝图", click: true, seenAt: t1
             }
-          });
+          };
+          if (hasErrand) {
+            cursors1["worker.errand"] = {
+              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
+              badgeNo: "#04", anchorId: "ticket:T-0004", ticketId: "T-0004", nodeId: "sec-2", action: "wb_mobile", phase: "execution",
+              intent: "操控移动副屏采回对比结论（免QA直结）", click: true, seenAt: t1
+            };
+          }
+          int.store.set({ cursors: cursors1 });
+          pushRehearsalSync("worker.research", "@coordinator", "need-decision",
+            "Worker-2 请示：趋势图导出分辨率默认 1080p 轻量预览还是 4K 高清打印？",
+            { ticketId: "T-0002", roleId: "worker.research", needDecision: true, options: ["1080p 轻量", "4K 高清"] });
         }, 1450));
         demoTimers.push(setTimeout(function () {
+          pushRehearsalSync("coordinator", "@T-0002", "dialogue.reply",
+            "主控已拍板批准「1080p 轻量」为默认导出，附 --hd 参数支持 4K，已推送回 @T-0002 继续施工。",
+            { ticketId: "T-0002", roleId: "coordinator", isReply: true });
+          pushRehearsalSync("qa.blackbox", "@T-0001", "qa-feedback",
+            "黑盒 QA 已完成 100MB CSV 边界压测，仅需补一条 --encoding 参数提示即可合入！",
+            { ticketId: "T-0001", roleId: "qa.blackbox" });
+        }, 2500));
+        demoTimers.push(setTimeout(function () {
           int.store.set({ fleetRehearsing: false });
-        }, 3200));
+        }, 3600));
       });
     }
     if (btnAbout && modal) {

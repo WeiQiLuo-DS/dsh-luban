@@ -13,7 +13,10 @@ export interface DropinModule {
   summary?: string;
   tool?: WorkbenchToolDef;
   tools?: WorkbenchToolDef[];
-  mount?: (chassis: WorkbenchChassis, env: unknown) => Promise<void> | void;
+  mount?: (
+    chassis: WorkbenchChassis,
+    env: unknown,
+  ) => Promise<void | (() => unknown) | { dispose?: () => unknown }> | void | (() => unknown) | { dispose?: () => unknown };
 }
 
 export interface ParsedPyHeader {
@@ -101,6 +104,7 @@ export function parsePythonDropinHeader(filePath: string, source: string): Parse
     const flags = (pm[2] ?? "string").split(",").map((s) => s.trim().toLowerCase());
     const ptype = (VALID_PARAM_TYPES.has(flags[0]) ? flags[0] : "string") as ToolParamSpec["type"];
     const spec: ToolParamSpec = { type: ptype, description: pm[3]?.trim() || pm[1] };
+    if (ptype === "array") spec.items = { type: "string" };
     if (flags.includes("required")) spec.required = true;
     parameters[pm[1]] = spec;
   }

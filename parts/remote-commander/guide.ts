@@ -1,7 +1,8 @@
 /** Self-describing live guide, local environment probe, and single-file teaching adapter seeder. */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { DshImLike } from "./types.ts";
 
 export interface RemoteEnvironmentProbe {
@@ -137,55 +138,69 @@ export function buildRemoteGuide(opts: {
   const env = probeLocalEnvironment(opts);
   const agentInterviewScript = [
     "你正在帮一位零代码基础的新手配置工作台手机遥控，请严格按下面 4 步对话：",
-    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（微信/QQ/飞书/Telegram/钉钉群/Bark/Server酱/iPhone 快捷指令/浏览器）② 只要「做完提醒我」，还是要「随时发话遥控」？",
-    "第 2 步｜根据本机探测结果挑选最省事的一条路（不用用户懂技术名词）：能直接勾选的就别让写代码；单向提醒优先配置 Webhook 或 20 行单文件教具；跨公网优先 Tailscale 或云中转。",
-    `第 3 步｜全程由你代劳落地：把个人通用适配器放进全局槽 ${env.globalPartsDir}（跨项目自动生效、不污染当前工程代码），不要让小白手动改 JSON。`,
-    "第 4 步｜收尾闭环：调用 wb_remote(test) 发一条测试通知，或让用户在手机回一句「进度」亲眼看到结果。",
+    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（ShellMind 等无线伴侣端 / 微信 / QQ / 飞书 / Telegram / 钉钉群 / Bark / 快捷指令 / 浏览器）② 只要「做完提醒我」，还是要「随时发话遥控或让手机副屏跑外勤」？",
+    "第 2 步｜根据本机探测结果挑选最省事的一条路：要连 ShellMind 等移动伴侣端直接调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) 一键装入伴侣零件；单向提醒优先配 Webhook（已放开局域网/私网地址）或单文件教具；跨公网优先 Tailscale。",
+    `第 3 步｜全程由你代劳落地：把个人通用适配器或 mobile-companion.mjs 放进全局槽 ${env.globalPartsDir}（跨项目自动生效、不污染当前工程代码），不要让小白手动改 JSON。`,
+    "第 4 步｜收尾闭环：调用 wb_remote(test) 发一条测试通知，或让用户在手机端探测 /remote/ping 或回一句「进度」亲眼看到结果。",
   ];
 
   const socketContract = {
     inbound: {
       http: `POST ${env.apiBase}/remote/command`,
-      auth: "本机调用带 Header `X-Workbench-Remote: 1`；跨设备带 `Authorization: Bearer <token>`",
-      body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 暂停 | 继续 | 重启 | 任意自然语言", idempotencyKey: "optional string" },
+      auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>`",
+      body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 暂停 | 继续 | 重启 | 主控转生 | 任意自然语言", idempotencyKey: "optional string" },
       inProcess: "wb_remote({ action: 'command', text })",
     },
     outbound: {
       inProcessEvent: "chassis.on('remote.notify', ({ kind, text, payload, at }) => ...)",
       sse: `GET ${env.apiBase}/events (event: remote.notify)`,
-      webhook: "POST <webhookUrl> (Header: X-Workbench-Event, optional X-Workbench-Signature sha256)",
+      webhook: "POST <webhookUrl>（支持公网及局域网/私网地址；Header: X-Workbench-Event，可选 X-Workbench-Signature sha256）",
       note: "remote.notify 已完成 4 类降噪筛选、3 秒去重、返工≥2次阈值过滤与人话排版，外部适配器直接转发 ev.text 即可。",
+    },
+    dialogue: {
+      http: `POST/GET ${env.apiBase}/dialogue`,
+      note: "桌面端星图节点/虚拟光标/工单点击直连 /dialogue 气泡聊天；跨角色 wb_sync 支持 @T-xxxx / @qa / @coordinator / needDecision 自动唤醒与 4 轮熔断。",
     },
   };
 
   const scenarios = [
     {
+      id: "mobile-companion",
+      title: "1. 无线移动伴侣一键接入（ShellMind / :8952 局域网网关）",
+      fitFor: "想让电脑和手机副屏双向闭环（电脑下发 wb_mobile 外勤任务、手机长轮询/回传、免 QA 直结）的用户。",
+      steps: [
+        "在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
+        "免改内核热挂载 :8952 网关（GET /remote/ping、POST /remote/mobile/{poll,result}）、wb_mobile 工具与 worker.errand（skipQa: true）",
+        "手机伴侣端用 candidateUrls 中的局域网/热点地址配合 Bearer Token 即可互联",
+      ],
+    },
+    {
       id: "builtin-dsh-im",
-      title: "1. 内置示范教具（dsh-im 九渠道）",
+      title: "2. 内置示范教具（dsh-im 九渠道）",
       fitFor: "已经装了 @xmanrui/dsh-im（微信 / QQ / 飞书等）的用户，开箱勾选即用。",
       steps: ["在工作台「📱 手机遥控」勾选联系人", "点「发测试消息」确认收到", "需要双向回复时点「连到当前对话」"],
     },
     {
       id: "one-way-push",
-      title: "2. 单向通知（Bark / Server酱 / ntfy / 钉钉或企微群机器人）",
-      fitFor: "只想做完、卡住时手机震一下提醒的用户。",
-      steps: ["有现成 Webhook 直接填网址或让 AI 调用 wb_remote(configure)", "格式特殊就用 seed_adapter 生成单文件推送信模板放到全局零件目录"],
+      title: "3. 单向通知（Bark / Server酱 / ntfy / 局域网或钉钉企微群 Webhook）",
+      fitFor: "只想做完、卡住时手机震一下提醒的用户（支持本机与局域网私网 Webhook）。",
+      steps: ["有现成 Webhook 直接填网址或让 AI 调用 wb_remote(configure)", "格式特殊就用 seed_adapter 生成单文件推送模板放到全局零件目录"],
     },
     {
       id: "ios-shortcuts",
-      title: "3. iPhone 快捷指令 / Siri 语音遥控",
+      title: "4. iPhone 快捷指令 / Siri 语音遥控",
       fitFor: "苹果手机用户想喊一句 Siri 查进度或新建任务。",
       steps: ["配合 Tailscale/局域网地址指向 POST /remote/command", "带 Bearer 密钥和 text 字段，AI 可直接把返回值念出来"],
     },
     {
       id: "mobile-web",
-      title: "4. 免装任何软件的手机网页教具",
+      title: "5. 免装任何软件的手机网页教具",
       fitFor: "同一个 Wi-Fi 或开启了 Tailscale，手机浏览器直接点开使用。",
       steps: [`访问 ${env.apiBase}/remote/ui`, "首次在电脑点「显示并复制密钥」粘贴一次即可"],
     },
     {
       id: "custom-dropin",
-      title: "5. 任意第三方软件（AI 热插拔单文件适配器）",
+      title: "6. 任意第三方软件（AI 热插拔单文件适配器）",
       fitFor: "Telegram Bot、Discord、邮件、Home Assistant 音箱或其他小众工具。",
       steps: [`由 AI 调用 wb_remote(seed_adapter) 放入 ${env.globalPartsDir}`, "按平台收发格式补齐 10~20 行代码并去掉 _example- 前缀立即热生效"],
     },
@@ -196,13 +211,13 @@ export function buildRemoteGuide(opts: {
     "",
     `- 本机接口地址：\`${env.apiBase}\``,
     `- dsh-im 示范教具可用：${env.imAvailable ? "是" : "否（完全不影响使用其他方式）"}`,
-    `- 个人全局零件目录（推荐放适配器）：\`${env.globalPartsDir}\``,
+    `- 个人全局零件目录（推荐放适配器 / mobile-companion.mjs）：\`${env.globalPartsDir}\``,
     `- 局域网 / Tailscale 地址：${env.lanAddresses.map((x) => x.address).join(", ") || "未检测到外网网卡"}`,
     "",
     "## AI 引导小白对话剧本",
     ...agentInterviewScript.map((s) => `- ${s}`),
     "",
-    "## 五条常见接入路子",
+    "## 六条常见接入路子",
     ...scenarios.flatMap((s) => [`### ${s.title}`, `- 适合谁：${s.fitFor}`, ...s.steps.map((st) => `  - ${st}`)]),
     "",
   ].join("\n");
@@ -218,17 +233,40 @@ export function buildRemoteGuide(opts: {
   };
 }
 
+function resolveCompanionTemplatePath(pkgRoot?: string): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    ...(typeof pkgRoot === "string" && pkgRoot.trim() ? [join(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : []),
+    resolve(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve(here, "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    join(process.cwd(), "examples", "parts", "mobile-companion.mjs"),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error("未找到官方无线伴侣零件模板 examples/parts/mobile-companion.mjs");
+}
+
 export function seedRemoteAdapterExample(opts: {
   targetDir: string;
-  template?: "push" | "bot" | "all";
+  template?: "push" | "bot" | "companion" | "all";
   force?: boolean;
+  pkgRoot?: string;
 }): { written: string[]; skipped: string[]; targetDir: string; nextStep: string } {
   const mode = opts.template ?? "all";
   const force = opts.force === true;
   mkdirSync(opts.targetDir, { recursive: true });
   const files: Array<{ name: string; content: string }> = [];
-  if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
-  if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
+  if (mode === "companion") {
+    files.push({
+      name: "mobile-companion.mjs",
+      content: readFileSync(resolveCompanionTemplatePath(opts.pkgRoot), "utf8"),
+    });
+  } else {
+    if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
+    if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
+  }
 
   const written: string[] = [];
   const skipped: string[] = [];
@@ -245,6 +283,8 @@ export function seedRemoteAdapterExample(opts: {
     written,
     skipped,
     targetDir: opts.targetDir,
-    nextStep: "默认以 _example- 开头处于休眠教学状态；填好你自己的推送或机器人逻辑并去掉 _example- 前缀，工作台就会自动热加载。",
+    nextStep: mode === "companion"
+      ? "已将无线移动伴侣生态零件 mobile-companion.mjs 写入零件目录，dropin-parts 将自动热挂载 worker.errand、wb_mobile 与 :8952 局域网网关。"
+      : "默认以 _example- 开头处于休眠教学状态；填好你自己的推送或机器人逻辑并去掉 _example- 前缀，工作台就会自动热加载。",
   };
 }

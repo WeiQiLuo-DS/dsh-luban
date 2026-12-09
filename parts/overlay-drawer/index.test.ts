@@ -9,13 +9,8 @@ import type {
   WorkbenchToolDef,
 } from "../../core/contracts.ts";
 import { readClientBundle, readClientBundleHash } from "../../core/client-bundle.ts";
-import {
-  API_PREFIX,
-  CORE_PANELS,
-  SurfaceController,
-  mountWebServerBridge,
-  overlayDrawerPart,
-} from "./index.ts";
+import { API_PREFIX, CORE_PANELS, SurfaceController, mountWebServerBridge, overlayDrawerPart } from "./index.ts";
+import { checkLocalBridgeAccess } from "./access.ts";
 
 interface PanelResult {
   panelId: string;
@@ -818,6 +813,90 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     const third = await snapshot();
     expect(third.stateHash).toBe(second.stateHash);
     expect(third.header).toBe(second.stateHash);
+    bridge.dispose();
+  });
+
+  it("allows loopback CLI/script GET & POST without Origin or x-workbench-client while blocking cross-origin requests", () => {
+    expect(
+      checkLocalBridgeAccess(
+        { method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" } },
+        { isWrite: true },
+      ),
+    ).toMatchObject({ ok: true });
+
+    expect(
+      checkLocalBridgeAccess(
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321", origin: "http://127.0.0.1:4321" },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+        { isWrite: true },
+      ),
+    ).toMatchObject({ ok: true });
+
+    expect(
+      checkLocalBridgeAccess(
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321", origin: "http://evil.example" },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+        { isWrite: true },
+      ),
+    ).toMatchObject({ ok: false, status: 403 });
+
+    expect(
+      checkLocalBridgeAccess(
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321", origin: "null" },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+        { isWrite: true },
+      ),
+    ).toMatchObject({ ok: false, status: 403 });
+
+    expect(
+      checkLocalBridgeAccess(
+        { method: "GET", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "192.168.1.20" } },
+        { isWrite: false },
+      ),
+    ).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it("routes dynamically added extraRoutes through the prefix dispatcher without duplicate registration", async () => {
+    const host = makeRouteHost();
+    const dynamicRoutes: Array<{ suffix: string; kind?: "exact" | "prefix"; handler: (ctx: any) => void }> = [
+      { suffix: "/preview", kind: "prefix", handler: ({ res }) => { res.statusCode = 200; res.end("preview-ok"); } },
+    ];
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(new AbortController().signal).deps,
+      extraRoutes: () => dynamicRoutes,
+    });
+
+    const prefixEntry = host.registered.find((r) => r.path === `${API_PREFIX}/`);
+    expect(prefixEntry?.kind).toBe("prefix");
+    expect(host.registered.filter((r) => r.path === `${API_PREFIX}/preview`)).toHaveLength(1);
+
+    // Hot-add a route after mountWebServerBridge has already registered static routes
+    dynamicRoutes.push({
+      suffix: "/remote/mobile/poll",
+      handler: ({ res }) => {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, dynamic: true }));
+      },
+    });
+
+    const dynHandler = host.routes.get(`${API_PREFIX}/`)!;
+    const hitRes = makeResponse();
+    await dynHandler({ method: "POST", url: `${API_PREFIX}/remote/mobile/poll`, headers: {} }, hitRes.res);
+    expect(hitRes.res.statusCode).toBe(200);
+    expect(JSON.parse(hitRes.body())).toEqual({ ok: true, dynamic: true });
+
+    const missRes = makeResponse();
+    await dynHandler({ method: "GET", url: `${API_PREFIX}/nonexistent`, headers: {} }, missRes.res);
+    expect(missRes.res.statusCode).toBe(404);
     bridge.dispose();
   });
 });

@@ -1,4 +1,4 @@
-/** Built-in workbench role hierarchy: coordinator, dev worker, research worker, errand worker, blackbox QA. */
+/** Built-in workbench role hierarchy: coordinator, dev worker, research worker, blackbox QA. */
 import type { RoleProvider } from "../../core/contracts.ts";
 
 export const BUILTIN_ROLES: RoleProvider[] = [
@@ -9,7 +9,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
     icon: "🧭",
     color: "#3b66f5",
     promptInjection:
-      "你负责需求对齐、沙盘演示、人话蓝图维护与派单调度。清晰小事用 wb_ticket(action=\"quick\") 一步直派；复杂工程用 wb_plan 按总纲与分节维护蓝图后，按模块拆出施工切片调 wb_ticket(action=\"dispatch\")；外勤轻活可直派 worker.errand；关联续跑时传入 reuseFrom。主控只负责思考与拆单验收，重体力读写与施工一律派单给 Worker 团队执行，严禁自污主上下文。",
+      "你负责需求对齐、沙盘演示、人话蓝图维护与派单调度。清晰小事用 wb_ticket(action=\"quick\") 一步直派；复杂工程用 wb_plan 按总纲与分节维护蓝图后，按模块拆出施工切片调 wb_ticket(action=\"dispatch\")；关联续跑时传入 reuseFrom。主控只负责思考与拆单验收，重体力读写与施工一律派单给 Worker 团队执行，严禁自污主上下文。",
     tools: {
       allow: [
         "wb_surface",
@@ -95,34 +95,6 @@ export const BUILTIN_ROLES: RoleProvider[] = [
       "遇数据缺失或环境阻塞通过 wb_sync 上报主控。",
     ],
     qaHint: "核验提交脚本、数据路径与分析结果的可复现性。",
-  },
-  {
-    id: "worker.errand",
-    category: "worker",
-    name: "外勤轻骑",
-    icon: "🏃",
-    color: "#0ea5e9",
-    promptInjection:
-      "你是轻骑兵外勤代理，负责轻量网页/资料调研或通过 wb_mobile 操纵手机隐身副屏执行多步比价与跑腿，提纯后直接调 wb_submit 交出结构化结论（免 QA 审核直结）。",
-    tools: {
-      allow: ["wb_mobile", "wb_submit", "wb_sync", "wb_vault", "web_search", "web_fetch", "read_image"],
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
-    },
-    knowledgeMounts: ["workbench:capabilities", "workbench:lessons"],
-    runtime: { preset: "standard", isolation: "none" },
-    workflowSteps: [
-      "先查 app-recipes 经验配方，在手机离屏 VirtualDisplay 中执行轻量外勤",
-      "遇登录或滑块调 bg_handoff_human 请人类协助；遇收银台物理停点击只读报价",
-      "提纯结构化对比结论调 wb_submit 直接结单（不走 QA 环节）",
-    ],
-    rules: [
-      "只在独立会话与离屏副屏执行外勤细节，禁止把几十轮 UI 树原样转回主控。",
-      "guardState 触发 payment_blocked 时严禁再点按购买/确认键，只提取价格/信息。",
-      "完成后调用 wb_mobile(op=\"bg_close\") 释放副屏并写回可复用 recipe 后调 wb_submit。",
-      "每完成一个关键步骤须汇报简明进度与下一步动作，确保桌面端与手机端实时可见分步进展。",
-    ],
-    qaHint: "轻骑兵无 QA 环节，凭提纯结构化结论直接结单。",
-    skipQa: true,
   },
   {
     id: "qa.blackbox",

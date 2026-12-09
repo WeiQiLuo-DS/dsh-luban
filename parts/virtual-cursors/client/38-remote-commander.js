@@ -68,38 +68,27 @@ function remoteToggleTarget(state, bot, t) {
 function remoteSendTest(bot, t) {
   var key = remoteTargetKey(bot.botId, t.targetId);
   store.set({ remoteBusy: "test:" + key });
-  remotePostJson(URLS.remote + "/test", {
-    botId: bot.botId, targetId: t.targetId, channel: bot.channel, label: t.name || t.targetId,
-  }).then(function (res) {
-    store.set({ remoteBusy: "" });
-    flash((res && res.message) || "测试消息已发送");
-    loadState();
+  remotePostJson(URLS.remote + "/test", { botId: bot.botId, targetId: t.targetId, channel: bot.channel, label: t.name || t.targetId }).then(function (res) {
+    store.set({ remoteBusy: "" }); flash((res && res.message) || "测试消息已发送"); loadState();
   }).catch(function (err) {
-    store.set({ remoteBusy: "" });
-    flash("发送测试失败：" + String((err && err.message) || err));
+    store.set({ remoteBusy: "" }); flash("发送测试失败：" + String((err && err.message) || err));
   });
 }
 function remoteBindTarget(bot, t) {
   var key = remoteTargetKey(bot.botId, t.targetId);
   store.set({ remoteBusy: "bind:" + key });
   remotePostJson(URLS.remote + "/bind", { botId: bot.botId, targetId: t.targetId }).then(function (res) {
-    store.set({ remoteBusy: "" });
-    flash((res && res.message) || "操作完成");
-    remoteLoadDiscovery();
+    store.set({ remoteBusy: "" }); flash((res && res.message) || "操作完成"); remoteLoadDiscovery();
   }).catch(function (err) {
-    store.set({ remoteBusy: "" });
-    flash("绑定失败：" + String((err && err.message) || err));
+    store.set({ remoteBusy: "" }); flash("绑定失败：" + String((err && err.message) || err));
   });
 }
 function remoteRunLocalCmd(text) {
   store.set({ remoteBusy: "cmd" });
   remotePostJson(URLS.remote + "/command", { channel: "desktop-ui", senderId: "human", text: text }).then(function (res) {
-    store.set({ remoteBusy: "" });
-    flash((res && res.reply) || "已完成");
-    loadState();
+    store.set({ remoteBusy: "" }); flash((res && res.reply) || "已完成"); loadState();
   }).catch(function (err) {
-    store.set({ remoteBusy: "" });
-    flash("操作失败：" + String((err && err.message) || err));
+    store.set({ remoteBusy: "" }); flash("操作失败：" + String((err && err.message) || err));
   });
 }
 function remoteRevealOrRotate(action) {
@@ -110,37 +99,35 @@ function remoteRevealOrRotate(action) {
     if (tok) bridgeCopyText(tok, action === "rotate" ? "已重置并复制新密钥" : "已显示并复制手机访问密钥");
     loadState();
   }).catch(function (err) {
-    store.set({ remoteBusy: "" });
-    flash("获取密钥失败：" + String((err && err.message) || err));
+    store.set({ remoteBusy: "" }); flash("获取密钥失败：" + String((err && err.message) || err));
   });
 }
-function remoteSeedExamples() {
-  store.set({ remoteBusy: "seed" });
-  remotePostJson(URLS.remote + "/seed-adapter", { template: "all", scope: "global" }).then(function (res) {
+function remoteSeedTemplate(template, busyKey, refreshAfter) {
+  store.set({ remoteBusy: busyKey });
+  return remotePostJson(URLS.remote + "/seed-adapter", { template: template, scope: "global" }).then(function (res) {
     store.set({ remoteBusy: "" });
-    var count = (res && Array.isArray(res.written) ? res.written.length : 0);
     var dir = (res && res.targetDir) || "";
-    flash(count > 0 ? ("已生成 " + count + " 份教具样板到 " + dir) : ("样板已存在于 " + dir));
+    if (template === "companion") {
+      flash((res && res.nextStep) || ("已装入无线移动伴侣扩展零件到 " + dir + "，正在热挂载…"));
+      if (refreshAfter) loadState();
+    } else {
+      var count = (res && Array.isArray(res.written) ? res.written.length : 0);
+      flash(count > 0 ? ("已生成 " + count + " 份教具样板到 " + dir) : ("样板已存在于 " + dir));
+    }
+    return res;
   }).catch(function (err) {
     store.set({ remoteBusy: "" });
-    flash("生成样板失败：" + String((err && err.message) || err));
+    flash((template === "companion" ? "装入移动伴侣零件失败：" : "生成样板失败：") + String((err && err.message) || err));
+    return null;
   });
 }
+function remoteSeedExamples() { return remoteSeedTemplate("all", "seed", false); }
+function remoteInstallCompanion() { return remoteSeedTemplate("companion", "companion", true); }
 function remoteNotifySwitch(label, key, notify, busy) {
   var checked = notify[key] !== false;
-  return h("label", {
-    key: key,
-    style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: C.text, cursor: "pointer" },
-  },
-  h("input", {
-    type: "checkbox", checked: checked, disabled: busy,
-    onChange: function () {
-      var patch = {};
-      patch[key] = !checked;
-      remoteSaveConfig({ notify: patch });
-    },
-  }),
-  h("span", null, label));
+  return h("label", { key: key, style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: C.text, cursor: "pointer" } },
+    h("input", { type: "checkbox", checked: checked, disabled: busy, onChange: function () { var patch = {}; patch[key] = !checked; remoteSaveConfig({ notify: patch }); } }),
+    h("span", null, label));
 }
 function remoteDshImSection(state, rc, busy) {
   var disc = state.remoteDiscovery;
@@ -148,10 +135,7 @@ function remoteDshImSection(state, rc, busy) {
     return h("div", { className: "wb-card", "data-remote-ref": "dsh-im" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("span", { style: { fontWeight: 600, fontSize: 12 } }, "🧩 内置示范教具 · dsh-im（可选）"),
-        h("button", {
-          type: "button", className: "wb-btn", "data-remote-discover": "true",
-          disabled: state.remoteLoading, onClick: remoteLoadDiscovery,
-        }, state.remoteLoading ? "检查中…" : "检查本机机器人")));
+        h("button", { type: "button", className: "wb-btn", "data-remote-discover": "true", disabled: state.remoteLoading, onClick: remoteLoadDiscovery }, state.remoteLoading ? "检查中…" : "检查本机机器人")));
   }
   var bots = Array.isArray(disc.bots) ? disc.bots : [];
   if (!disc.available) {
@@ -162,9 +146,7 @@ function remoteDshImSection(state, rc, busy) {
   if (!bots.length || !bots.some(function (b) { return Array.isArray(b.targets) && b.targets.length > 0; })) {
     return h("div", { className: "wb-card", "data-remote-ref": "dsh-im", "data-remote-guide": disc.stage || "empty" },
       h("h4", { className: "wb-card-title" }, "🧩 内置示范教具 · dsh-im（" + (disc.headline || "可选") + "）"),
-      (disc.steps || []).map(function (step, i) {
-        return h("p", { key: i, className: "wb-muted", style: { margin: "2px 0" } }, step);
-      }));
+      (disc.steps || []).map(function (step, i) { return h("p", { key: i, className: "wb-muted", style: { margin: "2px 0" } }, step); }));
   }
   return h("div", { style: { display: "grid", gap: 6 }, "data-remote-ref": "dsh-im" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between", padding: "0 2px" } },
@@ -179,37 +161,39 @@ function remoteDshImSection(state, rc, busy) {
         targets.length ? targets.map(function (t) {
           var selected = remoteHasTarget(rc.targets, bot.botId, t.targetId);
           var key = remoteTargetKey(bot.botId, t.targetId);
-          return h("div", {
-            key: key,
-            style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "4px 6px", borderRadius: 6, background: C.bgSoft },
-          },
-          h("label", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer", flex: 1 } },
-            h("input", { type: "checkbox", checked: selected, disabled: busy, onChange: function () { remoteToggleTarget(state, bot, t); } }),
-            h("span", null, t.name || t.targetId)),
-          h("div", { className: "wb-row" },
-            h("button", {
-              type: "button", className: "wb-btn", disabled: state.remoteBusy === "test:" + key,
-              onClick: function () { remoteSendTest(bot, t); },
-            }, state.remoteBusy === "test:" + key ? "发送中…" : "发测试消息"),
-            bot.supportsBind ? h("button", {
-              type: "button", className: "wb-btn", disabled: state.remoteBusy === "bind:" + key,
-              title: "把这个聊天绑定到当前工作区主控，方便手机直接发话指挥",
-              onClick: function () { remoteBindTarget(bot, t); },
-            }, "连到当前对话") : null));
+          return h("div", { key: key, style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "4px 6px", borderRadius: 6, background: C.bgSoft } },
+            h("label", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer", flex: 1 } },
+              h("input", { type: "checkbox", checked: selected, disabled: busy, onChange: function () { remoteToggleTarget(state, bot, t); } }),
+              h("span", null, t.name || t.targetId)),
+            h("div", { className: "wb-row" },
+              h("button", { type: "button", className: "wb-btn", disabled: state.remoteBusy === "test:" + key, onClick: function () { remoteSendTest(bot, t); } }, state.remoteBusy === "test:" + key ? "发送中…" : "发测试消息"),
+              bot.supportsBind ? h("button", { type: "button", className: "wb-btn", disabled: state.remoteBusy === "bind:" + key, title: "把这个聊天绑定到当前工作区主控，方便手机直接发话指挥", onClick: function () { remoteBindTarget(bot, t); } }, "连到当前对话") : null));
         }) : h("p", { className: "wb-muted" }, "在手机给这个机器人发一句「你好」，再到「设置 → IM 机器人」保存联系人目标即可勾选。"));
     }));
 }
 function remoteCompanionCard(state, rc) {
-  var mob = rc.mobileDevice || {};
+  var mc = state && state.mobileCompanion;
+  if (!mc || typeof mc !== "object") {
+    var installing = state && state.remoteBusy === "companion";
+    return h("div", { className: "wb-card", "data-remote-companion": "missing" },
+      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+        h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（未装入）"),
+        h("span", { className: "wb-chip", style: { color: C.muted } }, "热插拔扩展")),
+      h("p", { className: "wb-muted" }, "装入后零重启热长出局域网网关（默认 :8952）、wb_mobile 副屏工具与 worker.errand 外勤轻骑角色，支持任意兼容无线伴侣客户端。"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
+        disabled: installing, onClick: remoteInstallCompanion
+      }, installing ? "正在装入零件…" : "🧩 一键装入无线移动伴侣扩展零件"));
+  }
+  var mob = (mc.mobileDevice && typeof mc.mobileDevice === "object") ? mc.mobileDevice : {};
   var mobOnline = mob.online === true;
   var mobText = mobOnline ? ("📱 移动伴侣在线 · " + (mob.deviceName || mob.deviceId || "已就绪")) : "📱 移动伴侣待连接";
-  var urls = Array.isArray(rc.candidateUrls) ? rc.candidateUrls : [];
-  var portVal = rc.lanPort != null ? rc.lanPort : 0;
-  var lanState = rc.lanListening ? ("端口 " + portVal + " 监听中") : ("端口 " + portVal + " 未监听");
-  if (rc.lanError) lanState += "（" + rc.lanError + "）";
+  var urls = Array.isArray(mc.candidateUrls) ? mc.candidateUrls : [];
+  var portVal = mc.lanPort != null ? mc.lanPort : 0;
+  var lanState = (mc.lanListening ? ("端口 " + portVal + " 监听中") : ("端口 " + portVal + " 未监听")) + (mc.lanError ? ("（" + mc.lanError + "）") : "");
   return h("div", { className: "wb-card", "data-remote-companion": "true" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-      h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣网关（Joint Contract v2）"),
+      h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（" + (mobOnline ? "在线" : "待配置") + "）"),
       h("span", { className: "wb-chip", style: { color: mobOnline ? C.ok : C.muted } }, mobText)),
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("span", { className: "wb-muted" }, "局域网服务：" + lanState),
@@ -246,7 +230,8 @@ function remoteCommanderBody(state, compact) {
   var guideBase = resolveRemoteEndpointUrl(rc.guideEndpoint, API + "/remote/guide", apiOrigin);
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
   var webhookVal = state.remoteWebhookDraft !== undefined ? state.remoteWebhookDraft : (rc.webhookUrl || "");
-  var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (rc.lanPort != null ? String(rc.lanPort) : "0");
+  var mc = state && state.mobileCompanion;
+  var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
       h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),

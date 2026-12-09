@@ -1,8 +1,8 @@
 # dsh-workbench-v2 架构蓝图（第一性原理 · 局部能量最低点终版）
 
-> **最后修订**：2026-11-29（基于真实 DSH 桌面端实测、代码级调用链审计与全链路推演收敛）  
+> **最后修订**：2026-12-09（收敛回归「小模型的脚手架，大模型的省事儿通道，不限死任何东西」核心哲学）  
 > **定位**：面向中文开源社区的 DeepSeek Harness（DSH）多 Agent 协作工作台插件（零第三方运行时依赖，纯 Node 24 + TypeScript + `esbuild`）。  
-> **核心铁律**：**能力直接从活着的 DSH 插件上长出来**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界；通过**物理能力封闭**、**零件自组装插槽**与**双轨低摩擦派单**，让正确做法本身成为局部能量最低点。
+> **核心哲学**：**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界。内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（零前置自定义 Header 门槛）与 **3 条真底线**（禁未经人类批准杀进程、禁 Worker/QA 弹窗打扰人类、黑盒 QA 零放水），其余扩展能力一律通过 `dropin-parts` 单文件热插拔自由生长。
 
 ---
 
@@ -114,10 +114,10 @@ flowchart LR
         Truth[("磁盘唯一真值\n.workbench/blueprint.json + timeline.jsonl\n+ .workbench/tickets/ + 纯文本知识库")]
     end
 
-    subgraph Agents["3. 能力封闭的三角色协作"]
-        Coord["主控路由（DSH 原生或免 API 外部 CLI）\nwb_ticket(quick/dispatch) / wb_plan / wb_surface / wb_sync / wb_vault"]
-        Work["并行执行代理 Worker × N\n槽位隔离 worktree(.worktrees/slot-N) + reuseFrom 热复用 · 出口 wb_submit"]
-        QA["黑盒 QA 验收代理\n禁读源码 · 验 worktree/候选真产物 + 判滑坡缺口 + 写 wb_vault · 出口 wb_review"]
+    subgraph Agents["3. 能力封闭的 4 大核心角色协作"]
+        Coord["主控路由 coordinator（DSH 原生或免 API 外部 CLI）\nwb_ticket(quick/dispatch) / wb_plan / wb_surface / wb_sync / wb_vault"]
+        Work["并行执行代理 Worker（worker.dev / worker.research）\n槽位隔离 worktree(.worktrees/slot-N) + reuseFrom 热复用 · 出口 wb_submit"]
+        QA["黑盒 QA 验收代理 qa.blackbox\n禁读源码 · 验 worktree/候选真产物 + 判滑坡缺口 + 写 wb_vault · 出口 wb_review"]
     end
 
     UI <-->|"真值 /state + /preview + /tool + 全量 SSE"| Shell
@@ -167,7 +167,7 @@ flowchart LR
 | `wb_surface` | `overlay-drawer` | 主控 | 语义呈递/聚焦/钉住/收起浮窗；按真实 SSE 客户端数诚实回报 `rendered: true/false` |
 | `wb_plan` | `blueprint-board` | 主控 | 大工程设计真值：`draft`（草稿本）、`commit`（三面定稿蓝图）、`preview`（原型版本登记与定稿） |
 | `wb_ticket` | `blueprint-board` | 主控 | `quick`（1 步轻量快单）、`dispatch`（蓝图零转述派单）、`start`、`rework`、`intervene`（实时干预）、`snapshot` |
-| `wb_sync` | `temporal-pulse` | 主控 / 执行 / QA | 向 `timeline.jsonl` 发定向（`@peer` / `@qa`）或广播脉冲，经 DSH `tools/post-execute` 增量送达 |
+| `wb_sync` | `temporal-pulse` | 主控 / 执行 / QA | 定向（`@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human`）或 `@all` 广播，支持 `ticketId`/`urgent`/`needDecision`/`options`，空闲自动唤醒、忙碌退避 `<sync-pulse>` |
 | `wb_vault` | `knowledge-vault` | 主控 / 执行 | 检索与沉淀纯文本记忆（`USER.md` / `wiki/*.md` / 本地科研文档 Node 24 FTS5） |
 | `wb_submit` | `blueprint-board` | 执行 | 执行代理唯一交卷出口：写黑盒 `usage-guide.md` 移入 `in-review/` 并懒唤醒 QA |
 | `wb_review` | `blackbox-qa` | QA | QA 唯一验收出口：2 行机读头 + 完整黑盒体验长文（硬拦 `missingBlocks` / 自建考场 / 替身签 `pass`） |
@@ -176,8 +176,8 @@ flowchart LR
 ### 2. 前端 4 块浮窗、沙盘安全探针与全息光标编队
 
 1. **挂载即连 SSE + 全量事件监听**：`Overlay` 挂载时立即建立 `EventSource(/events)` 并监听真实状态事件（`surface.changed`、`agent.cursor`、`agent.sync`、`ticket.intervene`、`qa.reviewed`、`mobile.updated`、`session.bound`、`session.spawned`、`session.failed`；**已正式移除 `ticket.draft.field` 假打字动画**），确保主控调 `wb_surface` 无需先点胶囊即可即时弹窗、`rendered: true`。
-2. **4 块浮窗直连磁盘真值（0 空壳）与 2.3 方案 B 沙盘探针**：
-   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 安全内嵌 `<iframe src="/api/workbench-v2/preview?...">`；`/preview` 路由强制拦截 `.env` / `.git` / `.workbench` 敏感路径（`403`），为 HTML/SVG 注入 `Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:`，并在 HTML 尾部注入只读 `__wbCursorQuery` / `__wbCursorRect` `postMessage` 坐标探针，使虚拟光标能跨沙箱精准锁定预览组件而无须放开同源 DOM；
+2. **4 块浮窗直连磁盘真值（0 空壳）与纯净 `/preview` 同源沙盘**：
+   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 同源内嵌 `<iframe src="/api/workbench-v2/preview?...">`；`/preview` 仅拦截 `.env` / `.git` / `.workbench` 敏感路径与目录穿越（`403`），不注入 `CSP: sandbox` 或额外 `postMessage` 探针脚本，保留自由完整的同源交互体验；本地桥接路由保持回环 + 同源校验，取消 `X-Workbench-*` 前置自定义 Header 门槛；
    - **蓝图与草稿本**：读取 `state.blueprint.nodes`（展示三面原文）与 `state.blueprint.scratchpad`；
    - **任务看板**：读取 `state.tickets` 四列真值（支持 `RoleProvider.skipQa` / `skipQa: true` 免 QA 快速结单直入 `done/`），点选工单后点「发送」直接调真实 `POST /api/workbench-v2/tool`（`wb_ticket.intervene`），同步写 `ticket.md` 并 `steer` 在跑的 Worker；
    - **实时事件流**：首次打开即加载 `state.timelineTail`，随后实时追加 SSE 推送事件。
@@ -185,13 +185,13 @@ flowchart LR
 
 ---
 
-## 七、六条硬红线与免海外 API 外部强路由协作边界
+## 七、六条硬红线与生态热插拔扩展（含 3 条真底线）
 
-1. **一刀切防误杀用户软件红线（`execution-guard` + `external-router` 双重物理生效）**：任何代理（含主控与外部 CLI）执行 `Stop-Process / taskkill / tskill / kill / pkill / killall / wmic process delete` 一律物理拦截，**必须上报人类本人当场确认**；在外部 `agy` CLI 侧同步由 `permissions.deny`（优先级 `Deny > Ask > Allow`）强制兜底。
-2. **保护人类注意力（`role-confinement`）**：Worker 与 QA 物理拔掉 `ask_user_question` / `ask_user` / `ask_question` / `user_questions`；遇缺工具或阻塞只向主控上报。
-3. **黑盒 QA 零放水铁律（`blackbox-qa`）**：① 考生不得自建考场；② 替身环境永不签发最终 `pass`（未真机验真项必写 `missingBlocks`）；③ 实测出现静默丢失或并发孤儿资源一律禁判 `pass`。
-4. **跨会话 `steer` 推单 + 跨进程锁（`session-orchestrator`）**：默认 `steer` 插入投递（空闲回退 `queue`），`send` 成功后才落账去重，写 `sessions.json` 必须持 `.lock` 并兼容 Windows `EPERM`。
-5. **运行期零编译热长零件（`dropin-parts`）**：往 `.workbench/parts/` 放单文件 `.mjs/.ts` 或带 `# @wb-part` 声明头的 `.py`，零编译热升格为原生工具并入「设置 → 工作台」逐件开关。
+1. **【真底线 1】一刀切防误杀用户软件红线（`execution-guard` + `external-router` 双重物理生效）**：任何代理（含主控与外部 CLI）执行 `Stop-Process / taskkill / tskill / kill / pkill / killall / wmic process delete` 一律物理拦截，**必须上报人类本人当场确认**；在外部 `agy` CLI 侧同步由 `permissions.deny`（优先级 `Deny > Ask > Allow`）强制兜底。
+2. **【真底线 2】保护人类注意力（`role-confinement`）**：Worker 与 QA 物理拔掉 `ask_user_question` / `ask_user` / `ask_question` / `user_questions`；遇缺工具或阻塞只向主控上报。
+3. **【真底线 3】黑盒 QA 零放水铁律（`blackbox-qa`）**：① 考生不得自建考场；② 替身环境永不签发最终 `pass`（未真机验真项必写 `missingBlocks`）；③ 实测出现静默丢失或并发孤儿资源一律禁判 `pass`。
+4. **跨会话 `steer` 推单 + 跨进程锁（`session-orchestrator`）**：默认 `steer` 插入投递（空闲回退 `queue`），`send` 成功后才落账去重，写 `sessions.json` 必须持 `.lock` 并兼容 Windows `EPERM`；同时保留按角色实时峰谷工单闸门与跨谷无损续跑。
+5. **运行期零编译热长零件（`dropin-parts`）**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放单文件 `.mjs/.ts` 或带 `# @wb-part` 声明头的 `.py`，零编译热升格为原生工具/角色/路由并入「设置 → 工作台」逐件开关。
 6. **免海外 API 门槛的通用 ACP 外部路由插槽（`external-router`，USB-C 标准直连）**：
    - **放弃脆弱的私有 CLI 纯文本 `stream-json` 转发**，原地升级为约 **250 行零外部依赖的标准 JSON-RPC 2.0 ACP Client 插槽**（已实测本机官方 `agy.exe acp --stdio` 可用，同时天然通吃 `gemini --acp`、`qwen --acp`、`opencode acp`、`claude-agent-acp`、`codex-acp` 等全部支持 ACP 的订阅/本地 CLI）：
      - **零第三方 OAuth 插件、零凭据接触**：只经本地 `stdio` 拉起用户本机已登录的官方 CLI，工作台源码完全透明且碰不到账号 Cookie/Token；
@@ -201,9 +201,18 @@ flowchart LR
      - **零配置动态注入工作台 MCP**：通过 ACP `session/new` 原生自带的 `mcpServers` 字段在建会话时按需注入 `dsh-workbench-v2`（[mcp-bridge.mjs](../scripts/mcp-bridge.mjs)）；`mcp-bridge.mjs` 从 `/state` 动态读取 `state.tools` 与 `state.roles`（支持 `extends` 继承与 `.workbench/parts/*` 热插拔自定义工具），**不再修改用户全局 `~/.gemini/config/mcp_config.json` 或 `~/.gemini/antigravity-cli/settings.json`**；
    - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx.root.get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
    - **消息与角色边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` 等系统块，只放行人类正文与工作台高价值终态回执；显式绑定工程主控时可选只读源码防主控越俎代庖。
-7. **开源通用移动伴侣协议 `Joint Contract v2` 与全无线网关（`remote-commander`）**：
-   - 协议与内核层保持完全厂商中立，不绑定任何特定移动端品牌；任何遵循 `Joint Contract v2` 的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可零硬编码即插即用互联；
-   - 可配置独立无线网关（默认 `0.0.0.0:8952`，支持 `lanPort: 0` 随机端口与私有/回环 IP 防火墙，仅开放 `/api/workbench-v2/remote/*`），提供 `GET /remote/ping`、`GET /remote/state?sinceSeq=`、`POST /remote/config`（`loopbackOnly` + 私网 Webhook SSRF 拦截 + 可配置 `lanPort` / `errandRoleId`）、`POST /remote/command`（`contextMode: "engineering"` 禁降级、`stripL1DraftAdvice` 双轨防锚定账本 `.workbench/dual-ledger.jsonl` 与 L0–L3 四级路由）以及 `POST /remote/mobile/{poll,result}` + `wb_mobile`（含 `payment_blocked` 物理冻结与 `readOnly` 只读安全采集）。
+
+### 生态扩展：`dropin-parts` 标准单文件热插拔伴侣零件与零设卡体验
+
+内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im` 与开放 Webhook（支持公网及局域网/私网地址，不再做 SSRF 误拦）极简底座；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需热插拔：
+
+- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载 `:8952` 网关、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环。
+- **双向协作对话总线（`DialogueRouter` + `/api/workbench-v2/dialogue`）**：
+  - **HTTP 气泡通道**：`session-orchestrator` 注册精确路由 `GET /api/workbench-v2/dialogue`（按 `target`/`ticketId`/`limit` 过滤历史对话）与 `POST /api/workbench-v2/dialogue`（写 `timeline.jsonl` `dialogue.chat` 并广播 `agent.sync`），支撑前端 `34-role-chat.js` 点击编队星图节点、虚拟光标或工单即开 **`💬 双向对话`** 气泡窗。
+  - **主动寻址与忙闲自适应（`dialogue-router.ts`）**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 寻址；目标空闲时通过 `driver.send` 自动唤醒（必要时按角色拉起会话）并将 `res.reply` 自动捕获为 `dialogue.reply` 回传气泡；忙碌时默认不打断（转 `<sync-pulse>` 尾部增量送达），传入 `urgent: true` 或人类发话则立即 `steer` 推送（失败回退 `queue`）。
+  - **4 轮防乒乓熔断器**：`DialogueRouter` 对同一对代理与主题/工单作用域限制最多连续 `MAX_CONSECUTIVE_HOPS = 4` 轮自动互醒（10 分钟窗口），超限后发射 `dialogue.circuit_breaker` 事件交回主控/人类接管（人类发言或工单流转时重置计数）。
+  - **`needDecision` → `questions.json` 裁决回流桥**：`wb_sync(needDecision: true, options?)` 触发 `blueprint-board` 的 `handleSyncQuestionEvent` 自动调用 `deferQuestion` 写入 `questions.json` 待裁决队列；当人类或主控调用 `resolve_question` 后，`session-orchestrator` 通过 `handleQuestionResolved` → `dialogue.pushQuestionResolution` 自动把裁决结果推回原工单对应的 Worker。
+- **角色级实时峰谷工单闸门与非自锁热切**：`session-orchestrator` 按角色模型计价属性实时抓取 DeepSeek 峰谷时段与当年法定节假日（`new-only` / `checkpoint` 两档），仅拦分时计价 Worker，ACP 主控/QA 不受阻且支持看板「⚡ 急单」豁免；`loader/bootloader.js` 对 `wb_reload` 免计入 `inFlight` 并发计数，消除 `wb_reload(hot)` 触发 `swapTo() -> drainInFlight()` 时的自等待死锁。
 
 ---
 

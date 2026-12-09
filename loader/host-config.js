@@ -58,19 +58,26 @@ export async function loadDefineTool() {
   return null;
 }
 
+function normalizeArrayItems(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { type: "string" };
+  if (Array.isArray(raw.oneOf) && raw.oneOf.length > 0) {
+    return { ...raw, oneOf: raw.oneOf.map((branch) => normalizeArrayItems(branch)) };
+  }
+  const type = typeof raw.type === "string" && raw.type.trim() ? raw.type.trim() : "";
+  if (!type || type === "json") return { type: "string" };
+  const out = { ...raw, type };
+  if (type === "object" && out.additionalProperties === undefined) out.additionalProperties = true;
+  if (type === "array") out.items = normalizeArrayItems(out.items);
+  return out;
+}
+
 export function toDshParameters(params = {}) {
   const out = {};
   for (const [key, spec] of Object.entries(params)) {
+    if (!spec || typeof spec !== "object") continue;
     const entry = { type: spec.type, description: spec.description };
     if (spec.required === true) entry.required = true;
-    if (spec.type === "array") {
-      entry.items =
-        spec.items &&
-        typeof spec.items === "object" &&
-        (typeof spec.items.type === "string" || Array.isArray(spec.items.oneOf))
-          ? spec.items
-          : { type: "json" };
-    }
+    if (spec.type === "array") entry.items = normalizeArrayItems(spec.items);
     if (spec.type === "object") entry.additionalProperties = true;
     out[key] = entry;
   }
@@ -129,6 +136,25 @@ export function persistRuntimeEndpoint(apiBase, origin, filePath = join(resolveW
   } catch { /* best-effort */ }
 }
 
+function extractPromptReply(res) {
+  if (typeof res === "string") return res.trim();
+  if (!res || typeof res !== "object") return "";
+  for (const val of [res.reply, res.text, res.output, res.answer, res.message?.text]) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  const content = res.content ?? res.message?.content;
+  if (typeof content === "string" && content.trim()) return content.trim();
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : ""))
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (joined) return joined;
+  }
+  return "";
+}
+
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
 export function createDshSessionRuntime(sc, onBeforeCreate) {
   if (!sc || typeof sc.create !== "function") return null;
@@ -174,12 +200,14 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
       const trySend = (m) =>
         sc.prompt({ requestId: randomUUID(), sessionId, mode: m, content: blocks, clientTimeZone: tz }, AbortSignal.timeout(30_000));
       try {
-        await trySend(mode);
-        return { accepted: true };
+        const res = await trySend(mode);
+        const reply = extractPromptReply(res);
+        return reply ? { accepted: true, reply } : { accepted: true };
       } catch (err) {
         if (mode === "steer") {
-          await trySend("queue");
-          return { accepted: true };
+          const res = await trySend("queue");
+          const reply = extractPromptReply(res);
+          return reply ? { accepted: true, reply } : { accepted: true };
         }
         throw err;
       }

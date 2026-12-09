@@ -13,7 +13,7 @@
 
 > **`dsh-luban`（鲁班工作台）是装在电脑端 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 上的开源多 Agent 协作工作台插件**（支持 Windows / macOS / Linux，零第三方运行时依赖，仅使用 DSH 自带的 Node 24；装好后也支持用手机远程遥控电脑干活）。
 >
-> 日常聊天只在右下角留一枚小胶囊；遇到需要分工推进的复杂工程，就在右侧展开不遮挡对话流的灵动停靠坞与编队星图，通过纯文本磁盘状态、隔离工作树与独立黑盒 QA，把大活交给多模型代理团队自动协作。
+> **核心定位：「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——日常聊天只在右下角留一枚小胶囊；遇到复杂工程，就在右侧展开不遮挡对话流的灵动停靠坞与编队星图，给便宜快速的小模型套上隔离沙盒与黑盒 QA 脚手架，同时给强模型留足自由同源沙盘、一行 `curl` 极简桥接与热插拔扩展通道。
 
 ![dsh-luban 界面预览](docs/assets/preview.png)
 
@@ -62,12 +62,12 @@ dsh plugin --profile web add <本仓库本地路径>
 
 平时用 AI 聊天做简单问答很顺，但一开始做完整项目（多模块软件、一套实验数据、带界面的工具），单窗口很快就乱：需求聊着聊着忘了、多个改动互相覆盖、AI 改完自己说「好了」结果一跑就崩。
 
-**`dsh-luban`**（内部包名 / DSH 插件 ID：`dsh-workbench-v2`）把体验拆成两副面孔：
+**`dsh-luban`**（内部包名 / DSH 插件 ID：`dsh-workbench-v2`）的核心设计哲学是：**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（取消多余 Header 前置门槛）与 **3 条真底线**（防误杀人类审批、物理禁弹窗打扰人类、黑盒 QA 零放水），同时完整保留**角色级实时峰谷工单闸门**与**多光标半圆扇形防叠编队**，把体验拆成两副面孔：
 
 - **日常小事**：界面上几乎隐形——DSH 原生顶栏、侧栏、输入框**一个按钮都不加**，只在右下角留一枚半透明「🧰 工作台」胶囊。
 - **复杂工程**：工作台按对话需要，在右侧展开不遮挡主对话流的**灵动停靠坞**与 **3 层协作可视化**（活蓝图、任务看板、原型沙盘、编队星图与全息战术光标），并把工程拆成互不覆盖的切片工单交给分工明确的代理团队。
 
-它为什么能让强大脑与便宜快速的 Flash 模型稳定配合？因为**不靠堆长提示词求模型别犯错，而靠「状态落盘 + 物理能力封闭 + 黑盒验收」让错误没有发生的空间**。
+它为什么能让强大脑与便宜快速的 Flash 模型稳定配合？因为**给小模型提供物理能力封闭与黑盒验收脚手架，同时给大模型留足自由同源 `/preview` 与热插拔零件通道，不限死任何扩展空间**。
 
 ## 六大设计原则
 
@@ -103,9 +103,11 @@ node scripts/curate-showcase.mjs             # 本机绝对路径 → <workspace
 - **右侧不遮挡停靠坞（Right-Side Studio Dock）**：多个工作台面板打开时自动合流进右侧边栏标签页（`🏔 沙盘` / `📐 蓝图` / `📋 看板` / `⚡ 动态`），切换标签保持后台 iframe 与输入草稿不丢失，绝不遮挡左侧主对话流；支持 `⊟` 上下双栏同屏、`⇥` 贴边收起为 `38px` 指示窄条、`⧉` 或拖拽拆出独立浮窗与一键归位；窄栏看板自动折叠 `0` 工单空列并全宽展示在场工单。
 - **第 1 层 · `🕸️ 编队星图`**：实时事件流内置 1:1 像素级自适应深空星图，直观呈现「人类/远控 → 主控编排 → 执行/科研 → 黑盒 QA → 沙盘/合入」全链路状态，支持 **`✨ 演练流转`** 零 Token 走位预演，看板顶部同步附带紧凑迷你星图条。
 - **第 2 层 · 跨面板神经关联光束**：蓝图章节与看板工单、主控与执行代理之间实时绘制贝塞尔能量连线与脉冲粒子。
-- **第 3 层 · 全息战术光标 2.0**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，点击铭牌即可**原地插话**给正在干活的代理，任务停止后光标自动淡出退场；多光标聚集（`< 28px`）时由 `applyCursorFlocking` 自动按半圆扇形防叠展开；内置 **2.3 方案 B 沙盘探针**（`/preview` 强制注入 `CSP: sandbox` + 只读 `__wbCursorQuery` `postMessage` 坐标探针并 `403` 拦截 `.env`/`.git`/`.workbench` 敏感路径），实现跨沙箱零越权精准打点。
+- **第 3 层 · 自由同源 `/preview` 沙盘与多光标半圆扇形编队**：
+  - **自由同源 `/preview` 原型沙盘**：`/preview` 仅对 `.env`/`.git`/`.workbench` 等敏感路径与目录穿越返回 `403`，**移除强加的 `CSP: sandbox` 与探针注入**——原生支持加载外链 CDN 脚本、同源 `iframe.contentDocument` 直读 DOM 与无障碍点选；本地桥接路由保留回环 + 同源保护，**取消多余 `X-Workbench-*` 自定义头门槛**，本机一行 `curl` 即可直接调 `/state` 或 `/tool`。
+  - **全息战术光标 2.0 & 半圆扇形防叠编队**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，点击铭牌即可**原地插话**；当多把光标聚集在同一目标附近（间距 `< 28px`）时，由 `applyCursorFlocking` 自动按**半圆扇形防叠展开**，不再叠成一团。
 
-## 二、在 DSH 里上手：日常快单、蓝图拆单与主控转生
+## 二、新手与进阶教程：快单、谷价省钱、热插拔扩展与主控转生
 
 ### 1. 日常一步快单（最轻）
 
@@ -119,26 +121,49 @@ wb_ticket  action: "quick"
 
 它直接生成一张工单、拉起执行代理、交卷后自动进黑盒 QA。做完了想继续在原上下文里追加，就带 `reuseFrom: "T-0001"`（或 `"last"`）重挂回同一槽位，**保留全部热上下文**，零冷启动。
 
-### 2. 复杂工程：沙盘 → 活蓝图 → 切片派单
+### 2. 复杂工程：同源 `/preview` 沙盘 → 活蓝图 → 切片派单
 
 ```text
 ① 聊方案      → wb_plan(draft)      随手把还没拍板的想法记进草稿本（不污染正式设计）
-② 看原型      → wb_plan(preview)    注册/切换原型版本；多版本可并排对比
+② 看同源沙盘  → wb_plan(preview)    注册/切换原型版本；自由加载外链 CDN，父页与人可直接交互直读 DOM
 ③ 拍板定稿    → 你在沙盘点「✓ 拍板定稿」，蓝图里每个模块锁死「形状 / 图景 / 功能」三条描述
 ④ 拆单派发    → wb_ticket(dispatch) 选「哪个蓝图模块 + 交给哪种角色」，引擎从磁盘零转述装配工单
-⑤ 盯进度      → 看板四列 + 实时小窗；需要纠偏就 wb_ticket(intervene) 带前缀原文追加并 steer 推送
+⑤ 盯进度      → 看板四列 + 半圆扇形光标；需要纠偏就 wb_ticket(intervene) 带前缀原文追加并 steer 推送
 ```
 
 派单支持 `hold: true` 攒进待派池，等你在看板确认后一键 `release` 全部开闸；`dependsOn` 声明前置依赖，前序合入 `done/` 后自动解锁。**工单正文由程序装配，模型只负责选模块与角色**——把最容易出错的「口头传话」归零。
 
-### 3. `♻️ 主控转生`（上下文撑长不降智、不断链）
+### 3. 🌙 实时谷价抓取与错峰省钱发车教程
+
+工作台内置**角色级实时峰谷工单闸门**（零硬编码过期日历，全部运行时实时抓取）：
+
+1. **开启入口**：在 DSH 打开 **设置 → 工作台 → 🌙 角色级实时峰谷工单闸门**，点 **「🔄 立即刷新实时数据」** 即可实时抓取 DeepSeek 官方峰谷时段与当年法定节假日。
+2. **两档守卫策略**：
+   - **`仅新单等谷价（new-only，推荐）`**：已经在跑的工单稳妥做完再停，新单排队等待入谷（自动加 `+5s` 防漂移缓冲后开闸）；
+   - **`全守卫跨谷续跑（checkpoint）`**：峰前 `5 分钟` 自动向运行中 Worker 推送存档提醒把进度写入 `ticket.md`、`1 分钟` 避开合入安全停机，下个谷价到来时自动从原工作树槽位 `reuseFrom` 无损续跑。
+3. **不卡主控与急单豁免**：只拦配置了分时计价模型（如 `deepseek*`）的 Worker；外部 ACP 主控、黑盒 QA 与原型沟通白天照常推进；看板待派卡片随时可点 **「⚡ 急单」** 单单立即放行。
+
+### 4. `♻️ 主控转生`（上下文撑长不降智、不断链）
 
 长会话对话变慢或上下文变重时，可在设置页点击 **「♻️ 主控转生」**、直接在对话/手机端发送 **「主控转生」**（或跑 `node scripts/wb.mjs reincarnate`）：工作台会自动新建一个干净的主控会话，并从磁盘自动注入 `blueprint.json`、工单队列与知识库摘要，桌面端收到 `coordinator.reincarnated` 后自动跟跳，零记忆丢失继续协作。
 
-### 4. 专职子角色与单文件零编译扩展
+### 5. 🧩 热插拔生态扩展教程（以 `mobile-companion.mjs` 无线伴侣为例）
 
-- **专职子角色与 `skipQa` 免审直结**：`wb_role(action:"save", id:"worker.lit", extends:"worker.dev", skipQa:true, promptInjection:"...")` 或在面板可视化增删，继承父角色边界与隔离驱动（`RoleProvider.skipQa` 角色经 `wb_submit` 直接合入 `done/` 并触发 `ticket.completed`）；文本规则严格上限 8 条。
-- **单文件零编译热扩展与动态 MCP 发现**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放入 `.mjs` / `.ts` 或带 3 行 `# @wb-part` 头部的 `.py` 文件，无需编译即可成为原生工具并出现在设置页开关里；`scripts/mcp-bridge.mjs` 自动从 `/state` 动态读取 `state.tools` 与 `state.roles` 暴露给外部客户端。
+往工作区 `.workbench/parts/` 或全局 `~/.dsh/workbench-v2/parts/` 丢入单文件 `.mjs` / `.ts` 或带 3 行 `# @wb-part` 头的 `.py`，**无需改动内核、无需重新编译**，工作台即刻热长出新工具、角色与 HTTP 路由，并同步出现在「设置 → 工作台」开关及 `scripts/mcp-bridge.mjs`（动态读取 `/state`）中。
+
+以随仓官方零件 **[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)** 为例，3 步实现电脑 ↔ 手机（如 `ShellMind` 伴侣端）双向闭环：
+
+1. **一键热装入**：打开右下角工作台面板 → **「📱 手机遥控」** → 点击 **「🧩 一键装入无线移动伴侣扩展零件」**（或手动复制 `examples/parts/mobile-companion.mjs` 到 `~/.dsh/workbench-v2/parts/mobile-companion.mjs`）。
+2. **免重启长出完整能力**：`dropin-parts` 热加载后，工作台免改内核自动长出 **`:8952` 局域网/热点无线网关**（`GET /remote/ping`、`POST /remote/mobile/poll`、`POST /remote/mobile/result`）、开放式 **`wb_mobile`** 工具，以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**（`wb_submit` 后免 QA 审核直接结单）。
+3. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址填进 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand` 通过 `wb_mobile` 指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
+
+### 6. 💬 人类↔任意角色 & 跨角色双向协作对话通道
+
+除了单向干预与尾部同步脉冲，工作台现提供全链路双向对话能力：
+
+- **点击即聊（`💬 双向对话` 气泡小窗）**：点击 `🕸️ 编队星图` 中的任意角色节点（`🧭 主控编排`、`🛠️ Worker`、`🔍 黑盒 QA`）、在场战术光标或看板工单，即可打开 **`💬 双向对话`** 气泡窗，底层直连 `POST /api/workbench-v2/dialogue` 与 `GET /api/workbench-v2/dialogue`。
+- **跨角色定向寻址与自动唤醒（`wb_sync`）**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 定向寻址，并可附带 `ticketId`、`urgent`、`needDecision` 与 `options` 参数。目标代理空闲时自动通过 `driver.send` 唤醒并把回复自动捕获回传至气泡；忙碌时温和退避走 `<sync-pulse>` 尾部送达（传 `urgent: true` 可立即插话唤醒）。
+- **4 轮防乒乓熔断与裁决直推**：跨代理连续自动协商内置 **4 轮熔断器**（达上限自动暂停唤醒并交回主控/人类接管）；带 `needDecision: true` 的求助消息会自动登记进 `questions.json` 待裁决问题，一旦人类或主控完成 `resolve_question` 拍板，结论会立即推回等待中的原工单 Worker。
 
 ## 三、跨端与远程互联：自由跨模型配队
 
@@ -164,10 +189,10 @@ node scripts/wb.mjs status                       # 四列看板 + 待裁决问�
 node scripts/wb.mjs doctor                       # 宿主 7 大焊点体检
 ```
 
-### ③ 手机远程遥控（通用 `Joint Contract v2` 无线网关 + 无人自动开局）
+### ③ 手机远程遥控（极简核心网关 + `mobile-companion.mjs` 无线伴侣生态）
 
-- **开源通用移动伴侣协议 `Joint Contract v2`**：协议与内核保持完全厂商中立、全仓零硬编码，任何遵循该协议的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可即插即用接入；内置可配置独立无线网关（默认 `:8952`，支持 `lanPort` / `errandRoleId` 自定义与私有网段防火墙、`loopbackOnly` 配置保护及私网 Webhook SSRF 拦截），提供 `GET /remote/ping`、`GET /remote/state?sinceSeq=`、L0–L3 分级派单与 `contextMode: "engineering"` 禁降级、`stripL1DraftAdvice` 双轨防锚定账本，以及 `/remote/mobile/{poll,result}` + `wb_mobile`（含收银台 `payment_blocked` 物理冻结与只读 `readOnly` 采集）。
-- **免插件手机网页与多渠道**：同时保留 `POST /api/workbench-v2/remote/command` + `remote.notify`（SSE / 可选 HMAC Webhook）、免插件网页 `GET /api/workbench-v2/remote/ui`，以及 `wb_remote(action:"guide")` 引导对接 `dsh-im`；对着未绑定主控的新工程发远程需求时自动拉起主控会话并转达。
+- **极简核心远程网关（`remote-commander`）**：内置 `POST /api/workbench-v2/remote/command`、`GET /remote/state`、`remote.notify`（SSE / 可选 HMAC Webhook）、免插件网页 `GET /api/workbench-v2/remote/ui` 与 `wb_remote(action:"guide")`（对接 `dsh-im`）；对着未绑定主控的新工程发远程需求时自动拉起主控会话并转达。
+- **热插拔无线伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：把随仓提供的标准单文件零件复制进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，免改内核即刻长出 `:8952` 局域网/热点 HTTP 网关（`GET /remote/ping`、`POST /remote/mobile/{poll,result}`）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色，可与 **`ShellMind`** 等移动伴侣客户端即插即用互联。
 
 ## 四、16 个零耦合零件
 
@@ -208,6 +233,7 @@ dsh-luban/                       # 内部包名 / DSH 插件 ID：dsh-workbench-
 ├── loader/                      # 静态保护壳（工具代理注册、工作区内核池、热换芯与回滚）
 ├── core/                        # 极薄底板（5 大正交契约、时间轴与全链路 E2E）
 ├── parts/                       # 16 个零横向耦合独立零件（非测试源码均 <= 350 行）
+├── examples/parts/              # 标准单文件热插拔生态样板（如 mobile-companion.mjs）
 ├── client/index.js              # 预编译好的 DSH 前端叠层包
 ├── dist/                        # 预编译内核版本、contracts 与 boot.py
 ├── docs/demo/index.html         # GitHub Pages 在线交互体验页（直连真实 client/index.js）
@@ -220,7 +246,7 @@ dsh-luban/                       # 内部包名 / DSH 插件 ID：dsh-workbench-
 ```bash
 cd dsh-luban
 npm install
-npm run verify     # 类型检查 + 16 零件零耦合/350行门禁 + 26套/335个单测 + 打包
+npm run verify     # 类型检查 + 16 零件零耦合/350行门禁 + 26套/342个单测 + 打包
 ```
 
 ## 七、DSH 版本升级与 Agent 自愈排障

@@ -99,18 +99,6 @@ function isSensitivePath(workspaceRoot: string, targetPath: string): boolean {
   return false;
 }
 
-const CURSOR_PROBE_SCRIPT = `<script>(function(){window.addEventListener("message",function(e){var d=e&&e.data;if(!d||d.__wbCursorQuery!==1||typeof d.selector!=="string")return;var el=null;try{el=document.querySelector(d.selector);}catch(_){}if(!el)return;var r=el.getBoundingClientRect();if(e.source)e.source.postMessage({__wbCursorRect:1,reqId:d.reqId,x:r.left,y:r.top,w:r.width,h:r.height},"*");});})();</script>`;
-
-function injectCursorProbeHtml(bytes: Buffer): Buffer {
-  const html = bytes.toString("utf8");
-  if (html.includes("__wbCursorQuery")) return bytes;
-  const idx = html.search(/<\/body\s*>/i);
-  const patched = idx >= 0
-    ? `${html.slice(0, idx)}${CURSOR_PROBE_SCRIPT}${html.slice(idx)}`
-    : `${html}\n${CURSOR_PROBE_SCRIPT}`;
-  return Buffer.from(patched, "utf8");
-}
-
 function sendPreviewBytes(httpRes: {
   statusCode: number;
   setHeader?: (k: string, v: string) => void;
@@ -118,17 +106,11 @@ function sendPreviewBytes(httpRes: {
 }, resolved: string): void {
   const ext = extname(resolved).toLowerCase();
   const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
-  const rawBytes = readFileSync(resolved);
-  const isHtml = ext === ".html" || ext === ".htm";
-  const isSvg = ext === ".svg";
-  const body = isHtml ? injectCursorProbeHtml(rawBytes) : rawBytes;
+  const body = readFileSync(resolved);
   httpRes.statusCode = 200;
   httpRes.setHeader?.("content-type", contentType);
   httpRes.setHeader?.("cache-control", "no-store");
   httpRes.setHeader?.("x-content-type-options", "nosniff");
-  if (isHtml || isSvg) {
-    httpRes.setHeader?.("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:");
-  }
   httpRes.end?.(body);
 }
 

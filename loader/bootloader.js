@@ -155,13 +155,16 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
     if (!currentKernel && startPromise) await startPromise;
     if (swapping) await new Promise((res) => callQueue.push(res));
     if (!currentKernel) throw new Error("Workbench kernel not booted");
-    inFlight++;
+    const trackFlight = toolName !== "wb_reload";
+    if (trackFlight) inFlight++;
     try {
       return await currentKernel.handleTool(toolName, args, callCtx);
     } finally {
-      inFlight--;
-      if (inFlight === 0 && drainWaiters.length > 0) {
-        while (drainWaiters.length > 0) drainWaiters.shift()();
+      if (trackFlight) {
+        inFlight--;
+        if (inFlight === 0 && drainWaiters.length > 0) {
+          while (drainWaiters.length > 0) drainWaiters.shift()();
+        }
       }
     }
   }

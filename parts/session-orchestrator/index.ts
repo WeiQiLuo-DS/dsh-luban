@@ -4,14 +4,16 @@
  */
 import { resolveDshRoot, resolveTicketsRoot, type AgentRuntimeDriver, type PartDefinition, type PartEnv, type WorkbenchChassis } from "../../core/contracts.ts";
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
+import { createDialogueRouteHandler } from "./dialogue-route.ts";
 import { SessionOrchestrator } from "./engine.ts";
-import { steerTicketIntervention } from "./intervene.ts";
 import { createJumpCoordinatorHandler } from "./jump-coordinator.ts";
 import { OffPeakGate } from "./offpeak-gate.ts";
 import { resolveRoleInheritance } from "./roles.ts";
 import { normalizeModel } from "./state.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
+export * from "./dialogue-router.ts";
+export * from "./dialogue-route.ts";
 export * from "./driver.ts";
 export * from "./engine.ts";
 export * from "./jump-coordinator.ts";
@@ -121,31 +123,30 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
   engine.setOffPeakGate(gate);
   chassis.contributeState?.("offpeak", () => gate.getSnapshot());
   chassis.registerRoute?.("/offpeak", gate.createRouteHandler(), { kind: "exact" });
+  chassis.registerRoute?.(
+    "/dialogue",
+    createDialogueRouteHandler({
+      timeline: chassis.timeline,
+      emit: (event, payload) => chassis.emit(event, payload),
+    }),
+    { kind: "exact" },
+  );
 
   const offs = [
-    chassis.on("ticket.dispatched", () => { void engine.sync().catch(() => {}); }),
-    chassis.on("ticket.released", () => { void engine.sync().catch(() => {}); }),
-    chassis.on("ticket.started", (payload) => { void engine.handleTicketStarted(payload).catch(() => {}); }),
-    chassis.on("ticket.submitted", () => { void engine.sync().catch(() => {}); }),
-    chassis.on("ticket.completed", (payload) => { void engine.handleTicketCompleted(payload).catch(() => {}); }),
-    chassis.on("ticket.reworked", (payload) => { void engine.handleRework(payload).catch(() => {}); }),
+    chassis.on("ticket.dispatched", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.released", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.started", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketStarted(payload).catch(() => {}); }),
+    chassis.on("ticket.submitted", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.completed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketCompleted(payload).catch(() => {}); }),
+    chassis.on("ticket.reworked", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleRework(payload).catch(() => {}); }),
     chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).catch(() => {}); }),
     chassis.on("worktree.conflict", (payload) => { void engine.handleWorktreeConflict(payload).catch(() => {}); }),
-    chassis.on("qa.reviewed", (payload) => { void engine.handleQaReviewed(payload).catch(() => {}); }),
+    chassis.on("qa.reviewed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleQaReviewed(payload).catch(() => {}); }),
     chassis.on("question.resolved", (payload) => { void engine.handleQuestionResolved(payload).catch(() => {}); }),
     chassis.on("agent.sync", (payload) => { void engine.handleAgentSync(payload).catch(() => {}); }),
     chassis.on("remote.updated", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.intervene", (payload) => {
-      const receipt = steerTicketIntervention(payload, {
-        workerRoleId,
-        getSessionForTicket: (ticketId) => {
-          const rec = engine.getSessionForTicket(ticketId);
-          return rec ? { sessionId: rec.sessionId, roleId: rec.roleId } : undefined;
-        },
-        getRoles: () => chassis.getRoles(),
-        getRuntimes: () => chassis.getRuntimes?.() ?? [],
-        timeoutMs: 15_000,
-      }).catch((err) => ({
+      const receipt = engine.handleTicketIntervene(payload).catch((err) => ({
         delivered: false,
         reason: err instanceof Error ? err.message : String(err),
       }));
@@ -182,6 +183,7 @@ export const sessionOrchestratorPart: PartDefinition = {
     "orchestrator:lazy-qa",
     "route:/jump-coordinator",
     "route:/offpeak",
+    "route:/dialogue",
   ],
   standalone: true,
   mount,

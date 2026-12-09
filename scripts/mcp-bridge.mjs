@@ -9,8 +9,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const COORDINATOR_EXCLUDED_TOOLS = new Set(["wb_submit", "wb_review", "wb_mobile"]);
-const ERRAND_TOOLS = new Set(["wb_mobile", "wb_submit", "wb_sync", "wb_vault"]);
+const COORDINATOR_EXCLUDED_TOOLS = new Set(["wb_submit", "wb_review"]);
 const WORKER_TOOLS = new Set(["wb_submit", "wb_sync", "wb_vault", "wb_python"]);
 const QA_TOOLS = new Set(["wb_review", "wb_sync", "wb_vault", "wb_python"]);
 const BUILTIN_WORKBENCH_TOOLS = new Set([
@@ -26,7 +25,6 @@ const BUILTIN_WORKBENCH_TOOLS = new Set([
   "wb_bridge",
   "wb_reload",
   "wb_remote",
-  "wb_mobile",
 ]);
 
 function inferCategoryFromRole(roleLower) {
@@ -108,7 +106,6 @@ function isToolAllowedForRole(toolName, rawRole) {
   if (!role || role === "coordinator" || role.startsWith("coordinator.")) {
     return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
   }
-  if (role === "worker.errand") return ERRAND_TOOLS.has(toolName);
   if (role === "worker" || role.startsWith("worker.")) return WORKER_TOOLS.has(toolName);
   if (role === "qa" || role.startsWith("qa.")) return QA_TOOLS.has(toolName);
   return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
@@ -175,7 +172,6 @@ const FALLBACK_TOOLS = [
   { name: "wb_sync", description: "跨代理同步与时间锚点", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_vault", description: "检索与写入项目纯文本知识库", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_python", description: "常驻 Python 运行时", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_mobile", description: "外勤手机副屏操控（bg_open / bg_snapshot / bg_act_batch / bg_recipe / bg_handoff_human / bg_close）", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_submit", description: "执行代理提交结果与使用说明", inputSchema: { type: "object", additionalProperties: true } },
   { name: "wb_review", description: "黑盒 QA 提交验收结论", inputSchema: { type: "object", additionalProperties: true } },
 ];

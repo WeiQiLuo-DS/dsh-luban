@@ -34,6 +34,7 @@ function onRuntimeKeyDown(e) {
   var cur = store.get();
   var closed = false;
   if (cur.cursorPop) { closeCursorPop(); closed = true; }
+  else if (cur.roleChatTarget) { if (typeof closeRoleChat === "function") closeRoleChat(); else store.set({ roleChatTarget: null }); closed = true; }
   else if (cur.miniTicket) { closeMiniTicket(); closed = true; }
   else if (cur.drawerOpen) { store.set({ drawerOpen: false }); closed = true; }
   if (closed && typeof e.preventDefault === "function") e.preventDefault();

@@ -63,10 +63,7 @@ function fetchJson(url, opts) {
   var base = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
   base.headers = Object.assign({ "x-workbench-client": "1" }, base.headers || {});
   return fetch(url, base).then(function (r) {
-    return r.json().then(function (data) {
-      if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status));
-      return data;
-    });
+    return r.json().then(function (data) { if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status)); return data; });
   });
 }
 function postJson(url, body) {
@@ -92,7 +89,7 @@ function applyHostSession(sid) {
   var hadPrev = Boolean(cur.sessionId || cur.workspaceDir || eventSource);
   loadStateSeq += 1;
   store.set({
-    sessionId: nextSid, workspaceDir: "", selectedTicketId: null,
+    sessionId: nextSid, workspaceDir: "", selectedTicketId: null, roleChatTarget: null,
     miniTicket: null, selectedPreviewId: null, openDraftPopoverId: null, openNoteSectionId: null,
   });
   if (hadPrev) { connectEvents(); loadState(); loadParts(); }
@@ -136,8 +133,9 @@ function hydrateTimeline(tail) {
   if (!Array.isArray(tail)) return [];
   return tail.slice().reverse().map(function (ev, idx) {
     return {
-      id: ev.id || ("tl-" + String(ev.seq || idx)), event: ev.kind || "system", kind: ev.kind || "system",
-      topic: ev.topic || "", actor: ev.actor || "系统", summary: ev.summary || ev.topic || ev.kind || "系统事件",
+      id: ev.id || ("tl-" + String(ev.seq || idx)), seq: ev.seq, event: ev.kind || "system",
+      kind: ev.kind || "system", topic: ev.topic || "", to: ev.to || "", actor: ev.actor || "系统",
+      summary: ev.summary || ev.topic || ev.kind || "系统事件", data: ev.data || null,
       at: ev.recordedAt || ev.validFrom || new Date().toISOString()
     };
   });
@@ -159,8 +157,7 @@ function loadState() {
     if (typeof b.workspaceDir === "string" && b.workspaceDir) {
       patch.workspaceDir = b.workspaceDir;
       if (cur.workspaceDir && b.workspaceDir !== cur.workspaceDir) {
-        patch.selectedTicketId = null;
-        patch.miniTicket = null;
+        patch.selectedTicketId = null; patch.miniTicket = null; patch.roleChatTarget = null;
       }
     }
     if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
@@ -209,6 +206,8 @@ function loadState() {
       };
     }
     if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
+    if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion;
+    else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);

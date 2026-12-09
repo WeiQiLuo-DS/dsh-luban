@@ -153,14 +153,5 @@ export function checkLocalBridgeAccess(
       }
     }
   }
-  if (opts.isWrite && origin) {
-    const hasCustom =
-      headerValue(req, "x-workbench-client") === "1" ||
-      headerValue(req, "x-workbench-reload") === "1" ||
-      headerValue(req, "x-workbench-remote") === "1";
-    if (!hasCustom) {
-      return { ok: false, status: 403, error: "缺少 X-Workbench-Client 校验头，跨站写操作已拦截" };
-    }
-  }
   return { ok: true, status: 200, error: "" };
 }

@@ -149,7 +149,7 @@ describe("execution-guard", () => {
       expect(denied.rule).toBe("qa-source-boundary");
     }
 
-    // Non-QA roles can read workspace source paths freely
+    // Non-QA roles (coordinator / worker) can read workspace source paths and run regular commands freely
     const workerRead = await guard.checkToolCall(
       "w-1",
       "read",
@@ -157,6 +157,22 @@ describe("execution-guard", () => {
       { roleCategory: "worker", workspaceDir: ws },
     );
     expect(workerRead.allow).toBe(true);
+
+    const coordRead = await guard.checkToolCall(
+      "coord-1",
+      "read",
+      { file_path: "parts/execution-guard/index.ts" },
+      { roleCategory: "coordinator", workspaceDir: ws },
+    );
+    expect(coordRead.allow).toBe(true);
+
+    const coordCmd = await guard.checkToolCall(
+      "coord-1",
+      "pwsh",
+      { command: "Get-ChildItem parts" },
+      { roleCategory: "coordinator", workspaceDir: ws },
+    );
+    expect(coordCmd.allow).toBe(true);
   });
 
   it("blocks broken JSON/JS syntax before write while allowing valid code silently", async () => {

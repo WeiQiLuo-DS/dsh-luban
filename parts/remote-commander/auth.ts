@@ -1,9 +1,8 @@
-/** Access gates, private-IP firewall, JSON body parser, board snapshot reader, and public state builder. */
+/** Access gates, JSON body parser, board snapshot reader, and public state builder. */
 import { basename, join } from "node:path";
 import type { WorkbenchChassis } from "../../core/contracts.ts";
 import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
-import type { MobileCompanionHub } from "./mobile-hub.ts";
 import { isWorkspacePaused, maskToken, type RemoteConfigStore } from "./store.ts";
 import type { BoardStatusSnapshot, DshImLike, OpenQuestionSummary, RemotePublicState } from "./types.ts";
 
@@ -28,10 +27,10 @@ export interface RouterDeps {
   chassis: WorkbenchChassis;
   workspaceDir: string;
   homeDir: string;
+  pkgRoot?: string;
   store: RemoteConfigStore;
   dispatcher: RemoteDispatcher;
   feishuIntake: FeishuIntakeManager;
-  mobileHub?: MobileCompanionHub;
   getDshIm: () => DshImLike | null | undefined;
   getCoordinatorSessionId: () => string;
   sendToCoordinator: (sessionId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
@@ -48,7 +47,6 @@ export interface RouterDeps {
     error?: string;
   }>;
   getApiBase: () => string;
-  getLanStatus?: () => { lanPort: number; lanListening: boolean; lanError?: string; candidateUrls: string[] };
   onConfigUpdated?: (enabled: boolean) => void;
 }
 
@@ -89,15 +87,7 @@ export function isPrivateOrLoopbackPeer(rawAddr?: string): boolean {
   return false;
 }
 
-export function isDisallowedWebhookHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").replace(/%\S+$/, "").toLowerCase();
-  if (!host || host === "localhost" || host === "0.0.0.0" || host === "::" || host.endsWith(".local") || host.endsWith(".internal")) {
-    return true;
-  }
-  return isPrivateOrLoopbackPeer(host);
-}
-
-export function validateWebhookUrl(raw: string, allowPrivate = false): string {
+export function validateWebhookUrl(raw: string): string {
   const clean = raw.trim();
   if (!clean) return "";
   let parsed: URL;
@@ -106,9 +96,6 @@ export function validateWebhookUrl(raw: string, allowPrivate = false): string {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("推送地址仅支持 http:// 或 https:// 协议。");
-  }
-  if (!allowPrivate && isDisallowedWebhookHost(parsed.hostname)) {
-    throw new Error(`出于防内网探测（SSRF）限制，拒绝回环或内网地址：${parsed.hostname}`);
   }
   return parsed.toString();
 }
@@ -134,7 +121,7 @@ function checkSameHostOrigin(req: ReqLike): boolean {
 export function checkRemoteAccess(
   req: ReqLike,
   store: RemoteConfigStore,
-  opts: { requireWriteHeader?: boolean; loopbackOnly?: boolean } = {},
+  opts: { loopbackOnly?: boolean } = {},
 ): { ok: boolean; status: number; message: string } {
   const auth = headerValue(req, "authorization");
   if (/^Bearer\s+/i.test(auth)) {
@@ -151,9 +138,6 @@ export function checkRemoteAccess(
   }
   if (!checkSameHostOrigin(req)) {
     return { ok: false, status: 403, message: "请求来源不匹配，请从工作台本机页面重试。" };
-  }
-  if (opts.requireWriteHeader && headerValue(req, "x-workbench-remote") !== "1") {
-    return { ok: false, status: 403, message: "缺少安全校验请求头，请从工作台界面重试。" };
   }
   return { ok: true, status: 200, message: "ok" };
 }
@@ -243,12 +227,14 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
   const cfg = deps.store.getConfig();
   const apiBase = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const im = deps.getDshIm?.();
-  const lan = deps.getLanStatus?.() ?? { lanPort: cfg.lanPort ?? 8952, lanListening: false, candidateUrls: [] };
-  const resolvedLanPort = cfg.lanPort === 0 && lan.lanListening && lan.lanPort > 0
-    ? lan.lanPort
-    : (cfg.lanPort ?? lan.lanPort ?? 8952);
-  const allEvents = deps.chassis.timeline.readAll?.() ?? [];
+  const allEvents = deps.chassis.timeline?.readAll?.() ?? [];
   const latestSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
+  let mobileSlice: Record<string, unknown> = {};
+  try {
+    const contrib = deps.chassis.getStateContributions?.()?.mobileCompanion;
+    const raw = typeof contrib === "function" ? contrib() : undefined;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) mobileSlice = raw as Record<string, unknown>;
+  } catch { /* isolate companion slice */ }
   return {
     contractVersion: 2,
     enabled: cfg.enabled,
@@ -260,14 +246,10 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
     notify: cfg.notify,
     hasToken: Boolean(cfg.token),
     tokenHint: maskToken(cfg.token),
-    lanPort: resolvedLanPort,
-    lanListening: lan.lanListening,
-    ...(lan.lanError ? { lanError: lan.lanError } : {}),
+    ...(cfg.lanPort !== undefined ? { lanPort: cfg.lanPort } : {}),
     errandRoleId: cfg.errandRoleId || "worker.errand",
-    candidateUrls: lan.candidateUrls,
     latestSeq,
-    mobileDevice: deps.mobileHub?.getPresence() ?? { online: false, guardState: "normal" },
-    pendingMobileActions: deps.mobileHub?.peekPendingActions() ?? [],
+    ...mobileSlice,
     recentDeliveries: deps.store.getRecentDeliveries(),
     feishuActiveBots: deps.feishuIntake.activeBots(),
     commandEndpoint: `${apiBase}/remote/command`,

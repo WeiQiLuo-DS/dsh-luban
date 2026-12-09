@@ -571,9 +571,9 @@ export function apply(ctx, config = {}) {
       const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
       const args = exec?.arguments ?? exec?.args ?? exec?.input ?? {};
       const role = typeof sid === "string" && sid ? k?.resolveRoleForSession?.(sid) : undefined;
+      const orchSnap = role && k && sid ? k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)] : undefined;
+      const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : orchSnap?.activeTicketId;
       if (role && k && sid) {
-        const orchSnap = k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)];
-        const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : orchSnap?.activeTicketId;
         recordLiveActivity(String(sid), {
           at: new Date().toISOString(),
           tool: toolName,
@@ -588,6 +588,7 @@ export function apply(ctx, config = {}) {
         actor: String(sid || role?.id || "coordinator"),
         role: role?.category,
         roleId: role?.id,
+        ...(ticketId ? { ticketId } : {}),
         toolName,
         args,
       });
@@ -609,7 +610,13 @@ export function apply(ctx, config = {}) {
 
     ctx.on("dispose", () => {
       hostBridge.disposeHostLlmAdapters();
-      globalThis[STABLE_TOOLS_KEY]?.clear?.();
+      const toolStore = globalThis[STABLE_TOOLS_KEY];
+      if (toolStore && typeof toolStore.values === "function") {
+        for (const slot of toolStore.values()) {
+          try { slot?.dispose?.(); } catch { /* ignore */ }
+        }
+        toolStore.clear?.();
+      }
       void pool.stopAll();
     });
   }

@@ -21,7 +21,7 @@ export function registerVaultTool(chassis: WorkbenchChassis, vault: VaultControl
       sourceGroup: { type: "string", description: "按知识源 ID 过滤（action=search 时可选）。" },
       topic: { type: "string", description: "日志简短主题（action=write 时必填）。" },
       summary: { type: "string", description: "纯文本经验教训或决策摘要（action=write 时必填）。" },
-      tags: { type: "array", description: "可选标签字符串数组（action=write 时使用）。" },
+      tags: { type: "array", description: "可选标签字符串数组（action=write 时使用）。", items: { type: "string" } },
     },
     async execute(args) {
       const action = typeof args.action === "string" ? args.action.trim() : "";

@@ -71,7 +71,23 @@ function startResizeMini(mt, ev) {
   window.addEventListener("pointerup", up);
 }
 
-function miniTabContent(mt) {
+function miniTabContent(mt, state) {
+  if (mt.tab === "chat" && typeof roleChatView === "function") {
+    var setMt = function (patch) {
+      var cur = store.get().miniTicket;
+      if (!cur) return;
+      var next = Object.assign({}, cur);
+      if (Object.prototype.hasOwnProperty.call(patch, "draft")) next.chatDraft = patch.draft;
+      if (Object.prototype.hasOwnProperty.call(patch, "sendTarget")) next.chatTarget = patch.sendTarget;
+      if (Object.prototype.hasOwnProperty.call(patch, "sending")) next.chatSending = patch.sending;
+      store.set({ miniTicket: next });
+    };
+    return roleChatView(state, {
+      target: "@" + mt.ticketId, ticketId: mt.ticketId, label: mt.ticketId,
+      draft: mt.chatDraft || "", sendTarget: mt.chatTarget || ("@" + mt.ticketId),
+      sending: !!mt.chatSending, onPatch: setMt
+    });
+  }
   if (mt.loading && !mt.data) return h("p", { className: "wb-muted" }, "正在读取工单原文与实时动态…");
   if (mt.error && !mt.data) return h("p", { className: "wb-muted", style: { color: C.danger } }, mt.error);
   var d = mt.data || {};
@@ -159,12 +175,13 @@ function ticketMiniWindow(state) {
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
   h("div", { className: "wb-mini-tabs" },
-    tabBtn("实时动态", mt.tab === "feed", function () { setMt({ tab: "feed" }); }),
+    tabBtn("💬 双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
+    tabBtn("📋 实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),
     tabBtn("工单正文", mt.tab === "ticket", function () { setMt({ tab: "ticket" }); }),
     tabBtn("使用说明", mt.tab === "guide", function () { setMt({ tab: "guide" }); }),
     tabBtn("验收报告", mt.tab === "review", function () { setMt({ tab: "review" }); })),
-  h("div", { className: "wb-mini-body" }, miniTabContent(mt)),
-  h("div", { className: "wb-mini-foot" },
+  h("div", { className: "wb-mini-body", style: mt.tab === "chat" ? { display: "flex", flexDirection: "column", overflow: "hidden" } : undefined }, miniTabContent(mt, state)),
+  mt.tab === "chat" ? null : h("div", { className: "wb-mini-foot" },
     h("div", { className: "wb-prefix-pills" },
       MINI_PRESETS.map(function (p) {
         var active = !mt.customPrefix && mt.prefix === p;

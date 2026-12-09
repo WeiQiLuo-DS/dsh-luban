@@ -6,26 +6,39 @@
 
 ## 未发布（主分支最新）
 
-> **升级提示**：改动了启动保护壳（`loader/*`），更新后重启一次 DSH 即可生效。
+> **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
 
-### 📱 开源通用移动伴侣协议 `Joint Contract v2` 与全无线网关（零厂商绑定）
+### 🧭 核心哲学回归与零设卡体验
 
-- **厂商中立的 `Joint Contract v2` 无线网关（默认 `:8952`）**：`remote-commander` 新增独立可配置无线网关（`lanPort` 支持 `0` 随机端口或 `1024..65535`，默认 `8952`），严格限制私网/回环 IP 访问并仅开放 `/api/workbench-v2/remote/*`；任何遵循 `Joint Contract v2` 的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可零硬编码即插即用互联。
-- **L0–L3 四级分级路由与双轨防锚定账本**：新增 `GET /remote/ping`、`GET /remote/state?sinceSeq=`（含 `candidateUrls`、`mobileDevice`、`pendingMobileActions`、`errandRoleId`）、`POST /remote/config`（`loopbackOnly` 与私网 Webhook SSRF 拦截 + 可配置 `lanPort` / `errandRoleId`）、`POST /remote/command`（`contextMode: "engineering"` 工程禁降级返回 `downgradedRefused: true`，`stripL1DraftAdvice: true` 物理剥离 `l1Draft` 落盘 `.workbench/dual-ledger.jsonl`）。
-- **外勤副屏 `wb_mobile` 与收银台物理冻结红线**：提供 `POST /remote/mobile/{poll,result}` 与 `wb_mobile` 工具（支持 `SAFE_OP_RE` 自定义扩展 `op` 与自定义 `errandRoleId`）；触发 `payment_blocked` 时物理冻结一切非只读点击/提交，仅允许安全查询或传 `readOnly: true` 只读抽取。
+- **回归「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**：内核收敛为 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）与 **3 条真底线**（防误杀人类审批、物理禁弹窗打扰人类、黑盒 QA 零放水）。
+- **解放同源 `/preview` 原型沙盘**：`/preview` 仅拦截 `.env`、`.git`、`.workbench` 等敏感路径与目录穿越（`403`），移除强加的 `CSP: sandbox` 与 `postMessage` 探针注入，原生支持外链 CDN 与父页直读 DOM。
+- **解放局域网 Webhook 与一行 `curl` 直调**：取消本地桥接与遥控写入路由的 `X-Workbench-*` 前置自定义 Header 门槛（保留回环 + 同源保护，本机命令行一行 `curl` 即可直接调 `/state` 与 `/tool`）；放开局域网/私网地址 Webhook（如本地机器人/内网推送网关）。
 
-### 🛡️ 沙盘安全探针、半圆光标编队、`RoleProvider.skipQa` 与全仓去硬编码
+### 🧩 热插拔生态底座与官方 `mobile-companion.mjs` 无线伴侣零件
 
-- **2.3 方案 B 沙盘 `CSP: sandbox` + 只读坐标探针 + 半圆防叠编队**：`/preview` 严格拦截 `.env`、`.git`、`.workbench` 等敏感路径（`403`），为 HTML/SVG 响应注入 `CSP: sandbox` 并在 HTML 注入只读 `__wbCursorQuery` / `__wbCursorRect` `postMessage` 坐标探针；多光标靠近（`< 28px`）时由 `applyCursorFlocking` 按半圆扇形防叠展开。
-- **`RoleProvider.skipQa` 与 `mcp-bridge.mjs` 动态工具发现**：支持数据驱动的 `RoleProvider.skipQa` 免 QA 快速结单直入 `done/`（触发 `ticket.completed`）；`scripts/mcp-bridge.mjs` 从 `/state` 动态读取 `state.tools` 与 `state.roles`（含 `extends` 继承），自动暴露热插拔自定义工具与自定义角色权限；全仓完成开源去硬编码清理。
-- **精简与废弃清理**：正式移除 `candidate-<id>` 双内核共驻机制与 `ticket.draft.field` 假打字动画。
+- **标准单文件热插拔伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：从内核解耦无线伴侣能力，在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」或手动放入 `.workbench/parts/` / `~/.dsh/workbench-v2/parts/`，免改内核即刻热挂载 **`:8952` 局域网/热点无线网关**（`GET /remote/ping`、`POST /remote/mobile/{poll,result}`）、开放式 **`wb_mobile`** 工具与 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**，可与 `ShellMind` 等移动伴侣端形成电脑↔手机双向闭环。
+- **`dropin-parts` 热扩展与 `mcp-bridge.mjs` 动态发现**：热插拔零件长出的工具与 `RoleProvider.skipQa` 角色通过 `/state` 自动暴露给外部 MCP 客户端，无需硬编码清单。
+- **架构精简清理**：正式移除 `candidate-<id>` 双内核共驻机制、`ticket.draft.field` 假打字动画以及内核冗余的 `lan-server.ts` / `mobile-hub.ts` / `dual-ledger.ts`。
 
-### 🌙 角色级实时峰谷工单闸门（零写死日历）
+### 🌙 实时谷价抓取与错峰省钱发车
 
-- **完全实时抓取官方峰谷定价与当年法定节假日**：开启后实时从 DeepSeek 定价文档与公开节假日接口抓取峰谷窗口和调休日期（不在源码里写死任何过期节假日或默认时段；首次拉取失败时 fail-closed 安全暂缓计费工单并给出提示）。
-- **按角色精准放行，白天不卡主控与 QA**：只拦截配置了分时计价模型（如 `deepseek*`）的执行工单；固定价/订阅制外部 ACP 主控、黑盒 QA 与原型审批白天照常推进。
-- **双档守卫 + 跨峰谷热续跑 + 急单豁免**：提供「`仅新单等谷价`（做完当前单再停 + 入谷 `5s` 防漂移缓冲）」与「`全守卫跨谷续跑`（峰前 `5m` 推送存档进度至 `ticket.md`、`1m` 避开合入安全停机、下个谷价从原工作树槽位 `reuseFrom` 自动续跑）」，同时支持在看板待派卡片随时点 **「⚡ 急单」** 单单豁免。
-- **DSH 插件市场收录就绪**：`package.json` 补齐 `repository` 声明，[README.md](README.md) 与在线交互体验页补充桌面端 **「插件 → 添加插件」** 直粘链接安装指引。
+- **实时抓取 DeepSeek 官方峰谷定价与当年法定节假日**：绝不在源码写死过期日历，支持「`仅新单等谷价`（+5s 防漂移缓冲）」与「`全守卫跨谷续跑`（峰前 `5m` 写 `ticket.md` 存档、`1m` 安全停机、下谷 `reuseFrom` 原槽续跑）」两档策略；仅拦分时计价 Worker，ACP 主控/QA 不受阻，看板支持「⚡ 急单」随时豁免。
+
+### 💬 人类↔任意角色 & 跨角色双向主动对话
+
+- **星图 / 光标 / 工单点击即聊**：点击编队星图角色节点（`🧭 主控编排`、`🛠️ Worker`、`🔍 黑盒 QA`）、在场战术光标或任务看板工单，即可打开 **`💬 双向对话`** 气泡窗，由新增端点 `POST/GET /api/workbench-v2/dialogue` 驱动，并在在线交互演示页 [`docs/demo/index.html`](docs/demo/index.html) 同步上线气泡对话预演。
+- **`wb_sync` 跨角色主动唤醒与回复捕获**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 及 `ticketId`、`urgent`、`needDecision`、`options` 参数；空闲目标通过 `driver.send` 自动唤醒并回传 `dialogue.reply` 气泡，忙碌目标默认温和退避至 `<sync-pulse>`（`urgent: true` 立即 `steer` 插话）。
+- **4 轮防乒乓熔断 + `needDecision` 裁决直推**：`DialogueRouter` 限制同对话对连续自动互醒 `≤ 4` 轮（超限自动交由主控/人类接管）；`wb_sync(needDecision: true)` 自动写入 `questions.json` 待裁决队列，`resolve_question` 拍板后自动将结论推回等待中的原工单 Worker。
+
+### 🕸️ 多光标半圆扇形防叠编队
+
+- **全息战术光标 2.0 防叠升级**：当多把战术光标同时停留在同一卡片或区域（间距 `< 28px`）时，由 `applyCursorFlocking` 自动按**半圆扇形防叠展开**，同时保留原始锚框边界与四角锁定动画。
+
+### 🔧 宿主焊点与稳定性关键修复
+
+- **修复 `toDshParameters` 数组参数强类型 Schema**：规范化 `type: "array"` 的 `items` 定义（缺失、`{}` 或非标准 `type: "json"` 统一转 `{ type: "string" }`，`object` 补齐 `additionalProperties: true`，嵌套数组递归规范化），避免宿主模型工具校验报错。
+- **修复 `wb_reload(hot)` 自等待死锁**：`loader/bootloader.js` 对 `wb_reload` 免计入 `inFlight` 并发计数，彻底消除 `wb_reload(hot)` 调用 `swapTo() -> drainInFlight()` 时等自己退出的死锁。
+- **修复 `scripts/silent-restart.ps1` 关闭顺序**：桌面端静默重启时先关闭外层 Electron 根壳再结束子进程，防止 Electron 误弹 `utility process` 崩溃报错框。
 
 ### 🌌 右侧不遮挡灵动停靠坞与 3 层多代理协作星图
 

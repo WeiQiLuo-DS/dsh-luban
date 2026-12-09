@@ -296,7 +296,7 @@ export const blackboxQaPart: PartDefinition = {
       parameters: {
         ticketId: { type: "string", description: "待验收工单 ID（位于 .workbench/tickets/in-review/ 下）。", required: true },
         verdict: { type: "string", description: '验收结论：仅允许 "pass"、"fail" 或 "blocked"。', required: true },
-        missingBlocks: { type: "array", description: "尚未实际跑通的核心路径列表；非空时严禁判 pass。" },
+        missingBlocks: { type: "array", description: "尚未实际跑通的核心路径列表；非空时严禁判 pass。", items: { type: "string" } },
         report: { type: "string", description: "真实用户视角的完整体验与问题复现报告（严禁截断）。", required: true },
         blueprintCheck: {
           type: "string",

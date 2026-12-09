@@ -62,7 +62,7 @@ dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
 
 A single AI chat window works great for quick questions, but falls apart on multi-file projects: decisions vanish across context compaction, parallel edits collide, and the same agent that wrote the code rubber-stamps its own work.
 
-**`dsh-luban`** (package / DSH plugin ID: `dsh-workbench-v2`) presents two faces:
+**`dsh-luban`** (package / DSH plugin ID: `dsh-workbench-v2`) follows one core philosophy: **"Scaffolding for small models, a shortcut channel for frontier models — without locking anything down"** (**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**). Its core kernel keeps only **16 zero-coupling engineering parts**, **4 core built-in roles** (`coordinator`, `worker.dev`, `worker.research`, `qa.blackbox`), a **pure same-origin `/preview` sandbox** (with zero custom header threshold on local bridge routes), and **3 true guardrails** (process-kill approval gate, worker/QA human-interruption confinement, honest black-box QA verification), while preserving the **Role-Aware Live Off-Peak Gate** and **multi-cursor semicircle flocking** (`applyCursorFlocking`):
 
 - **For everyday tasks**: Effectively invisible — **0 buttons** added to DSH's native topbar, sidebar, or composer, leaving only a single translucent bottom-right Drawer capsule.
 - **For complex projects**: Unfolds a non-occluding **Right-Side Studio Dock** (`🏔 Sandpit` / `📐 Blueprint` / `📋 Task Board` / `⚡ Live Stream`) plus 3-layer multi-agent telemetry—delegating tickets across physically confined Coordinator, isolated Workers, and independent Black-Box QA.
@@ -83,25 +83,38 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
 
 ## 3. Right-Side Studio Dock, 3-Layer Visuals & Workflows
 
-### 1. Non-Occluding Right-Side Studio Dock & 3-Layer Collaboration Visuals
+### 1. Non-Occluding Right-Side Studio Dock, Pure `/preview` Sandbox & Semicircle Cursor Flocking
 - **Right-Side Studio Dock**: Multiple panels merge cleanly into right-hand dock tabs without blocking the main conversation (preserving background iframes and drafts), with one-click **`⊟` vertical split**, **`⇥` fold-to-edge `38px` rail**, **`⧉` / drag undock** & redock, and smart narrow-column Kanban collapsing empty columns.
 - **Layer 1 · `🕸️ 编队星图` (1:1 Formation Star-Map)**: Responsive dark-space SVG topology inside `Live Stream` mapping `Human/Remote → Coordinator → Dev/Research → Black-Box QA → Sandpit/Merge`, complete with zero-token **`✨ 演练流转`** rehearsal and a compact `fleetMiniBar` inside Task Board.
 - **Layer 2 · Screen-Space Neural Link Beams**: Dynamic Bezier energy beams and comet flight trails connecting blueprint sections (`node:*`) to Kanban tickets (`ticket:*`) and specialist cursors.
-- **Layer 3 · Holographic Tactical Cursors 2.0**: Four-corner lock-on halos, waveform badges, bottom-right card anchors that never obscure ticket titles, and **Option 2.3-B sandboxed preview probing** (`/preview` enforces `CSP: sandbox`, blocks `.env`/`.git`/`.workbench` with `403`, and injects the read-only `__wbCursorQuery` `postMessage` probe); overlapping cursors (`< 28px`) automatically fan out in a semicircle via `applyCursorFlocking`. Click any badge to steer a running worker mid-turn (`[prefix | timestamp] <text>`).
+- **Layer 3 · Pure Same-Origin `/preview` Sandbox & Semicircle Flocking (`applyCursorFlocking`)**:
+  - **Unrestricted Same-Origin `/preview` Sandbox**: `/preview` strictly blocks `.env`/`.git`/`.workbench` & path traversal (`403`) without injecting `CSP: sandbox` or probe scripts—supporting external CDN libraries and direct parent `iframe.contentDocument` DOM inspection. Local bridge routes enforce loopback + same-origin without custom `X-Workbench-*` header hurdles (one-line `curl` works out of the box), and webhooks support LAN/private URLs.
+  - **Holographic Tactical Cursors 2.0**: Four-corner lock-on halos, waveform badges, bottom-right card anchors, and automatic semicircle fan-out via `applyCursorFlocking` whenever cursors cluster (`< 28px`). Click any badge to steer a running worker mid-turn.
 
-### 2. Planning & Sign-Off: Scratchpad → Prototype → Blueprint
-- **Rough ideas go to Scratchpad** without polluting the confirmed blueprint or getting lost to compaction.
-- **Approve the prototype, lock the blueprint**: Compare versions side by side in the Prototype Sandpit and click **✓ Approve**; every confirmed node locks down **Form**, **Scenario**, and **Capability**.
+### 2. Planning, Sign-Off & Role-Aware Live Off-Peak Gate (Cost-Saving Dispatch)
+- **Scratchpad → Prototype → Blueprint**: Rough ideas go to Scratchpad; compare versions in the same-origin `/preview` sandpit and click **✓ Approve** to lock **Form**, **Scenario**, and **Capability**.
+- **Live Off-Peak Gate Tutorial (`🌙 角色级实时峰谷工单闸门`)**:
+  1. Open **Settings → Workbench** and click **「🔄 立即刷新实时数据」** to fetch DeepSeek's live off-peak windows and current-year statutory holidays (zero hardcoded calendars).
+  2. Choose **`new-only`** (finish active tickets cleanly, hold new peak-billed tickets until off-peak `+5s` buffer) or **`checkpoint`** (push a progress-save nudge to `ticket.md` 5m before peak, pause cleanly 1m before peak, and auto-resume from the same warm worktree slot via `reuseFrom` at the next off-peak window).
+  3. **Zero blockage for frontier brains & urgent fixes**: Only usage-billed Workers (`deepseek*`) wait; external ACP Coordinators and Black-Box QA keep running, and any backlog ticket can be bypassed immediately with **「⚡ 急单」**.
 
 ### 3. Dispatch, `RoleProvider.skipQa`, `♻️ Coordinator Reincarnation` & Unattended Flow
 - **Zero-translation compilation + `hold` / `dependsOn` / `quick` / `skipQa`**: Dispatch deterministic tickets compiled straight from blueprint truth on disk, or run 1-step `quick` fixes with warm `reuseFrom` slot reuse; roles or tickets with `RoleProvider.skipQa` / `skipQa: true` settle directly into `done/` on `wb_submit` (`ticket.completed`).
 - **`♻️ Coordinator Reincarnation`**: When long sessions get heavy, trigger **Coordinator Reincarnation** from Settings, chat/mobile (`主控转生`), or `node scripts/wb.mjs reincarnate` to spin up a fresh coordinator automatically hydrated from `.workbench/` disk truth.
 - **QA Dream Context & `wb_vault` FTS5**: `qa.reviewed` lessons write to `wb_vault` SQLite FTS5 and inject compact frozen snapshots at new session startup to preserve Prompt KV Cache prefix hits.
 
-### 4. Remote Control & Cross-Client Cockpit (`ACP` + `Joint Contract v2` + `🔌 client-bridge`)
+### 4. Remote Control, Cross-Client Cockpit & Drop-In Companion Tutorial (`mobile-companion.mjs`)
 - **Cross-model lineup via ACP & dynamic MCP discovery**: Plug local CLI models (`agy acp --stdio`, etc.) directly into Coordinator or Black-Box QA dropdowns via zero-dependency JSON-RPC 2.0 over stdio (`external-router`), paired with cost-effective DeepSeek workers. `scripts/mcp-bridge.mjs` reads `state.tools` & `state.roles` dynamically from `/state` to expose custom roles and hot-swapped `.workbench/parts/*` tools on the fly.
 - **External client bridge (`wb_bridge`)**: Drop a ~15-line doorbell `SKILL.md` into Antigravity, Claude Code, Codex, or OpenCode (`client-bridge`) so external brains drive DSH seamlessly.
-- **Open `Joint Contract v2` Wireless Companion Gateway (`remote-commander`)**: Vendor-neutral, zero-hardcoding wireless LAN/hotspot gateway (configurable `lanPort`, default `:8952`, `errandRoleId`, private-IP firewall, `loopbackOnly` config, SSRF-blocked webhooks) enabling any compliant companion client (such as **ShellMind**) to connect plug-and-play. Supports `GET /remote/{ping,state?sinceSeq=}`, `POST /remote/command` (`contextMode: "engineering"` no-downgrade & `stripL1DraftAdvice` dual-track anti-anchoring ledger), `POST /remote/mobile/{poll,result}` + `wb_mobile` (`payment_blocked` physical freeze + `readOnly` safe extraction), zero-plugin `/remote/ui`, and optional `dsh-im` 9-channel adapter.
+- **Drop-In Companion Ecosystem Tutorial ([`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs))**:
+  1. **One-click hot install**: Open bottom-right **「📱 手机遥控」** and click **「🧩 一键装入无线移动伴侣扩展零件」** (or copy `examples/parts/mobile-companion.mjs` into `~/.dsh/workbench-v2/parts/` or `.workbench/parts/`).
+  2. **Zero-kernel-edit capabilities**: `dropin-parts` hot-mounts the **`:8952` LAN/hotspot gateway** (`GET /remote/ping`, `POST /remote/mobile/{poll,result}`), open **`wb_mobile`** tool, and **`skipQa: true` `worker.errand`** role (auto-completing on `wb_submit`).
+  3. **Two-way PC ↔ Mobile loop**: Copy the Bearer token and LAN `candidateUrls` from the remote panel into **ShellMind** or compatible companion apps to dispatch phone-side errand tasks and receive structured results + screenshots back in DSH.
+
+### 5. 💬 Bidirectional Human ↔ Any-Role & Inter-Role Dialogue
+- **Click-to-Chat `💬 双向对话` Bubbles**: Click any **Formation Star-Map** role node (`🧭 主控编排`, `🛠️ Worker`, `🔍 黑盒 QA`), holographic tactical cursor, or Kanban ticket to open a live **`💬 双向对话`** chat bubble window backed by `POST /api/workbench-v2/dialogue` & `GET /api/workbench-v2/dialogue`.
+- **Active Addressing & Auto-Wake (`wb_sync`)**: Address `@coordinator`, `@qa`, `@worker.<role>`, `@T-xxxx`, `@human`, or `@all` with optional `ticketId`, `urgent`, `needDecision`, and `options`. Idle targets auto-wake via `driver.send` with replies captured right back into the chat bubbles; busy targets gently defer to `<sync-pulse>` unless `urgent: true` forces an immediate steer.
+- **4-Turn Anti-Ping-Pong Circuit Breaker & Decision Push-Back**: Consecutive agent-to-agent auto-hops are capped at **4 turns** before escalating back to Coordinator/Human, while `needDecision: true` syncs automatically register into `questions.json` and push `resolve_question` rulings straight back to the waiting worker.
 
 ---
 
@@ -146,7 +159,7 @@ Only needed if modifying plugin source (Node.js ≥ 24):
 ```bash
 cd dsh-luban
 npm install
-npm run verify     # tsc --noEmit + check:parts + vitest run (26 suites / 335 tests) + esbuild bundle
+npm run verify     # tsc --noEmit + check:parts + vitest run (26 suites / 342 tests) + esbuild bundle
 node scripts/wb.mjs doctor
 ```
 
@@ -155,6 +168,7 @@ dsh-luban/                       # package / DSH plugin ID: dsh-workbench-v2
 ├── loader/                      # Immutable static proxy shell & workspace pool
 ├── core/                        # Thin chassis (5 contracts, timeline spine, E2E tests)
 ├── parts/                       # 16 zero-coupling standalone parts (<= 350 LOC each)
+├── examples/parts/              # Single-file drop-in ecosystem parts (e.g. mobile-companion.mjs)
 ├── client/index.js              # Prebuilt DSH shell.overlay client bundle
 ├── dist/                        # Prebuilt kernel releases, contracts & boot.py
 ├── docs/demo/index.html         # GitHub Pages live interactive demo (loads real client/index.js)

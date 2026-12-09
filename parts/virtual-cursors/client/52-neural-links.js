@@ -179,3 +179,56 @@ function neuralLinksSvg(state, resolvedPairs) {
           h("animateMotion", { dur: isHub ? "1.8s" : "1.25s", repeatCount: "indefinite", path: pt.d })));
     }));
 }
+function resolveFleetSyncNode(token, nodes, ticketHint) {
+  var raw = chatStripAt(token).toLowerCase();
+  if (!raw && ticketHint) raw = String(ticketHint).toLowerCase();
+  if (!raw) return null;
+  var i, n;
+  for (i = 0; i < nodes.length; i += 1) {
+    n = nodes[i];
+    if (n.ticketId && String(n.ticketId).toLowerCase() === raw) return n;
+    if (n.roleKey && String(n.roleKey).toLowerCase() === raw) return n;
+  }
+  if (/coordinator|主控/.test(raw)) return nodes.filter(function (x) { return x.id === "coord"; })[0] || null;
+  if (/qa|黑盒|review/.test(raw)) return nodes.filter(function (x) { return x.id === "qa"; })[0] || null;
+  if (/human|user|ui|人类/.test(raw)) return nodes.filter(function (x) { return x.id === "human"; })[0] || null;
+  if (ticketHint) {
+    var th = String(ticketHint).toLowerCase();
+    for (i = 0; i < nodes.length; i += 1) if (nodes[i].ticketId && String(nodes[i].ticketId).toLowerCase() === th) return nodes[i];
+  }
+  return nodes.filter(function (x) { return x.id.indexOf("tk-") === 0 || x.id.indexOf("role-") === 0; })[0] || null;
+}
+function buildFleetSyncArcs(state, nodes) {
+  var events = Array.isArray(state.events) ? state.events : [];
+  var arcs = [];
+  var seen = {};
+  for (var i = 0; i < events.length && i < 24 && arcs.length < 4; i += 1) {
+    var ev = events[i];
+    if (!ev) continue;
+    var kind = String(ev.kind || ev.event || "");
+    var topic = String(ev.topic || "");
+    if (kind !== "sync" && kind !== "agent.sync" && topic.indexOf("dialogue.") !== 0) continue;
+    var d = ev.data && typeof ev.data === "object" ? ev.data : {};
+    var fromN = resolveFleetSyncNode(d.fromRole || ev.actor, nodes, d.ticketId);
+    var toN = resolveFleetSyncNode(ev.to, nodes, d.ticketId);
+    if (!fromN || !toN || fromN.id === toN.id) continue;
+    var pairKey = fromN.id + "->" + toN.id;
+    if (seen[pairKey]) continue;
+    seen[pairKey] = true;
+    var dx = toN.x - fromN.x, dy = toN.y - fromN.y;
+    var arch = (arcs.length % 2 === 0 ? -1 : 1) * (24 + arcs.length * 8);
+    var dist = Math.max(1, Math.hypot(dx, dy));
+    var cx = Math.round((fromN.x + toN.x) / 2 - (dy / dist) * arch);
+    var cy = Math.round((fromN.y + toN.y) / 2 + (dx / dist) * arch);
+    var color = d.needDecision ? "#f59e0b" : (fromN.color || "#38bdf8");
+    arcs.push({
+      id: "arc-" + i + "-" + fromN.id + "-" + toN.id,
+      d: "M " + fromN.x + " " + fromN.y + " Q " + cx + " " + cy + " " + toN.x + " " + toN.y,
+      mx: Math.round((fromN.x + 2 * cx + toN.x) / 4),
+      my: Math.round((fromN.y + 2 * cy + toN.y) / 4),
+      color: color,
+      label: d.needDecision ? "❓ 待拍板" : ("💬 " + trimLabel(ev.summary || topic || "同步", 8))
+    });
+  }
+  return arcs;
+}

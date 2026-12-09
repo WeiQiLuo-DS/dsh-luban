@@ -281,7 +281,7 @@ export class RemoteDispatcher {
 
     if (cfg.webhookUrl && typeof this.fetchImpl === "function") {
       try {
-        const safeUrl = validateWebhookUrl(cfg.webhookUrl, Boolean(cfg.allowPrivateWebhook));
+        const safeUrl = validateWebhookUrl(cfg.webhookUrl);
         const body = JSON.stringify({
           event: opts.kind,
           text: opts.text,

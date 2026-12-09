@@ -1,13 +1,11 @@
-/** Standard /remote/* & Joint Contract v2 HTTP gateway: zero-LLM local commands, 4-tier routing & mobile companion routes. */
-import { hostname } from "node:os";
+/** Pure core /remote/* HTTP gateway: zero-LLM local commands, generic quick-worker & structured pass-through. */
 import { basename, join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
 import {
-  buildPublicState, checkRemoteAccess, isPrivateOrLoopbackPeer, readBoardSnapshot, readJsonBody, sendJson,
+  buildPublicState, checkRemoteAccess, readBoardSnapshot, readJsonBody, sendJson,
   type ReqLike, type ResLike, type RouterDeps,
 } from "./auth.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
-import { executeJointV2Command, shouldRouteJointV2 } from "./dual-ledger.ts";
 import { clipText, formatHelpCard, formatStatusCard, formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
@@ -18,6 +16,31 @@ import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
 
 export type { RouterDeps } from "./auth.ts";
 export { buildPublicState, checkRemoteAccess, isLoopbackPeer, isPrivateOrLoopbackPeer, readBoardSnapshot } from "./auth.ts";
+
+function formatStructuredRemotePrompt(input: RemoteCommandInput): string {
+  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
+  const factLines = Array.isArray(input.facts)
+    ? input.facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2)
+    : input.facts && typeof input.facts === "object"
+      ? Object.entries(input.facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+      : [];
+  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
+  const blocks: string[] = [];
+  if (input.taskId) blocks.push(`关联任务单号：${input.taskId}`);
+  if (quotes.length > 0) blocks.push(`【机主原话】\n${quotes.map((q) => `> ${q}`).join("\n")}`);
+  else if (input.text.trim()) blocks.push(`【机主原话】\n> ${input.text.trim()}`);
+  if (factLines.length > 0) blocks.push(`【现场事实】\n${factLines.join("\n")}`);
+  if (rawDraft) blocks.push(`【端侧参考草稿】\n${rawDraft}`);
+  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) blocks.push(`【补充说明】\n${input.text.trim()}`);
+  return blocks.join("\n\n").trim() || input.text.trim();
+}
+
+function hasStructuredFields(input: RemoteCommandInput): boolean {
+  return Boolean(
+    input.escalateToMainBrain || input.directWorker || input.roleId || (input.tier && input.tier !== "auto") ||
+    input.contextMode || input.facts !== undefined || input.ownerQuotes !== undefined || input.l1Draft !== undefined,
+  );
+}
 
 export async function executeRemoteCommand(input: RemoteCommandInput, deps: RouterDeps): Promise<RemoteCommandResult> {
   const idKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
@@ -35,8 +58,31 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
   };
 
   let result: RemoteCommandResult;
-  if (input.escalateToMainBrain || input.directWorker || (input.tier && input.tier !== "auto")) {
-    result = await executeJointV2Command(input, actor, deps, callTool);
+  if (input.directWorker || input.tier === "errand_no_qa") {
+    const prompt = formatStructuredRemotePrompt(input);
+    const title = clipText(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "远程快单任务", 32);
+    const roleId = input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand";
+    try {
+      const created = (await callTool("wb_ticket", {
+        action: "quick", title, goal: prompt, roleId, skipQa: true, urgent: true,
+      })) as Record<string, unknown>;
+      const ticketId = typeof created?.ticketId === "string" ? created.ticketId : "";
+      result = {
+        ok: true, contractVersion: 2, mode: "errand", action: "errand_ticket", effectiveTier: "errand_no_qa",
+        ...(ticketId ? { ticketId } : {}),
+        reply: `🏃 已直派快单${ticketId ? `（${ticketId}）` : ""}（免 QA 快速结单），完成后立即回传结论。`,
+        data: created,
+      };
+    } catch (err) {
+      result = {
+        ok: false, contractVersion: 2, mode: "unhandled", action: "errand_ticket", effectiveTier: "errand_no_qa",
+        reply: `快单直派失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  } else if (input.escalateToMainBrain || (input.tier && input.tier !== "auto")) {
+    const prompt = formatStructuredRemotePrompt(input);
+    const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+    result = { ...res, contractVersion: 2, effectiveTier: input.tier === "l1_web" ? "l1_web" : "l3_main" };
   } else {
     const parsed = parseRemoteCommand(input.text, snap.questions);
     if (parsed.kind === "help") {
@@ -106,8 +152,10 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
       }
     } else if (parsed.kind === "reincarnate") {
       result = await runReincarnateCommand(parsed.note, actor, deps);
-    } else if (shouldRouteJointV2(input)) {
-      result = await executeJointV2Command(input, actor, deps, callTool);
+    } else if (hasStructuredFields(input)) {
+      const prompt = formatStructuredRemotePrompt(input);
+      const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+      result = { ...res, contractVersion: 2 };
     } else {
       result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
     }
@@ -130,7 +178,7 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     const req = ctx.req as ReqLike;
     const res = ctx.res as ResLike;
     if (methodOf(req) !== "GET") { res.setHeader?.("allow", "GET"); sendJson(res, 405, { ok: false, error: "请求方式不对，请使用 GET。" }); return; }
-    const gate = checkRemoteAccess(req, store, { requireWriteHeader: false });
+    const gate = checkRemoteAccess(req, store);
     if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
     await fn(ctx);
   };
@@ -142,7 +190,7 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     const req = ctx.req as ReqLike;
     const res = ctx.res as ResLike;
     if (methodOf(req) !== "POST") { res.setHeader?.("allow", "POST"); sendJson(res, 405, { ok: false, error: "请求方式不对，请使用 POST。" }); return; }
-    const gate = checkRemoteAccess(req, store, { requireWriteHeader: true, loopbackOnly: opts.loopbackOnly });
+    const gate = checkRemoteAccess(req, store, { loopbackOnly: opts.loopbackOnly });
     if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
     let body: Record<string, unknown> = {};
     try { body = await readJsonBody(req, opts.maxBytes); } catch (err) {
@@ -152,16 +200,6 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     }
     await fn(body, ctx);
   };
-
-  mountRoute("/remote/ping", (ctx) => {
-    const req = ctx.req as ReqLike;
-    const res = ctx.res as ResLike;
-    if (methodOf(req) !== "GET") { res.setHeader?.("allow", "GET"); sendJson(res, 405, { ok: false, error: "仅支持 GET" }); return; }
-    const peer = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
-    if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "仅允许局域网或热点私有网段探测。" }); return; }
-    const lan = deps.getLanStatus?.() ?? { lanPort: deps.store.getConfig().lanPort ?? 8952, lanListening: false };
-    sendJson(res, 200, { ok: true, service: "dsh-luban", contractVersion: 2, hostname: hostname(), lanPort: lan.lanPort, lanListening: lan.lanListening });
-  });
 
   mountRoute("/remote/state", guardGet((ctx) => {
     const pub = buildPublicState(deps);
@@ -192,9 +230,13 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
   }));
 
   mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
-    const template = body.template === "push" || body.template === "bot" ? body.template : "all";
+    const t = body.template;
+    const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
     const targetDir = body.scope === "workspace" ? join(deps.workspaceDir, ".workbench", "parts") : join(deps.homeDir, "parts");
-    sendJson(ctx.res as ResLike, 200, { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true }) });
+    sendJson(ctx.res as ResLike, 200, {
+      ok: true,
+      ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true, pkgRoot: deps.pkgRoot }),
+    });
   }));
 
   mountRoute("/remote/ui", (ctx) => {
@@ -264,7 +306,6 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
       contextMode: body.contextMode === "life" || body.contextMode === "engineering" ? body.contextMode : undefined,
       tier: body.tier === "auto" || body.tier === "l1_web" || body.tier === "errand_no_qa" || body.tier === "l3_main" ? body.tier : undefined,
       escalateToMainBrain: body.escalateToMainBrain === true,
-      stripL1DraftAdvice: typeof body.stripL1DraftAdvice === "boolean" ? body.stripL1DraftAdvice : undefined,
       facts: body.facts as RemoteCommandInput["facts"],
       ownerQuotes: Array.isArray(body.ownerQuotes) ? body.ownerQuotes.map((q) => String(q)) : undefined,
       l1Draft: typeof body.l1Draft === "string" ? body.l1Draft : undefined,
@@ -279,23 +320,13 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     const action = typeof body.action === "string" ? body.action.trim() : "reveal";
     const token = action === "rotate" ? store.rotateToken() : store.revealToken();
     if (action === "rotate") chassis.emit("remote.updated", { at: new Date().toISOString() });
-    const lan = deps.getLanStatus?.() ?? { lanPort: deps.store.getConfig().lanPort ?? 8952, lanListening: false, candidateUrls: [] };
+    const pub = buildPublicState(deps);
     sendJson(ctx.res as ResLike, 200, {
       ok: true, action, token, tokenHint: maskToken(token), contractVersion: 2,
-      lanPort: lan.lanPort, lanListening: lan.lanListening, candidateUrls: lan.candidateUrls,
+      ...(pub.lanPort !== undefined ? { lanPort: pub.lanPort } : {}),
+      ...(pub.lanListening !== undefined ? { lanListening: pub.lanListening } : {}),
+      ...(pub.candidateUrls ? { candidateUrls: pub.candidateUrls } : {}),
     });
-  }));
-
-  mountRoute("/remote/mobile/poll", guardPost({}, async (body, ctx) => {
-    if (!deps.mobileHub) { sendJson(ctx.res as ResLike, 503, { ok: false, error: "mobileHub 未初始化" }); return; }
-    sendJson(ctx.res as ResLike, 200, await deps.mobileHub.poll(body, ctx.req as ReqLike));
-  }));
-
-  mountRoute("/remote/mobile/result", guardPost({ maxBytes: 8 * 1024 * 1024 }, (body, ctx) => {
-    if (!deps.mobileHub) { sendJson(ctx.res as ResLike, 503, { ok: false, error: "mobileHub 未初始化" }); return; }
-    try { sendJson(ctx.res as ResLike, 200, deps.mobileHub.submitResult(body)); } catch (err) {
-      sendJson(ctx.res as ResLike, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-    }
   }));
 
   return registered;

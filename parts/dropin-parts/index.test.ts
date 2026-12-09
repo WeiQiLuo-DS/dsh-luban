@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createKernel } from "../../core/kernel.ts";
 import { dropinPartsPart, getDropinRegistry, parsePythonDropinHeader, seedDropinExamples } from "./index.ts";
@@ -207,5 +207,201 @@ describe("dropin-parts", () => {
     await reg.rescan();
     await expect(kernel.handleTool("wb_late_tool", {}, { role: "coordinator" })).rejects.toThrow(/Unknown workbench tool/);
     await kernel.dispose();
+  });
+
+  it("tracks registerRole, onPrepareWorker, onFinalizeTicket, mount() return disposer, and dynamic provides", async () => {
+    const ws = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    mkdirSync(slotDir, { recursive: true });
+    const markerFile = join(ws, "disposed.flag");
+
+    writeFileSync(
+      join(slotDir, "rich.mjs"),
+      `import { writeFileSync } from "node:fs";
+      export default {
+        id: "rich-eco",
+        name: "富生态插槽测试",
+        mount(chassis) {
+          chassis.registerRole({
+            id: "worker.rich",
+            category: "worker",
+            name: "富生态工位",
+            icon: "🧪",
+            color: "#10b981",
+            promptInjection: "rich",
+            tools: {},
+            runtime: { isolation: "none" },
+            rules: [],
+            qaHint: "rich",
+          });
+          chassis.registerPanel({
+            id: "rich-panel",
+            title: "富面板",
+            group: "plugin",
+            icon: "🧪",
+            whenToShow: "always",
+            defaultSize: { w: 300, h: 200 },
+            render: () => "ok",
+          });
+          chassis.registerRoute("/rich/ping", ({ res }) => { res.statusCode = 200; res.end("ok"); });
+          chassis.onPrepareWorker(() => undefined);
+          chassis.onFinalizeTicket(async () => undefined);
+          return () => writeFileSync(${JSON.stringify(markerFile)}, "disposed", "utf8");
+        },
+      };\n`,
+      "utf8",
+    );
+
+    const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
+    try {
+      const chassis = kernel.getChassis();
+      const reg = getDropinRegistry(chassis)!;
+      const report = reg.list().find((r) => r.id === "rich-eco")!;
+      expect(report.provides).toEqual(
+        expect.arrayContaining(["dropin:js", "role:worker.rich", "panel:rich-panel", "route:/rich/ping"]),
+      );
+      expect(chassis.getRoles().some((r) => r.id === "worker.rich")).toBe(true);
+      expect(chassis.getWorkerPrepHooks?.()).toHaveLength(1);
+      expect(chassis.getFinalizeTicketHooks?.()).toHaveLength(1);
+
+      rmSync(join(slotDir, "rich.mjs"));
+      await reg.rescan();
+      expect(existsSync(markerFile)).toBe(true);
+      expect(chassis.getRoles().some((r) => r.id === "worker.rich")).toBe(false);
+      expect(chassis.getPanels().some((p) => p.id === "rich-panel")).toBe(false);
+      expect(chassis.getRoutes?.().some((r) => r.suffix === "/rich/ping")).toBe(false);
+      expect(chassis.getWorkerPrepHooks?.()).toHaveLength(0);
+      expect(chassis.getFinalizeTicketHooks?.()).toHaveLength(0);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("hot-mounts examples/parts/mobile-companion.mjs with worker.errand, wb_mobile, lanPort:0 HTTP server, and zero-residue cleanup", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    mkdirSync(slotDir, { recursive: true });
+    const token = "0123456789abcdef0123456789abcdef";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+    copyFileSync(resolve(process.cwd(), "examples", "parts", "mobile-companion.mjs"), join(slotDir, "mobile-companion.mjs"));
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [dropinPartsPart],
+      config: { lanPort: 0 },
+    });
+
+    let boundPort = 0;
+    try {
+      const chassis = kernel.getChassis();
+      const reg = getDropinRegistry(chassis)!;
+      const report = reg.list().find((r) => r.id === "mobile-companion")!;
+      expect(report.status).toBe("active");
+      expect(report.provides).toEqual(
+        expect.arrayContaining([
+          "role:worker.errand",
+          "tool:wb_mobile",
+          "route:/remote/ping",
+          "route:/remote/mobile/poll",
+          "route:/remote/mobile/result",
+        ]),
+      );
+
+      const errandRole = chassis.getRoles().find((r) => r.id === "worker.errand");
+      expect(errandRole?.skipQa).toBe(true);
+      expect(errandRole?.tools.allow).toEqual(["wb_mobile", "wb_submit", "wb_sync", "wb_vault"]);
+
+      const contrib = chassis.getStateContributions?.().mobileCompanion?.() as Record<string, any>;
+      expect(contrib.contractVersion).toBe(2);
+      expect(contrib.lanListening).toBe(true);
+      expect(contrib.lanPort).toBeGreaterThan(0);
+      boundPort = contrib.lanPort;
+
+      // 1. Live HTTP GET /remote/ping over :0 LAN server
+      const pingRes = await fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/ping`);
+      expect(pingRes.status).toBe(200);
+      expect(await pingRes.json()).toMatchObject({
+        ok: true,
+        service: "dsh-luban",
+        contractVersion: 2,
+        lanPort: boundPort,
+        lanListening: true,
+      });
+
+      // 2. Bearer auth without x-workbench-remote: 1 + open wb_mobile (any op, payment_blocked non-blocking, screenshot passthrough)
+      const mobileCall = kernel.handleTool(
+        "wb_mobile",
+        { op: "custom_ext_op", customArg: "hello", allowQueueOffline: true, timeoutMs: 3000 },
+        { role: "coordinator" },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+
+      const pollRes = await fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/mobile/poll`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ deviceId: "phone-1", deviceName: "Test Companion", waitMs: 0 }),
+      });
+      expect(pollRes.status).toBe(200);
+      const pollJson = (await pollRes.json()) as { action?: { actionId: string; op: string; params: Record<string, unknown> } };
+      expect(pollJson.action?.op).toBe("custom_ext_op");
+      expect(pollJson.action?.params).toMatchObject({ customArg: "hello" });
+
+      const resultRes = await fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/mobile/result`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          actionId: pollJson.action!.actionId,
+          ok: true,
+          guardState: "payment_blocked",
+          note: "price=19.9",
+          screenshotJpegB64: "AAAA",
+        }),
+      });
+      expect(resultRes.status).toBe(200);
+      const out = (await mobileCall) as Record<string, any>;
+      expect(out).toMatchObject({
+        ok: true,
+        op: "custom_ext_op",
+        guardState: "payment_blocked",
+        note: "price=19.9",
+        images: [{ mimeType: "image/jpeg", base64: "AAAA" }],
+      });
+
+      // payment_blocked does NOT lock subsequent wb_mobile calls
+      const secondCall = kernel.handleTool(
+        "wb_mobile",
+        { op: "bg_act_batch", steps: [{ kind: "tap", x: 1, y: 2 }], timeoutMs: 2000 },
+        { role: "worker" },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const poll2 = (await (await fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/mobile/poll`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ waitMs: 0 }),
+      })).json()) as { action?: { actionId: string } };
+      await fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/mobile/result`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ actionId: poll2.action!.actionId, ok: true }),
+      });
+      expect(await secondCall).toMatchObject({ ok: true, op: "bg_act_batch" });
+
+      // 3. Delete mobile-companion.mjs -> rescan -> role, tool, routes & LAN port are cleanly released
+      rmSync(join(slotDir, "mobile-companion.mjs"));
+      await reg.rescan();
+      expect(chassis.getRoles().some((r) => r.id === "worker.errand")).toBe(false);
+      expect(chassis.getTools().some((t) => t.name === "wb_mobile")).toBe(false);
+      expect(chassis.getRoutes?.().some((r) => r.suffix === "/remote/ping")).toBe(false);
+      expect(chassis.getStateContributions?.().mobileCompanion).toBeUndefined();
+      await expect(fetch(`http://127.0.0.1:${boundPort}/api/workbench-v2/remote/ping`)).rejects.toThrow();
+    } finally {
+      await kernel.dispose();
+    }
   });
 });

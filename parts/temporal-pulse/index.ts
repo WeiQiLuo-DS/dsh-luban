@@ -6,77 +6,24 @@ import type {
   TimelineEvent,
   TimelineReaderWriter,
 } from "../../core/contracts.ts";
+import {
+  isRelevantSync,
+  normalizeRecipient,
+  renderSyncEvent,
+  type RecipientIdentity,
+  type SyncRecipientContext,
+} from "./addressing.ts";
+
+export { matchRecipient, type RecipientIdentity, type SyncRecipientContext } from "./addressing.ts";
 
 /**
  * Tail-mounted cross-agent sync pulse.
  * Emits 0 bytes ("") when there are no unread `wb_sync` messages so prompt prefix cache stays intact.
  */
-export interface SyncRecipientContext {
-  sessionId?: string;
-  actor?: string;
-  role?: string;
-  roleId?: string;
-}
-
-function escapeXml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
-}
-
-function stripAt(value: string): string {
-  return value.trim().replace(/^@+/, "").toLowerCase();
-}
-
-function normalizeRecipient(target: string | SyncRecipientContext): {
-  cursorKey: string;
-  selfTokens: string[];
-  matchTokens: string[];
-} {
-  if (typeof target === "string") {
-    const clean = target.trim();
-    const token = clean ? [stripAt(clean)] : [];
-    return { cursorKey: clean || "default", selfTokens: token, matchTokens: token };
-  }
-  const sessionId = target.sessionId?.trim() || "";
-  const actor = target.actor?.trim() || "";
-  const role = target.role?.trim() || "";
-  const roleId = target.roleId?.trim() || "";
-  const cursorKey = sessionId || actor || roleId || role || "default";
-  const selfTokens = [sessionId, actor].filter(Boolean).map(stripAt);
-  const matchTokens = [sessionId, actor, roleId, role].filter(Boolean).map(stripAt);
-  return { cursorKey, selfTokens, matchTokens };
-}
-
-function isRelevantSync(
-  event: TimelineEvent,
-  selfTokens: readonly string[],
-  matchTokens: readonly string[],
-): boolean {
-  if (event.kind !== "sync") return false;
-  const sender = stripAt(event.actor);
-  if (sender && selfTokens.includes(sender)) return false;
-  if (!event.to) return true;
-  const to = stripAt(event.to);
-  if (!to || to === "broadcast" || to === "all") return true;
-  return matchTokens.includes(to);
-}
-
 function maxSeq(events: TimelineEvent[]): number {
   let max = 0;
   for (const event of events) if (event.seq > max) max = event.seq;
   return max;
-}
-
-function renderEvent(event: TimelineEvent): string {
-  const to = event.to ? ` to="${escapeXml(event.to)}"` : "";
-  return (
-    `<event seq="${event.seq}" kind="${event.kind}" actor="${escapeXml(event.actor)}"` +
-    `${to} topic="${escapeXml(event.topic)}">${escapeXml(event.summary)}</event>`
-  );
 }
 
 export class TemporalPulseTracker {
@@ -105,8 +52,8 @@ export class TemporalPulseTracker {
     } catch { /* best-effort */ }
   }
 
-  buildSyncDelta(target: string | SyncRecipientContext): string {
-    const { cursorKey, selfTokens, matchTokens } = normalizeRecipient(target);
+  buildSyncDelta(target: string | RecipientIdentity): string {
+    const { cursorKey, identity } = normalizeRecipient(target);
     const hasCursor = this.cursors.has(cursorKey);
     const all = this.timeline.readAll();
     const latestSeq = maxSeq(all);
@@ -115,12 +62,12 @@ export class TemporalPulseTracker {
     const lastSeenSeq = hasCursor ? (this.cursors.get(cursorKey) ?? 0) : 0;
     const unread = this.timeline
       .readSince(lastSeenSeq)
-      .filter((ev) => isRelevantSync(ev, selfTokens, matchTokens))
+      .filter((ev) => isRelevantSync(ev, identity))
       .sort((a, b) => a.seq - b.seq);
     this.cursors.set(cursorKey, Math.max(lastSeenSeq, latestSeq));
     this.persistCursors();
     if (unread.length === 0) return "";
-    return ["<sync-pulse>", ...unread.map(renderEvent), "</sync-pulse>"].join("\n");
+    return ["<sync-pulse>", ...unread.map(renderSyncEvent), "</sync-pulse>"].join("\n");
   }
 
   buildPulse(target: string | SyncRecipientContext): string {
@@ -142,15 +89,24 @@ export const temporalPulsePart: PartDefinition = {
     chassis.onToolResult?.((ctx) => tracker.buildSyncDelta(ctx));
     chassis.registerTool({
       name: "wb_sync",
-      description: "向共享时间线发送一条跨代理同步消息（支持定向 @角色 / @会话ID 或全员广播）。",
+      description: "向共享时间线发送一条跨代理同步消息（支持定向 @角色 / @工单 / @会话ID / @human 或全员广播）。",
       roles: ["coordinator", "worker", "qa"],
       parameters: {
         to: {
           type: "string",
-          description: '目标接收者，例如 "@coordinator"、"@qa"、会话 ID 或 "broadcast"（默认 "broadcast"）。',
+          description: '目标接收者，例如 "@coordinator"、"@qa"、"@worker.dev"、"@T-0001"、"@human"、会话 ID 或 "broadcast"（默认 "broadcast"）。',
         },
         topic: { type: "string", description: "同步消息的简短主题键。", required: true },
         message: { type: "string", description: "发送给目标代理的同步正文内容。", required: true },
+        ticketId: { type: "string", description: "可选：关联工单主键（如 T-0001）。" },
+        urgent: { type: "boolean", description: "可选：设为 true 时对忙碌中的目标代理立即插话唤醒。" },
+        needDecision: { type: "boolean", description: "可选：设为 true 时自动登记为待裁决问题，供主控或人类拍板。" },
+        options: {
+          type: "array",
+          description: "可选：供裁决参考的候选选项列表。",
+          items: { type: "string" },
+        },
+        data: { type: "object", description: "可选：附加结构化元数据对象。" },
       },
       async execute(args, callCtx) {
         const topic = typeof args.topic === "string" ? args.topic : "";
@@ -159,16 +115,51 @@ export const temporalPulsePart: PartDefinition = {
           throw new Error("wb_sync 需要非空的 topic 与 message");
         }
         const actor = callCtx.actor?.trim() || callCtx.sessionId?.trim() || "system";
+        const fromSessionId = callCtx.sessionId?.trim() || undefined;
+        const fromRole = callCtx.roleId?.trim() || callCtx.role?.trim() || undefined;
         const requestedTo = typeof args.to === "string" ? args.to.trim() : "";
         const to = requestedTo || "broadcast";
+        const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : undefined;
+        const urgent = typeof args.urgent === "boolean" ? args.urgent : undefined;
+        const needDecision = typeof args.needDecision === "boolean" ? args.needDecision : undefined;
+        const options = Array.isArray(args.options)
+          ? args.options.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim())
+          : undefined;
+        const rawData = args.data && typeof args.data === "object" && !Array.isArray(args.data)
+          ? { ...(args.data as Record<string, unknown>) }
+          : {};
+        const data: Record<string, unknown> = {
+          ...rawData,
+          ...(ticketId ? { ticketId } : {}),
+          ...(urgent !== undefined ? { urgent } : {}),
+          ...(needDecision !== undefined ? { needDecision } : {}),
+          ...(options && options.length > 0 ? { options } : {}),
+          ...(fromSessionId ? { fromSessionId } : {}),
+          ...(fromRole ? { fromRole } : {}),
+        };
         const event = chassis.timeline.append({
           kind: "sync",
           actor,
           to,
           topic,
           summary: message,
+          ...(Object.keys(data).length > 0 ? { data } : {}),
         });
-        chassis.emit("agent.sync", event);
+        chassis.emit("agent.sync", {
+          ...event,
+          actor,
+          fromSessionId,
+          fromRole,
+          to,
+          topic,
+          message,
+          ticketId,
+          urgent,
+          needDecision,
+          options,
+          data: event.data ?? {},
+          ts: event.recordedAt,
+        });
         return event;
       },
     });

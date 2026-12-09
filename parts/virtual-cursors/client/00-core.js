@@ -5,7 +5,7 @@ var URLS = {
   config: API + "/config", refreshModels: API + "/refresh-models", bind: API + "/bind", surface: API + "/surface",
   tool: API + "/tool", ticket: API + "/ticket", preview: API + "/preview", jumpCoordinator: API + "/jump-coordinator",
   manual: API + "/manual", cursor: API + "/cursor", clientBundle: API + "/client-bundle.js", remote: API + "/remote",
-  reload: API + "/reload", reloadState: API + "/reload/state", reloadCancel: API + "/reload/cancel", reloadActivity: API + "/reload/activity"
+  dialogue: API + "/dialogue", reload: API + "/reload", reloadState: API + "/reload/state", reloadCancel: API + "/reload/cancel", reloadActivity: API + "/reload/activity"
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -23,16 +23,10 @@ var TOP_Y = 56;
 
 /* DSH native CSS variables keep the surface in the host theme; literals are fallbacks. */
 var C = {
-  bg: "var(--dsw-alias-bg-layer-2, #fff)",
-  bgSoft: "var(--dsw-alias-bg-layer-1, rgba(0,0,0,0.03))",
-  text: "var(--dsw-alias-label-primary, #1f2329)",
-  muted: "var(--dsw-alias-label-secondary, #646a73)",
-  border: "var(--dsw-alias-border-l2, rgba(0,0,0,0.12))",
-  link: "var(--dsw-alias-label-link, #3370ff)",
-  ok: "#16a34a",
-  warn: "#d97706",
-  danger: "#dc2626",
-  purple: "#7c3aed",
+  bg: "var(--dsw-alias-bg-layer-2, #fff)", bgSoft: "var(--dsw-alias-bg-layer-1, rgba(0,0,0,0.03))",
+  text: "var(--dsw-alias-label-primary, #1f2329)", muted: "var(--dsw-alias-label-secondary, #646a73)",
+  border: "var(--dsw-alias-border-l2, rgba(0,0,0,0.12))", link: "var(--dsw-alias-label-link, #3370ff)",
+  ok: "#16a34a", warn: "#d97706", danger: "#dc2626", purple: "#7c3aed"
 };
 
 function h(type, props) {
@@ -70,22 +64,12 @@ function clampRect(r) {
   var vp = viewport();
   var w = clamp(Math.round(r.w), MIN_W, Math.max(MIN_W, vp.w - 30));
   var ht = clamp(Math.round(r.h), MIN_H, Math.max(MIN_H, vp.h - 70));
-  return {
-    x: clamp(Math.round(r.x), 12, Math.max(12, vp.w - w - 12)),
-    y: clamp(Math.round(r.y), 52, Math.max(52, vp.h - ht - 16)),
-    w: w,
-    h: ht,
-  };
+  return { x: clamp(Math.round(r.x), 12, Math.max(12, vp.w - w - 12)), y: clamp(Math.round(r.y), 52, Math.max(52, vp.h - ht - 16)), w: w, h: ht };
 }
 /** Full-bleed rect for the one-click maximize: 16px side gutters, 52px top chrome, 16px bottom. */
 function maximizedRect() {
   var vp = viewport();
-  return {
-    x: 16,
-    y: 52,
-    w: Math.max(MIN_W, vp.w - 32),
-    h: Math.max(MIN_H, vp.h - 68),
-  };
+  return { x: 16, y: 52, w: Math.max(MIN_W, vp.w - 32), h: Math.max(MIN_H, vp.h - 68) };
 }
 function overlaps(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -160,11 +144,26 @@ function cursorAnchorId(c) {
 function escapeCursorAttr(value) {
   return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
-/** Main document root; cross-origin preview iframes are probed safely via postMessage in 02-cursor-iframe.js. */
+/** Main document plus visible same-origin preview iframes (their rects are offset to the parent screen). */
 function cursorRoots() {
   var roots = [];
   if (typeof document === "undefined" || !document) return roots;
   roots.push({ doc: document, x: 0, y: 0 });
+  var frames = null;
+  try {
+    frames = typeof document.querySelectorAll === "function"
+      ? document.querySelectorAll("iframe.wb-preview-frame, iframe.wb-bp-inline-frame")
+      : null;
+  } catch (e) { frames = null; }
+  for (var i = 0; frames && i < frames.length; i += 1) {
+    var frame = frames[i];
+    var fr = cursorRect(frame);
+    if (!fr) continue;
+    var sub = null;
+    try { sub = frame && (frame.contentDocument || (frame.contentWindow && frame.contentWindow.document)); } catch (e2) { sub = null; }
+    if (!sub || typeof sub.querySelector !== "function") continue;
+    roots.push({ doc: sub, x: fr.left, y: fr.top, frameRect: fr });
+  }
   return roots;
 }
 function cursorRect(node) {
@@ -196,7 +195,7 @@ function findCursorNode(selector, anchor) {
       if (!node) continue;
       // A matched-but-invisible target (panel closed, zero size) is a strict miss unless docked in background.
       var r = cursorRect(node);
-      if (r) return { node: node, rect: r, x: root.x, y: root.y };
+      if (r) return { node: node, rect: r, x: root.x, y: root.y, frameRect: root.frameRect || null };
       break;
     }
   }
@@ -228,10 +227,6 @@ function resolveCursorTarget(c) {
   var anchor = cursorAnchorId(c);
   var hit = selector ? findCursorNode(selector, "") : null;
   var hitSource = "selector";
-  if (!hit && selector && typeof resolveIframeCursorTarget === "function") {
-    var iframeHit = resolveIframeCursorTarget(c);
-    if (iframeHit) return iframeHit;
-  }
   if (!hit && anchor) {
     hit = findCursorNode("", anchor);
     hitSource = "anchor";
@@ -240,10 +235,17 @@ function resolveCursorTarget(c) {
   var left = hit.rect.left + hit.x;
   var top = hit.rect.top + hit.y;
   var isCard = hit.rect.width >= 160 && hit.rect.height >= 44;
+  var ptX = left + (isCard ? Math.max(12, hit.rect.width - 24) : Math.min(10, hit.rect.width / 2));
+  var ptY = top + (isCard ? Math.max(12, hit.rect.height - 10) : Math.min(10, hit.rect.height / 2));
+  if (hit.frameRect) {
+    var fr = hit.frameRect;
+    var fRight = typeof fr.right === "number" && isFinite(fr.right) ? fr.right : (fr.left + fr.width);
+    var fBottom = typeof fr.bottom === "number" && isFinite(fr.bottom) ? fr.bottom : (fr.top + fr.height);
+    ptX = clamp(ptX, fr.left + 8, Math.max(fr.left + 8, fRight - 8));
+    ptY = clamp(ptY, fr.top + 8, Math.max(fr.top + 8, fBottom - 8));
+  }
   return {
-    x: left + (isCard ? Math.max(12, hit.rect.width - 24) : Math.min(10, hit.rect.width / 2)),
-    y: top + (isCard ? Math.max(12, hit.rect.height - 10) : Math.min(10, hit.rect.height / 2)),
-    left: left, top: top, w: hit.rect.width, h: hit.rect.height,
+    x: ptX, y: ptY, left: left, top: top, w: hit.rect.width, h: hit.rect.height,
     node: hit.node, source: hitSource
   };
 }

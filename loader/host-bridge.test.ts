@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
-import { apply } from "./index.js";
+import { apply, createBootloader } from "./index.js";
 import { cursorAnchorFor, cursorEventFor, cursorIntentFor } from "./host-bridge.js";
 import { createDshSessionRuntime, resolveWorkbenchHome, toDshParameters } from "./host-config.js";
 
@@ -35,8 +35,14 @@ describe("loader host integration", () => {
         create: async () => ({ sessionId: "s1" }),
         prompt: async (p: Record<string, unknown>) => { prompts.push(p); },
       });
-      await rt!.send("s1", "hello");
+      expect(await rt!.send("s1", "hello")).toEqual({ accepted: true });
       expect(prompts[0].clientTimeZone).toBe("UTC");
+
+      const rtWithReply = createDshSessionRuntime({
+        create: async () => ({ sessionId: "s2" }),
+        prompt: async () => ({ message: { content: [{ type: "text", text: "direct reply" }] } }),
+      });
+      expect(await rtWithReply!.send("s2", "hi")).toEqual({ accepted: true, reply: "direct reply" });
     } finally {
       Intl.DateTimeFormat = orig;
     }
@@ -426,5 +432,107 @@ describe("toDshParameters manifest contract", () => {
       }
     }
     expect(arrayParamCount).toBeGreaterThan(0);
+  });
+
+  it("normalizes missing, json, object, and nested array items without emitting {} or { type: json }", () => {
+    const converted = toDshParameters({
+      missingItems: { type: "array", description: "a" },
+      emptyItems: { type: "array", description: "b", items: {} },
+      jsonItems: { type: "array", description: "c", items: { type: "json" } },
+      objItems: { type: "array", description: "d", items: { type: "object" } },
+      nested: { type: "array", description: "e", items: { type: "array", items: { type: "object" } } },
+    }) as Record<string, Record<string, any>>;
+
+    expect(converted.missingItems.items).toEqual({ type: "string" });
+    expect(converted.emptyItems.items).toEqual({ type: "string" });
+    expect(converted.jsonItems.items).toEqual({ type: "string" });
+    expect(converted.objItems.items).toEqual({ type: "object", additionalProperties: true });
+    expect(converted.nested.items).toEqual({
+      type: "array",
+      items: { type: "object", additionalProperties: true },
+    });
+  });
+
+  it("calls slot.dispose() on every stable tool before clearing on ctx dispose", async () => {
+    const distDir = makeTemp();
+    const homeDir = makeTemp();
+    const wsDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    writeFileSync(
+      join(distDir, "releases", "disp.mjs"),
+      `export async function bootKernel() {
+        return {
+          getChassis: () => ({
+            getTools: () => [{ name: "wb_disp_probe", description: "probe", roles: ["coordinator"], parameters: {} }],
+            getRoles: () => [],
+          }),
+          listParts: () => [],
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/disp.mjs", prev: null }));
+
+    const disposedTools: string[] = [];
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { handlers.set(ev, fn); },
+        root: {
+          get: (name: string) =>
+            name === "tools"
+              ? { register: (def: { name: string }) => () => { disposedTools.push(def.name); } }
+              : null,
+        },
+      },
+      {
+        distDir,
+        homeDir,
+        workspaceDir: wsDir,
+        configPath: join(homeDir, "config.json"),
+        defineTool: (d: unknown) => d,
+      },
+    );
+    await loader.start();
+    await handlers.get("dispose")!();
+    expect(disposedTools).toContain("wb_disp_probe");
+  });
+
+  it("does not deadlock when wb_reload calls loader.reload() mid-execution", async () => {
+    const distDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    writeFileSync(
+      join(distDir, "releases", "k-reload.mjs"),
+      `export async function bootKernel() {
+        return {
+          async handleTool(name) {
+            if (name === "wb_reload") {
+              const swapped = await globalThis.__wbTestTriggerReload();
+              return { ok: true, swapped };
+            }
+            return { ok: true };
+          },
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-reload.mjs", prev: null }));
+
+    const loader = createBootloader({ distDir });
+    (globalThis as Record<string, unknown>).__wbTestTriggerReload = () => loader.reload();
+    try {
+      await loader.start();
+      const startedAt = Date.now();
+      const res = await Promise.race([
+        loader.callTool("wb_reload", { mode: "hot" }, {}),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("wb_reload deadlocked")), 500)),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+      expect(res).toMatchObject({ ok: true, swapped: { ok: true, rolledBack: false } });
+      expect(elapsedMs).toBeLessThan(500);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestTriggerReload;
+      await loader.stop();
+    }
   });
 });

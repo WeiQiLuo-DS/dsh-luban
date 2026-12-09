@@ -73,9 +73,9 @@ afterEach(() => {
 });
 
 describe("BUILTIN_ROLES", () => {
-  it("ships the five complete base roles with their confinement surfaces", () => {
-    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox"]);
-    expect(BUILTIN_ROLES.map((role) => role.category)).toEqual(["coordinator", "worker", "worker", "worker", "qa"]);
+  it("ships the four complete base roles with their confinement surfaces", () => {
+    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox"]);
+    expect(BUILTIN_ROLES.map((role) => role.category)).toEqual(["coordinator", "worker", "worker", "qa"]);
     for (const role of BUILTIN_ROLES) {
       expect(role.name).toBeTruthy();
       expect(role.promptInjection).toBeTruthy();
@@ -106,12 +106,6 @@ describe("BUILTIN_ROLES", () => {
     expect(research.tools.pythonRuntime).toBe(true);
     expect(research.tools.allow).toEqual(["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"]);
     expect(research.tools.deny).toContain("ask_user_question");
-
-    const errand = BUILTIN_ROLES.find((role) => role.id === "worker.errand")!;
-    expect(errand.skipQa).toBe(true);
-    expect(errand.runtime.isolation).toBe("none");
-    expect(errand.tools.allow).toEqual(["wb_mobile", "wb_submit", "wb_sync", "wb_vault", "web_search", "web_fetch", "read_image"]);
-    expect(errand.tools.deny).toContain("ask_user_question");
 
     const qa = BUILTIN_ROLES.find((role) => role.id === "qa.blackbox")!;
     expect(qa.runtime).toEqual({ preset: "standard", isolation: "none" });
@@ -449,7 +443,7 @@ describe("roleConfinementPart.mount", () => {
 
     await roleConfinementPart.mount(chassisStub(registered, events), { workspaceDir: root, homeDir, config: {} });
 
-    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox", "worker.nmr"]);
+    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.nmr"]);
     expect(resolveRole("worker.nmr", registered).tools.pythonRuntime).toBe(true);
     expect(events).toEqual([]);
   });
@@ -464,7 +458,7 @@ describe("roleConfinementPart.mount", () => {
 
     await roleConfinementPart.mount(chassisStub(registered, events), { workspaceDir: root, homeDir, config: {} });
 
-    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox"]);
+    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox"]);
     expect(events).toHaveLength(1);
     expect((events[0] as [string])[0]).toBe("role-confinement:custom-load-error");
   });
@@ -529,7 +523,7 @@ describe("wb_role role workshop", () => {
     expect(roleConfinementPart.provides).toContain("tool:wb_role");
     expect(mounted.tool.roles).toEqual(["coordinator"]);
     expect([...mounted.roles.keys()]).toEqual([
-      "coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox", "worker.global", "worker.local",
+      "coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.global", "worker.local",
     ]);
 
     const listed = (await mounted.run({ action: "list" })) as {

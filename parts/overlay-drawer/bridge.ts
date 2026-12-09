@@ -300,6 +300,36 @@ export function mountWebServerBridge(
     const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, handler: wrapped });
     if (typeof result === "function") disposers.push(result as () => void);
   }
+  if (typeof deps.extraRoutes === "function" && !reserved.has("/")) {
+    const dynamicHandler = async (req: Req, res: Res): Promise<void> => {
+      try {
+        const url = parseUrl(req);
+        const rawTail = url.pathname.startsWith(API_PREFIX) ? url.pathname.slice(API_PREFIX.length) : url.pathname;
+        const tail = rawTail.startsWith("/") ? rawTail : `/${rawTail}`;
+        const dynamicRoutes = deps.extraRoutes?.() ?? [];
+        let matched: { route: RegisteredRoute; suffix: string } | undefined;
+        for (const r of dynamicRoutes) {
+          const s = r.suffix.startsWith("/") ? r.suffix : `/${r.suffix}`;
+          if (r.kind !== "prefix" && s === tail) { matched = { route: r, suffix: s }; break; }
+          if (r.kind === "prefix" && (tail === s || tail.startsWith(`${s}/`))) {
+            if (!matched || s.length > matched.suffix.length) matched = { route: r, suffix: s };
+          }
+        }
+        if (!matched) { sendJson(res, 404, { ok: false, error: `Unknown workbench route: ${tail}` }); return; }
+        if (!matched.suffix.startsWith("/remote/") && matched.suffix !== "/remote") {
+          const m = String(req?.method ?? "GET").toUpperCase();
+          const gate = checkLocalBridgeAccess(req, {
+            isWrite: m !== "GET" && m !== "HEAD",
+            allowNullOriginOnGet: matched.suffix.startsWith("/preview") && (m === "GET" || m === "HEAD"),
+          });
+          if (!gate.ok) { sendError(res, gate.status, gate.error); return; }
+        }
+        await matched.route.handler({ req, res, url });
+      } catch (error) { sendError(res, 400, error); }
+    };
+    const dynReg = webServer.register({ kind: "prefix", path: `${API_PREFIX}/`, handler: dynamicHandler });
+    if (typeof dynReg === "function") disposers.push(dynReg as () => void);
+  }
   if (typeof webServer.tapIndex === "function") {
     const untap = webServer.tapIndex(apiScript);
     if (typeof untap === "function") disposers.push(untap as () => void);

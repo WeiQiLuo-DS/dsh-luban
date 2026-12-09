@@ -235,6 +235,7 @@ type Internals = {
       showRoleForm?: boolean;
       roleForm?: Record<string, string>;
       coordinatorSessionId?: string;
+      mobileCompanion?: Record<string, unknown> | null;
       clientBridge?: { targets: BridgeTargetFixture[]; wakePrompt: string };
       manualOpen?: boolean;
       manualData?: { sections?: Array<{ id: string; title: string; summary: string; steps: string[] }>; markdown?: string } | null;
@@ -243,6 +244,7 @@ type Internals = {
       customSkillDir?: string;
       bridgeBusy?: string;
       bridgeCardOpen?: boolean;
+      roleChatTarget?: unknown;
     };
     set: (patch: Record<string, unknown>) => void;
   };
@@ -289,7 +291,6 @@ type Internals = {
   applyCursorFlocking: (pairs: Array<{ c: Record<string, unknown>; p: Record<string, unknown> }>) => Array<{ c: Record<string, unknown>; p: Record<string, unknown> }>;
   applySurface: (payload: Record<string, unknown>) => void;
   applySurfaceFocus: (payload: Record<string, unknown>) => void;
-  disposeIframeCursorBridge: () => void;
   safeLinkHref: (raw: string) => string;
   humanizeEventText: (ev: Record<string, unknown>) => string;
   cursorPresence: (state: Record<string, unknown>) => { total: number; rendered: number; hidden: number; colors: string[] };
@@ -2204,46 +2205,34 @@ describe("presence cursors: ghost-free targets, halo/ripple/badge, inline interv
     expect(textOf(find(next, (node) => node.props?.["data-cursor-badge"] === "qa-2"))).toContain("#01");
   });
 
-  it("maps the legacy board alias and resolves sandboxed iframe coordinates via postMessage probe", () => {
+  it("maps the legacy board alias and resolves same-origin preview iframe coordinates directly", () => {
     const loaded = mountWithAnchors(["panel:task-board"]);
     expect(loaded.internals.resolveCursorTarget({ anchorId: "board" })).toMatchObject({ left: 400, top: 300 });
 
-    const sent: Array<Record<string, unknown>> = [];
-    const fakeWin = { postMessage: (msg: Record<string, unknown>) => { sent.push(msg); } };
-    const frame = {
-      contentWindow: fakeWin,
+    const crossOriginFrame = {
+      get contentDocument() { throw new Error("SecurityError: blocked cross-origin access"); },
+      getBoundingClientRect: () => ({ left: 100, top: 100, width: 200, height: 200 }),
+    };
+    const sameOriginFrame = {
+      contentDocument: {
+        querySelector: (sel: string) => {
+          if (sel === ".wb-btn") return { getBoundingClientRect: () => ({ left: 20, top: 30, width: 100, height: 50 }) };
+          if (sel === ".wb-spoof") return { getBoundingClientRect: () => ({ left: 9999, top: -500, width: 40, height: 20 }) };
+          return null;
+        },
+      },
       getBoundingClientRect: () => ({ left: 500, top: 200, width: 400, height: 300, right: 900, bottom: 500 }),
     };
     const iframeLoaded = mountOverlay({
       dom: {
         querySelector: () => null,
-        querySelectorAll: (sel: string) => (sel.includes("wb-preview-frame") ? [frame] : []),
+        querySelectorAll: (sel: string) => (sel.includes("wb-preview-frame") ? [crossOriginFrame, sameOriginFrame] : []),
       },
     });
-    expect(iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" })).toBeNull();
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ __wbCursorQuery: 1, selector: ".wb-btn" });
-
-    // Untrusted source must be ignored; matching source updates clamped cache and repaints.
-    const msgListeners = iframeLoaded.listeners.message ?? [];
-    msgListeners.forEach((fn) => fn({
-      source: { other: true },
-      data: { __wbCursorRect: 1, reqId: sent[0].reqId, x: 20, y: 30, w: 100, h: 50 },
-    }));
-    expect(iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" })).toBeNull();
-
-    msgListeners.forEach((fn) => fn({
-      source: fakeWin,
-      data: { __wbCursorRect: 1, reqId: sent[0].reqId, x: 20, y: 30, w: 100, h: 50 },
-    }));
     const hit = iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" });
     expect(hit).toMatchObject({ left: 520, top: 230, w: 100, h: 50, source: "selector" });
 
-    // Spoofed out-of-bounds iframe coords must be clamped strictly within [frameRect + 8, frameRect - 8].
-    msgListeners.forEach((fn) => fn({
-      source: fakeWin,
-      data: { __wbCursorRect: 1, selector: ".wb-spoof", x: 9999, y: -500, w: 40, h: 20 },
-    }));
+    // Out-of-bounds iframe coords are clamped strictly within [frameRect + 8, frameRect - 8].
     const clampedHit = iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-spoof" });
     expect(clampedHit).not.toBeNull();
     expect(clampedHit!.x).toBeLessThanOrEqual(892);
@@ -2951,11 +2940,13 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(setIntervalCalls).toEqual([]);
   });
 
-  it("fans out clustered cursors in a semicircle, handles surface focus, errand skipQa, and safe links", () => {
+  it("fans out clustered cursors in a semicircle, handles surface focus, errand skipQa, dynamic mobileCompanion install, and safe links", async () => {
     const scrolled: unknown[] = [];
+    const fetchCalls: Array<{ url: string; method?: string; body?: string }> = [];
     const anchors: Record<string, { left: number; top: number; width: number; height: number }> = {
       '[data-cursor-anchor="ticket:T-0001"]': { left: 600, top: 400, width: 200, height: 60 },
     };
+    let installedCompanion = false;
     const mounted = mountOverlay({
       timers: {
         setTimeout: (fn: () => void) => { fn(); return 1; },
@@ -2970,6 +2961,34 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
           }
           : null),
         querySelectorAll: () => [],
+      },
+      fetchImpl: async (url, init) => {
+        fetchCalls.push({ url, method: init?.method, body: init?.body });
+        if (url.includes("/remote/seed-adapter")) {
+          installedCompanion = true;
+          return {
+            ok: true,
+            json: async () => ({ ok: true, targetDir: "~/.dsh/workbench-v2/parts", nextStep: "已装入 mobile-companion.mjs" }),
+          };
+        }
+        if (url.includes("/state")) {
+          return {
+            ok: true,
+            json: async () => ({
+              panels: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }],
+              parts: [],
+              ...(installedCompanion ? {
+                mobileCompanion: {
+                  lanPort: 8952,
+                  lanListening: true,
+                  candidateUrls: ["http://192.168.1.5:8952"],
+                  mobileDevice: { online: true, deviceName: "Companion-01" },
+                },
+              } : {}),
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
       },
     });
     const { internals, tree, setIntervalCalls } = mounted;
@@ -2996,7 +3015,19 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     });
     expect(scrolled).toHaveLength(1);
 
-    // Fleet model supports worker.errand skipQa direct edge & mobileDevice name
+    // Without mobileCompanion, fallback roles stay general-purpose (no worker.errand) and human node shows local/bridge status
+    const baseFleet = internals.buildFleetModel({
+      roles: [],
+      tickets: [],
+      events: [],
+      blueprint: { nodes: [] },
+      previews: { versions: [] },
+      remoteCommander: { enabled: false },
+    }, { w: 1200, h: 700 }) as { nodes: Array<{ id: string; sub: string }> };
+    expect(baseFleet.nodes.some((n) => n.id === "role-worker.errand")).toBe(false);
+    expect(baseFleet.nodes.find((n) => n.id === "human")?.sub).toBe("桌面指令");
+
+    // Fleet model supports worker.errand skipQa direct edge & mobileCompanion.mobileDevice name
     const fleet = internals.buildFleetModel({
       roles: [
         { id: "worker.dev", name: "开发执行", category: "worker", color: "#7b61ff" },
@@ -3006,7 +3037,8 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       events: [],
       blueprint: { nodes: [] },
       previews: { versions: [] },
-      remoteCommander: { enabled: true, mobileDevice: { online: true, deviceName: "Pocket Companion" } },
+      remoteCommander: { enabled: true },
+      mobileCompanion: { lanListening: true, mobileDevice: { online: true, deviceName: "Pocket Companion" } },
     }, { w: 1200, h: 700 }) as {
       nodes: Array<{ id: string; sub: string }>;
       edges: Array<{ id: string; tag?: string }>;
@@ -3014,31 +3046,174 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(fleet.nodes.find((n) => n.id === "human")?.sub).toContain("Pocket Companion");
     expect(fleet.edges.some((e) => e.id === "e-ws-tk-T-0004" && e.tag === "免QA直结")).toBe(true);
 
-    // Remote companion card + safe links + pure ES5 check on new fragments
+    // Remote companion: uninstalled state offers 1-click seed button; click installs template:"companion" and hydrates mobileCompanion
     internals.store.set({
       catalog: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }],
+      mobileCompanion: null,
       remoteCommander: {
         enabled: true,
-        lanPort: 18920,
-        lanListening: true,
-        candidateUrls: ["http://192.168.1.5:18920"],
-        mobileDevice: { online: true, deviceName: "Companion-01" },
-        mobileUiUrl: "http://127.0.0.1:18920/ui",
-        guideEndpoint: "http://127.0.0.1:18920/guide",
+        mobileUiUrl: "http://127.0.0.1:8952/ui",
+        guideEndpoint: "http://127.0.0.1:8952/guide",
       },
     });
     internals.openPanel("remote-commander", { pinned: true });
+    const missingTree = tree();
+    expect(textOf(missingTree)).toContain("无线移动伴侣生态零件（未装入）");
+    const seedBtn = find(missingTree, (n) => n.props?.["data-seed-companion"] === "true");
+    expect(seedBtn).toBeDefined();
+    expect(textOf(seedBtn)).toContain("一键装入无线移动伴侣扩展零件");
+    (seedBtn!.props!.onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const seedCall = fetchCalls.find((c) => c.url.includes("/remote/seed-adapter"));
+    expect(seedCall).toBeDefined();
+    expect(JSON.parse(String(seedCall!.body))).toEqual({ template: "companion", scope: "global" });
     const rcText = textOf(tree());
-    expect(rcText).toContain("无线移动伴侣网关");
+    expect(rcText).toContain("无线移动伴侣生态零件（在线）");
     expect(rcText).toContain("Companion-01");
-    expect(rcText).toContain("192.168.1.5:18920");
+    expect(rcText).toContain("192.168.1.5:8952");
+    expect(find(tree(), (n) => n.props?.["data-seed-companion"] === "true")).toBeUndefined();
 
     expect(internals.safeLinkHref("javascript:alert(1)")).toBe("#");
     expect(internals.safeLinkHref("data:text/html,<script>")).toBe("#");
     expect(internals.safeLinkHref("https://example.com")).toBe("https://example.com");
 
-    for (const fileName of ["02-cursor-iframe.js", "24-surface-focus.js", "38-remote-commander.js", "36-ticket-mini.js"]) {
+    const flockingFrag = readFileSync(fileURLToPath(new URL("./client/02-cursor-iframe.js", import.meta.url)), "utf8");
+    expect(flockingFrag).not.toContain("postMessage");
+    expect(flockingFrag).not.toContain("__wbCursorQuery");
+    expect(flockingFrag).not.toContain("disposeIframeCursorBridge");
+
+    for (const fileName of ["00-core.js", "02-cursor-iframe.js", "24-surface-focus.js", "38-remote-commander.js", "39-fleet-graph.js", "36-ticket-mini.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
+      expect(fragment).not.toMatch(/=>/);
+      expect(fragment).not.toMatch(/\bconst\b/);
+      expect(fragment).not.toMatch(/\blet\b/);
+      expect(fragment).not.toContain("`");
+      expect(fragment).not.toContain("setInterval(");
+    }
+    expect(setIntervalCalls).toEqual([]);
+  });
+
+  it("renders bidirectional role & ticket chat bubbles, clickable Star-Map role nodes + sync arcs, clickable cursors, and pure ES5 fragments", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const mounted = mountOverlay({
+      dom: {
+        querySelector: (sel: string) =>
+          sel.includes("panel:blueprint") || sel.includes("ticket:T-0001")
+            ? { getBoundingClientRect: () => ({ left: 820, top: 220, width: 240, height: 80 }) }
+            : null,
+        querySelectorAll: () => [],
+      },
+      fetchImpl: (url, init) => {
+        calls.push({ url, method: init?.method, body: init?.body });
+        if (url.includes("/dialogue") && (!init?.method || init.method === "GET")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, items: [] }) });
+        }
+        if (url.includes("/state")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ workspaceDir: "/ws-chat", timelineTail: [] }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, queued: true, data: {} }) });
+      },
+    });
+    const { internals, tree, FakeEventSource, setIntervalCalls } = mounted;
+
+    internals.store.set({
+      tickets: [
+        { ticketId: "T-0001", title: "分块解析", roleId: "worker.dev", column: "inProgress" },
+        { ticketId: "T-0002", title: "趋势图脚本", roleId: "worker.research", column: "inReview" },
+      ],
+      questions: [{ questionId: "Q-99", ticketId: "T-0002", topic: "chart", question: "选 1080p 还是 4K？", options: ["1080p", "4K"] }],
+      events: [
+        {
+          id: "ev-sync-1", kind: "sync", topic: "schema-sync", actor: "worker.dev", to: "@T-0002",
+          summary: "已输出 Schema", data: { ticketId: "T-0001", roleId: "worker.dev" }, at: "2026-12-09T10:00:00Z",
+        },
+        {
+          id: "ev-sync-2", kind: "sync", topic: "need-decision", actor: "worker.research", to: "@coordinator",
+          summary: "趋势图导出分辨率选择？",
+          data: { ticketId: "T-0002", roleId: "worker.research", needDecision: true, options: ["1080p", "4K"], questionId: "Q-99" },
+          at: "2026-12-09T10:01:00Z",
+        },
+        {
+          id: "ev-sync-3", kind: "sync", topic: "dialogue.chat", actor: "human", to: "@coordinator",
+          summary: "主控请跟进 BOM 默认值", data: { fromRole: "human" }, at: "2026-12-09T10:02:00Z",
+        },
+      ],
+    });
+
+    // 1. Star-Map clickable role nodes + sync pulse arcs
+    internals.openPanel("activity-stream", { pinned: true });
+    let t = tree();
+    const coordNode = find(t, (n) => n.props?.["data-fleet-node"] === "coord");
+    const qaNode = find(t, (n) => n.props?.["data-fleet-node"] === "qa");
+    const tkNode = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
+    expect(coordNode?.props?.["data-clickable"]).toBe("true");
+    expect(qaNode?.props?.["data-clickable"]).toBe("true");
+    expect(tkNode?.props?.["data-clickable"]).toBe("true");
+    expect(collect(t, (n) => typeof n.props?.["data-fleet-sync-arc"] === "string").length).toBeGreaterThanOrEqual(2);
+
+    // Clicking coord opens Role Floating Chat Window for @coordinator
+    (coordNode!.props!.onClick as () => void)();
+    t = tree();
+    const roleChat = find(t, (n) => n.props?.["data-dsh-role-chat"] === "true");
+    expect(roleChat).toBeDefined();
+    expect(roleChat?.props?.["data-chat-target"]).toBe("@coordinator");
+    const bubbles = collect(roleChat!, (n) => n.props?.["data-chat-msg"] === "true");
+    expect(bubbles.some((b) => b.props?.["data-side"] === "right")).toBe(true);
+    expect(bubbles.some((b) => b.props?.["data-side"] === "left" && textOf(b).includes("→ @coordinator"))).toBe(true);
+
+    // Quick-decision pill inside bubble calls resolve_question
+    const optBtn = find(roleChat!, (n) => n.props?.["data-decision-opt"] === "1080p");
+    expect(optBtn).toBeDefined();
+    (optBtn!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.includes("/tool") && String(c.body).includes("resolve_question") && String(c.body).includes("1080p"))).toBe(true);
+
+    // Target switcher + IME guard + POST /dialogue optimistic bubble
+    const qaPill = find(tree(), (n) => n.props?.["data-chat-target-pill"] === "@qa.blackbox");
+    expect(qaPill).toBeDefined();
+    (qaPill!.props!.onClick as () => void)();
+    const input = find(tree(), (n) => n.props?.["data-role-chat-input"] === "true");
+    (input!.props!.onChange as (e: unknown) => void)({ target: { value: "优先验证大文件流式" } });
+    (find(tree(), (n) => n.props?.["data-role-chat-input"] === "true")!.props!.onKeyDown as (e: unknown) => void)({
+      key: "Enter", isComposing: true, preventDefault: () => undefined,
+    });
+    expect(calls.some((c) => c.url.includes("/dialogue") && c.method === "POST")).toBe(false);
+    (find(tree(), (n) => n.props?.["data-role-chat-send"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    const postDial = calls.find((c) => c.url.includes("/dialogue") && c.method === "POST");
+    expect(postDial).toBeDefined();
+    expect(JSON.parse(String(postDial!.body))).toMatchObject({ target: "@qa.blackbox", message: "优先验证大文件流式", actor: "human" });
+
+    // Close role chat & click ticket node -> opens Ticket Mini-Window straight on 💬 双向对话 tab
+    (find(tree(), (n) => n.props?.["data-role-chat-close"] === "true")!.props!.onClick as () => void)();
+    expect(internals.store.get().roleChatTarget).toBeNull();
+    (tkNode!.props!.onClick as () => void)();
+    t = tree();
+    expect(find(t, (n) => n.props?.["data-dsh-ticket-mini"] === "true")).toBeDefined();
+    expect(find(t, (n) => n.props?.["data-role-chat-view"] === "@T-0001")).toBeDefined();
+    expect(textOf(t)).toContain("💬 双向对话");
+
+    // 2. Virtual Cursors: coordinator badge click opens @coordinator chat; worker 💬 pill opens @T-0001 chat
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "agent.cursor", agentId: "coord-c", roleName: "主控编排", roleId: "coordinator", anchorId: "panel:blueprint", action: "wb_plan" }),
+    });
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "agent.cursor", agentId: "work-c", roleName: "执行代理", roleId: "worker.dev", anchorId: "ticket:T-0001", ticketId: "T-0001", action: "edit" }),
+    });
+    const coordBadge = find(tree(), (n) => n.props?.["data-cursor-badge"] === "coord-c");
+    (coordBadge!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
+    expect((internals.store.get().roleChatTarget as { target: string })?.target).toBe("@coordinator");
+    const workerChatPill = find(tree(), (n) => n.props?.["data-cursor-chat"] === "work-c");
+    (workerChatPill!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
+    expect((internals.store.get().roleChatTarget as { target: string; ticketId: string })).toMatchObject({ target: "@T-0001", ticketId: "T-0001" });
+
+    // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280) + zero setInterval(
+    const chatSrc = readFileSync(fileURLToPath(new URL("./client/34-role-chat.js", import.meta.url)), "utf8");
+    expect(chatSrc.split(/\r?\n/).length).toBeLessThanOrEqual(280);
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "34-role-chat.js", "36-ticket-mini.js", "39-fleet-graph.js", "50-cursors.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+      const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
+      expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);
       expect(fragment).not.toMatch(/\bconst\b/);
       expect(fragment).not.toMatch(/\blet\b/);

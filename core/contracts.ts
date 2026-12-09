@@ -247,6 +247,7 @@ export interface ToolResultContext {
   actor: string;
   role?: string;
   roleId?: string;
+  ticketId?: string;
   toolName: string;
   args?: Record<string, unknown>;
 }

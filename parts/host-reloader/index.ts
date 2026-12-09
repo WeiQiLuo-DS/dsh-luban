@@ -159,7 +159,7 @@ const PARAMETERS: Record<string, ToolParamSpec> = {
   },
   quietWindowSec: { type: "number", description: "用户键鼠静默窗口秒数（默认 8）" },
   countdownSec: { type: "number", description: "判定全空闲后的倒计时秒数（默认 5）" },
-  enableParts: { type: "array", description: "重启恢复时要自动重新启用的零件 ID 列表" },
+  enableParts: { type: "array", description: "重启恢复时要自动重新启用的零件 ID 列表", items: { type: "string" } },
   dryRun: { type: "boolean", description: "只校验启动计划并写 dryRun 预览，绝不真杀进程/真重启" },
 };
 
