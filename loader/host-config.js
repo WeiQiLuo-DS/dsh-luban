@@ -63,7 +63,14 @@ export function toDshParameters(params = {}) {
   for (const [key, spec] of Object.entries(params)) {
     const entry = { type: spec.type, description: spec.description };
     if (spec.required === true) entry.required = true;
-    if (spec.type === "array") entry.items = spec.items && typeof spec.items === "object" ? spec.items : {};
+    if (spec.type === "array") {
+      entry.items =
+        spec.items &&
+        typeof spec.items === "object" &&
+        (typeof spec.items.type === "string" || Array.isArray(spec.items.oneOf))
+          ? spec.items
+          : { type: "json" };
+    }
     if (spec.type === "object") entry.additionalProperties = true;
     out[key] = entry;
   }

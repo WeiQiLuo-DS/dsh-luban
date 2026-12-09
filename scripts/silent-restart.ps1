@@ -283,25 +283,34 @@ if ($targetKillPid -gt 0) {
     if (-not $selfSet.ContainsKey([int]$tp)) { $treePids.Add([int]$tp) }
   }
 
+  # Desktop GUI: terminate the outer Electron root shell first (without -Tree so $PID is untouched)
+  # before killing $OwnerPid, preventing Electron from popping up a spurious utility-process crash dialog.
+  if ($targetKillPid -gt 0 -and $targetKillPid -ne $OwnerPid -and -not $selfSet.ContainsKey($targetKillPid)) {
+    Stop-PidBestEffort -TargetPid $targetKillPid
+    for ($i = 0; $i -lt 15; $i++) {
+      if ($null -eq (Get-Process -Id $targetKillPid -ErrorAction SilentlyContinue)) { break }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+
   # This script (and its conhost child) is a descendant of the old host. End its own parent
   # without /T so the later tree kill cannot reach back or kill our conhost mid-restart.
   if ($OwnerPid -gt 0 -and $OwnerPid -ne $PID -and -not $selfSet.ContainsKey($OwnerPid)) {
-    Stop-PidBestEffort -TargetPid $OwnerPid
+    if ($null -ne (Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue)) {
+      Stop-PidBestEffort -TargetPid $OwnerPid
+    }
     for ($i = 0; $i -lt 50; $i++) {
       if ($null -eq (Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue)) { break }
       Start-Sleep -Milliseconds 100
     }
   }
 
-  # Now sweep descendants excluding $selfSubtree, then kill root if still alive without harming self.
+  # Now sweep remaining descendants excluding $selfSet, $targetKillPid, and $OwnerPid.
   foreach ($treePid in $treePids) {
-    if ($selfSet.ContainsKey([int]$treePid) -or $treePid -eq $targetKillPid) { continue }
+    if ($selfSet.ContainsKey([int]$treePid) -or $treePid -eq $targetKillPid -or $treePid -eq $OwnerPid) { continue }
     if ($null -ne (Get-Process -Id $treePid -ErrorAction SilentlyContinue)) {
       Stop-PidBestEffort -TargetPid $treePid
     }
-  }
-  if ($targetKillPid -ne $OwnerPid -and -not $selfSet.ContainsKey($targetKillPid)) {
-    Stop-PidBestEffort -TargetPid $targetKillPid
   }
 
   $stubborn = $true

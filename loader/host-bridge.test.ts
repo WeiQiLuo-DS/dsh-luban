@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
 import { apply } from "./index.js";
 import { cursorAnchorFor, cursorEventFor, cursorIntentFor } from "./host-bridge.js";
-import { createDshSessionRuntime, resolveWorkbenchHome } from "./host-config.js";
+import { createDshSessionRuntime, resolveWorkbenchHome, toDshParameters } from "./host-config.js";
 
 const tempDirs: string[] = [];
 const makeTemp = () => {
@@ -401,5 +401,30 @@ describe("pre-execute cursor mapping (T-0010)", () => {
     expect(cursorEventFor("wb_submit", {}, role, "")?.phase).toBe("execution");
     expect(cursorIntentFor("wb_ticket", { action: "unknown-verb" })).toBe("正在更新任务看板");
     expect(cursorIntentFor("wb_plan", {})).toBe("正在整理蓝图与草稿");
+  });
+});
+
+describe("toDshParameters manifest contract", () => {
+  it("ensures every array parameter in parts-manifest.json has a non-empty typed items schema", () => {
+    const manifestPath = join(process.cwd(), "parts-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      tools?: Array<{ name: string; parameters?: Record<string, Record<string, unknown>> }>;
+    };
+    const tools = manifest.tools ?? [];
+    expect(tools.length).toBeGreaterThan(0);
+
+    let arrayParamCount = 0;
+    for (const tool of tools) {
+      const converted = toDshParameters(tool.parameters ?? {}) as Record<string, { type?: string; items?: { type?: unknown } }>;
+      for (const [paramName, paramSpec] of Object.entries(converted)) {
+        if (paramSpec.type === "array") {
+          arrayParamCount += 1;
+          expect(paramSpec.items, `${tool.name}.${paramName} missing items`).toBeDefined();
+          expect(typeof paramSpec.items?.type, `${tool.name}.${paramName} items.type`).toBe("string");
+          expect((paramSpec.items?.type as string).length, `${tool.name}.${paramName} empty items.type`).toBeGreaterThan(0);
+        }
+      }
+    }
+    expect(arrayParamCount).toBeGreaterThan(0);
   });
 });
