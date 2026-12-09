@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { KnowledgeSource, WorkbenchChassis } from "../../core/contracts.ts";
 import { createKnowledgeVault, knowledgeVaultPart } from "./index.ts";
+import { appendScratchNote, readScratchNotes } from "./scratch-notes.ts";
 
 type Vault = ReturnType<typeof createKnowledgeVault>;
 
@@ -199,5 +200,110 @@ describe("knowledgeVaultPart", () => {
     expect(searchRes.hits[0].snippet).toMatch(/per.*session/i);
 
     controller.abort();
+  });
+
+  it("supports wb_vault dual-ledger ttlHours transient notes, auto-archives expired notes, and never pollutes USER.md", async () => {
+    const controller = new AbortController();
+    const root = mkdtempSync(join(tmpdir(), "knowledge-dual-"));
+    roots.push(root);
+    const homeDir = join(root, "home");
+    const wsDir = join(root, "ws");
+    mkdirSync(join(homeDir, "memory"), { recursive: true });
+    mkdirSync(wsDir, { recursive: true });
+    writeFileSync(join(homeDir, "memory", "USER.md"), "# User\nGlobal stable prefs.\n", "utf8");
+
+    const tools: Array<{ name: string; execute: (args: Record<string, unknown>, ctx: any) => Promise<unknown> }> = [];
+    let bootProvider: (() => Promise<string>) | undefined;
+    const chassis = {
+      signal: controller.signal,
+      timeline: {} as WorkbenchChassis["timeline"],
+      registerPanel: () => {},
+      registerRole: () => {},
+      registerIsolation: () => {},
+      registerKnowledge: () => {},
+      registerTool: (tool: any) => tools.push(tool),
+      contributeBootMemory: (fn: () => Promise<string>) => { bootProvider = fn; },
+      emit: () => {},
+      on: () => () => {},
+      getPanels: () => [],
+      getRoles: () => [],
+      getIsolations: () => [],
+      getKnowledgeSources: () => [],
+      getTools: () => tools as any,
+    } as unknown as WorkbenchChassis;
+
+    await knowledgeVaultPart.mount(chassis, { workspaceDir: wsDir, homeDir, config: {} });
+    const vaultTool = tools.find((t) => t.name === "wb_vault")!;
+
+    const written = (await vaultTool.execute(
+      { action: "write", topic: "temp-token", summary: "Use port 18888 during debug", ttlHours: 2, tags: ["tmp"] },
+      { workspaceDir: wsDir },
+    )) as { written: boolean; scope: string; note: { id: string } };
+    expect(written).toMatchObject({ written: true, scope: "transient" });
+    expect(existsSync(join(wsDir, ".workbench", "memory", "scratch-notes.jsonl"))).toBe(true);
+
+    // USER.md and bootMemory must remain untouched by transient notes.
+    expect(readFileSync(join(homeDir, "memory", "USER.md"), "utf8")).toBe("# User\nGlobal stable prefs.\n");
+    const boot = await bootProvider!();
+    expect(boot).toContain("Global stable prefs");
+    expect(boot).not.toContain("18888");
+
+    const readRes = (await vaultTool.execute({ action: "read_notes" }, { workspaceDir: wsDir })) as { count: number; notes: Array<{ title: string }> };
+    expect(readRes.count).toBe(1);
+    expect(readRes.notes[0].title).toBe("temp-token");
+
+    const searchRes = (await vaultTool.execute({ action: "search", query: "18888" }, { workspaceDir: wsDir })) as { count: number; hits: Array<{ source: string }> };
+    expect(searchRes.count).toBe(1);
+    expect(searchRes.hits[0].source).toBe("transient.notes");
+
+    // Expired note gets archived cleanly on read/search.
+    const scratchDir = join(wsDir, ".workbench", "memory");
+    appendScratchNote(scratchDir, {
+      title: "stale-note",
+      content: "expired secret 99999",
+      ttlHours: 1,
+      now: new Date(Date.now() - 3 * 3_600_000),
+    });
+    const remaining = readScratchNotes(scratchDir);
+    expect(remaining.map((n) => n.title)).toEqual(["temp-token"]);
+    const archived = readFileSync(join(scratchDir, "scratch-archive.jsonl"), "utf8");
+    expect(archived).toContain("stale-note");
+    const afterExpireSearch = (await vaultTool.execute({ action: "search", query: "99999" }, { workspaceDir: wsDir })) as { count: number };
+    expect(afterExpireSearch.count).toBe(0);
+
+    controller.abort();
+  });
+
+  it("auto-reindexes when manual edits advance file mtimeMs and scopes bootMemory lessons by workspace", async () => {
+    const { root, memoryDir } = setup();
+    const wsA = join(root, "proj-a");
+    const wsB = join(root, "proj-b");
+    mkdirSync(join(memoryDir, "wiki"), { recursive: true });
+    writeFileSync(join(memoryDir, "USER.md"), "# User\nGlobal rule.\n", "utf8");
+    writeFileSync(join(memoryDir, "wiki", "notes.md"), "# Notes\nInitial content.\n", "utf8");
+
+    const vaultA = createKnowledgeVault({ memoryDir, workspaceDir: wsA });
+    const vaultB = createKnowledgeVault({ memoryDir, workspaceDir: wsB });
+    try {
+      await vaultA.rebuildIndex();
+      // Manually edit wiki/notes.md with a strictly newer mtimeMs than index.sqlite
+      writeFileSync(join(memoryDir, "wiki", "notes.md"), "# Notes\nUpdated manualxylophone insight.\n", "utf8");
+      const future = new Date(Date.now() + 5_000);
+      utimesSync(join(memoryDir, "wiki", "notes.md"), future, future);
+
+      const hits = await vaultA.query("manualxylophone");
+      expect(hits.some((h) => h.locator === "wiki/notes.md")).toBe(true);
+
+      await vaultA.appendJournal({ topic: "T-A", summary: "Lesson alpha only", tags: ["qa-lesson"] });
+      await vaultB.appendJournal({ topic: "T-B", summary: "Lesson beta only", tags: ["qa-lesson"] });
+
+      const snapA = await vaultA.getBootSnapshot();
+      expect(snapA.userMd).toContain("Global rule");
+      expect(snapA.recentJournal).toContain("Lesson alpha only");
+      expect(snapA.recentJournal).not.toContain("Lesson beta only");
+    } finally {
+      vaultA.close();
+      vaultB.close();
+    }
   });
 });

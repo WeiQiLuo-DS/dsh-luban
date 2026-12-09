@@ -2,16 +2,43 @@
 var MINI_PRESETS = ["用户追加", "紧急纠偏", "范围调整", "验收补充"];
 var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "施工中", "in-review": "待验", inReview: "待验", done: "已完成" };
 
+function bindMiniPointer(move, up) {
+  if (typeof window === "undefined" || !window.addEventListener) return;
+  var end = function () {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("blur", end);
+    if (typeof up === "function") up();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+}
+
+function toggleMiniMaximize(mt) {
+  var cur = store.get().miniTicket || mt;
+  if (!cur) return;
+  if (cur.maximized) {
+    var vp = viewport();
+    var rSize = cur.prevSize || cur.size || null;
+    var rPos = cur.prevPos || cur.pos || { x: 180, y: 96 };
+    var nx = Math.max(8, Math.min(vp.w - Math.min(360, (rSize && rSize.w) || 360) - 8, rPos.x));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, rPos.y));
+    store.set({ miniTicket: Object.assign({}, cur, { maximized: false, pos: { x: nx, y: ny }, size: rSize, prevPos: null, prevSize: null }) });
+  } else {
+    store.set({ miniTicket: Object.assign({}, cur, { maximized: true, prevPos: cur.pos || null, prevSize: cur.size || null }) });
+  }
+}
+
 function startDragMini(pos, ev) {
   if (!ev || (ev.button !== undefined && ev.button !== 0)) return;
   if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("button")) return;
   var live = store.get().miniTicket;
   if (live && live.maximized === true) return;
-  var sx = ev.clientX;
-  var sy = ev.clientY;
-  var ox = pos.x;
-  var oy = pos.y;
-  var move = function (e) {
+  var sx = ev.clientX, sy = ev.clientY, ox = pos.x, oy = pos.y;
+  bindMiniPointer(function (e) {
     var cur = store.get().miniTicket;
     if (!cur) return;
     var vp = viewport();
@@ -19,17 +46,7 @@ function startDragMini(pos, ev) {
     var nx = Math.max(8, Math.min(vp.w - minW, ox + (e.clientX - sx)));
     var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, oy + (e.clientY - sy)));
     store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
-  };
-  var up = function () {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    }
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  }
+  });
 }
 
 function startResizeMini(mt, ev) {
@@ -38,37 +55,28 @@ function startResizeMini(mt, ev) {
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   var vp = viewport();
   var box = !mt.size && ev.currentTarget && ev.currentTarget.parentElement && typeof ev.currentTarget.parentElement.getBoundingClientRect === "function"
-    ? ev.currentTarget.parentElement.getBoundingClientRect()
-    : null;
+    ? ev.currentTarget.parentElement.getBoundingClientRect() : null;
   var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
   var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
   var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
-  var sx = ev.clientX;
-  var sy = ev.clientY;
+  var sx = ev.clientX, sy = ev.clientY;
   store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
-  var move = function (e) {
-    var cur = store.get().miniTicket;
-    if (!cur) return;
-    var curVp = viewport();
-    var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
-    var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
-    store.set({
-      miniTicket: Object.assign({}, cur, {
-        pos: basePos,
-        size: { w: Math.round(nw), h: Math.round(nh) },
-        maximized: false,
-        resizing: true,
-      }),
-    });
-  };
-  var up = function () {
-    var cur = store.get().miniTicket;
-    if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  bindMiniPointer(
+    function (e) {
+      var cur = store.get().miniTicket;
+      if (!cur) return;
+      var curVp = viewport();
+      var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
+      var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
+      store.set({
+        miniTicket: Object.assign({}, cur, { pos: basePos, size: { w: Math.round(nw), h: Math.round(nh) }, maximized: false, resizing: true }),
+      });
+    },
+    function () {
+      var cur = store.get().miniTicket;
+      if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
+    }
+  );
 }
 
 function miniTabContent(mt, state) {
@@ -160,7 +168,7 @@ function ticketMiniWindow(state) {
   },
   h("div", {
     className: "wb-mini-head",
-    onDoubleClick: function () { setMt({ maximized: !maxed }); },
+    onDoubleClick: function () { toggleMiniMaximize(mt); },
     onPointerDown: function (e) { startDragMini(pos, e); },
   },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
@@ -174,7 +182,7 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
         "aria-pressed": maxed ? "true" : "false",
         title: maxed ? "还原小窗" : "一键铺满阅读工单长报告",
-        onClick: function () { setMt({ maximized: !maxed }); },
+        onClick: function () { toggleMiniMaximize(mt); },
       }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),

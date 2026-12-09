@@ -3,20 +3,24 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   discoverProfileModels,
+  getCachedImageSupport,
   initModelCache,
   neutralDefaultModel,
   normalizeModelList,
   parseAgyModelsOutput,
   refreshProfileModels,
+  updateCachedCapabilities,
   updateCachedModels,
 } from "./model-cache.ts";
 
 export {
   discoverProfileModels,
+  getCachedImageSupport,
   initModelCache,
   neutralDefaultModel,
   parseAgyModelsOutput,
   refreshProfileModels,
+  updateCachedCapabilities,
   updateCachedModels,
 };
 
@@ -56,6 +60,8 @@ export interface CliRouterProfile {
   badgeText?: string;
   /** Whether to auto-wire workspace MCP config for dsh-workbench-v2. */
   wireWorkbenchMcp?: boolean;
+  /** Cached image modality capability negotiated via ACP `initialize`. */
+  imageSupported?: boolean;
 }
 
 function findOnPath(names: string[]): string | null {

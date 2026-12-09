@@ -7,7 +7,8 @@ export type ParsedCommand =
   | { kind: "pause" }
   | { kind: "resume" }
   | { kind: "restart" }
-  | { kind: "ticket"; text: string }
+  | { kind: "ticket"; text: string; urgent?: boolean }
+  | { kind: "draft"; text: string }
   | { kind: "reply"; questionRef?: string; index?: number; answer: string; explicit: boolean }
   | { kind: "reincarnate"; note?: string }
   | { kind: "wish"; text: string };
@@ -45,6 +46,17 @@ export function parseRemoteCommand(
   const reincarnateMatch = /^(?:\/reincarnate|\/rebirth|主控转生|转生|换新主控|重置主控)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
   if (reincarnateMatch && reincarnateMatch[1].trim()) {
     return { kind: "reincarnate", note: reincarnateMatch[1].trim() };
+  }
+
+  const urgentMatch = /^(?:\/urgent|急单|加急)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed)
+    || /^⚡(?:\s*[:：]\s*|\s*)(.+)$/is.exec(trimmed);
+  if (urgentMatch && urgentMatch[1].trim()) {
+    return { kind: "ticket", text: urgentMatch[1].trim(), urgent: true };
+  }
+
+  const draftMatch = /^(?:\/draft|草稿|灵感|便签)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (draftMatch && draftMatch[1].trim()) {
+    return { kind: "draft", text: draftMatch[1].trim() };
   }
 
   const ticketMatch = /^(?:\/ticket|\/todo|新建|待办|许愿|加个任务|加任务)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);

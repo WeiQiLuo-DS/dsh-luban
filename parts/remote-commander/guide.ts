@@ -147,8 +147,10 @@ export function buildRemoteGuide(opts: {
   const socketContract = {
     inbound: {
       http: `POST ${env.apiBase}/remote/command`,
+      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（按 seq 增量拉取时间轴事件）`,
+      artifact: `POST ${env.apiBase}/remote/mobile/artifact（支持手机实拍/截图落盘、注册进同源 /preview 原型沙盘并唤醒工单）`,
       auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>`",
-      body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 暂停 | 继续 | 重启 | 主控转生 | 任意自然语言", idempotencyKey: "optional string" },
+      body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 急单：xxx（豁免峰谷） | 草稿：xxx（落蓝图草稿本） | 暂停 | 继续 | 重启 | 主控转生", idempotencyKey: "optional string" },
       inProcess: "wb_remote({ action: 'command', text })",
     },
     outbound: {
@@ -157,21 +159,21 @@ export function buildRemoteGuide(opts: {
       webhook: "POST <webhookUrl>（支持公网及局域网/私网地址；Header: X-Workbench-Event，可选 X-Workbench-Signature sha256）",
       note: "remote.notify 已完成 4 类降噪筛选、3 秒去重、返工≥2次阈值过滤与人话排版，外部适配器直接转发 ev.text 即可。",
     },
-    dialogue: {
-      http: `POST/GET ${env.apiBase}/dialogue`,
-      recycle: `POST ${env.apiBase}/sessions/recycle | wb_orchestrator(action="recycle")`,
-      note: "桌面端星图/气泡实时读取 state.sessionActivity；卡住可保留 worktree 原地重拉；跨角色 wb_sync 支持 @T-xxxx / @qa / @coordinator / needDecision 自动唤醒与 4 轮熔断。",
+    sandboxAndVault: {
+      preview: `GET ${env.apiBase}/preview（真同源沙盘：无 CSP sandbox/脚本注入，支持 ES Modules、localStorage 与 .mp4 206 Range 流式拖动）`,
+      vault: "wb_vault(action='write', ttlHours=24, scope='transient') 写入短期项目便签，不污染冻结 USER.md",
+      dialogue: `POST/GET ${env.apiBase}/dialogue | POST ${env.apiBase}/sessions/recycle | wb_sync(@T-xxxx/@qa/@coordinator)`,
     },
   };
 
   const scenarios = [
     {
       id: "mobile-companion",
-      title: "1. 无线移动伴侣一键接入（ShellMind / :8952 入站 + :8953 免防火墙直连）",
-      fitFor: "想让电脑和手机副屏双向闭环（电脑下发 wb_mobile 外勤任务、手机长轮询或反向 outbox/inbox 中继、免 QA 直结）的用户。",
+      title: "1. 无线移动伴侣一键接入（ShellMind / 多工作区共享 :8952 + :8953 免防火墙直连）",
+      fitFor: "想让电脑和手机副屏双向闭环（coordinator/worker/qa 调 wb_mobile、手机实拍回传直达原型沙盘、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
-        "免改内核热挂载 :8952 入站网关（/remote/ping、/remote/mobile/{poll,result}）、:8953 + UDP :8954 免防火墙反向引擎（/remote/mobile/{discover,pair} 直连 /companion/{ping,pair,exec,outbox,inbox}）、wb_mobile 与 worker.errand",
+        "免改内核热挂载多工作区共享 :8952 多租户网关（/remote/ping、/remote/mobile/{poll,result,artifact}）、:8953 + UDP :8954 免防火墙反向引擎（/remote/mobile/{discover,pair} 直连 /companion/{ping,pair,exec,outbox,inbox}）、wb_mobile（对 coordinator/worker/qa 开放，支持 registerPreview）与 worker.errand",
         "若 Windows 防火墙拦住 :8952，直接点「🔍 扫描局域网手机」或输入 <phone-ip>:8953 配对即可走 outbox/inbox 双向中继",
       ],
     },

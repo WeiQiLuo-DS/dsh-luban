@@ -110,7 +110,7 @@ export function createHostBridge({
   getLastHostSessionId,
   setLastHostSessionId,
 }) {
-  const confinedAgentRoles = new WeakMap();
+  const confinedAgents = new WeakMap();
   let lastLlmSyncErrors = [];
 
   const resolveLlmService = (fallback) => ctx?.root?.get?.("llm") ?? ctx?.get?.("llm") ?? ctx?.llm ?? fallback ?? null;
@@ -145,12 +145,49 @@ export function createHostBridge({
     return list[list.length - 1] ?? null;
   }
 
+  function toDisposeFn(res) {
+    const cand = res?.dispose ?? res?.disposable;
+    if (typeof cand === "function") return cand;
+    if (cand && typeof cand.dispose === "function") return () => cand.dispose();
+    if (cand && typeof cand.lift === "function") return () => cand.lift();
+    return undefined;
+  }
+
+  function computeConfinementSignature(kernel, agent, roleId) {
+    const chassis = kernel?.getChassis?.();
+    const roles = typeof chassis?.getRoles === "function" ? chassis.getRoles() : [];
+    const tools = typeof chassis?.getTools === "function" ? chassis.getTools() : [];
+    const chainAllowDeny = [];
+    const seen = new Set();
+    let cur = Array.isArray(roles) ? roles.find((r) => r?.id === roleId) : undefined;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chainAllowDeny.push({
+        id: cur.id,
+        allow: Array.isArray(cur.tools?.allow) ? [...cur.tools.allow].sort() : null,
+        deny: Array.isArray(cur.tools?.deny) ? [...cur.tools.deny].sort() : null,
+      });
+      cur = cur.extends && Array.isArray(roles) ? roles.find((r) => r?.id === cur.extends) : undefined;
+    }
+    const coordToolNames = Array.isArray(tools)
+      ? tools.filter((t) => Array.isArray(t?.roles) && t.roles.includes("coordinator")).map((t) => t.name).sort()
+      : [];
+    let restrictable = [];
+    try {
+      const tSvc = agent?.ctx?.tools;
+      const v = tSvc?.view?.(agent) ?? (agent?.ctx !== undefined ? tSvc?.view?.(agent.ctx) : undefined);
+      if (v?.restrictableNames) restrictable = [...v.restrictableNames].sort();
+    } catch { /* ignore */ }
+    return JSON.stringify({ roleId, chainAllowDeny, coordToolNames, restrictable });
+  }
+
   function applyConfinementOnce(kernel, agent, roleId, forceReapply = false) {
     if (!kernel || typeof kernel.confineAgent !== "function" || !agent || !roleId) {
       return { applied: false, alreadyConfined: false, denied: [], skipped: [] };
     }
-    const prev = confinedAgentRoles.get(agent);
-    if (!forceReapply && prev && prev.roleId === roleId) {
+    const signature = computeConfinementSignature(kernel, agent, roleId);
+    const prev = confinedAgents.get(agent);
+    if (!forceReapply && prev && prev.roleId === roleId && prev.signature === signature) {
       return { applied: true, alreadyConfined: true, denied: prev.denied, skipped: [] };
     }
     try {
@@ -159,11 +196,14 @@ export function createHostBridge({
       }
       const res = kernel.confineAgent(agent, roleId);
       if (res?.applied) {
-        confinedAgentRoles.set(agent, {
+        confinedAgents.set(agent, {
           roleId,
+          signature,
           denied: res.denied ?? [],
-          dispose: typeof res.dispose === "function" ? res.dispose : undefined,
+          dispose: toDisposeFn(res),
         });
+      } else if (prev) {
+        confinedAgents.delete(agent);
       }
       return { ...(res ?? { applied: false, denied: [], skipped: [] }), alreadyConfined: false };
     } catch {
@@ -405,6 +445,26 @@ export function createHostBridge({
     return "unknown";
   }
 
+  function countBusyHostSessions() {
+    const agentsSvc = resolveAgentsService();
+    const approvalSvc = resolveApprovalService();
+    if (!agentsSvc || typeof agentsSvc.list !== "function" || !approvalSvc || typeof approvalSvc.approvalStateOf !== "function") {
+      return 0;
+    }
+    let list = [];
+    try { list = agentsSvc.list(); } catch { return 0; }
+    if (!Array.isArray(list)) return 0;
+    let busy = 0;
+    for (const agent of list) {
+      try {
+        if (agent?.session && approvalSvc.approvalStateOf(agent.session)?.turnOpen === true) {
+          busy += 1;
+        }
+      } catch { /* ignore */ }
+    }
+    return busy;
+  }
+
   return {
     resolveLlmService,
     resolveAttachmentsService,
@@ -414,6 +474,7 @@ export function createHostBridge({
     confineAlreadyLiveBoundAgents,
     requestHostApproval,
     getHostSessionTurnState,
+    countBusyHostSessions,
     disposeHostLlmAdapters,
     syncHostLlmAdapters,
     registerOneHostTool,

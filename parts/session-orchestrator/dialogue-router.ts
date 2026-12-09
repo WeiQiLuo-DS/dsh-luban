@@ -27,6 +27,7 @@ export interface DialogueRouterContext {
   workerRoleId: string;
   qaRoleId: string;
   spawnTimeoutMs: number;
+  turnTimeoutMs?: number;
   store: SessionStateStore;
   timeline: TimelineReaderWriter;
   getRoles: () => RoleProvider[];
@@ -43,6 +44,8 @@ function asRec(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
+class SendTimeoutError extends Error {}
+
 async function sendWithFallback(
   driver: AgentRuntimeDriver,
   sessionId: string,
@@ -50,11 +53,25 @@ async function sendWithFallback(
   mode: "queue" | "steer",
   timeoutMs: number,
 ): Promise<{ accepted: boolean; reply?: string } | undefined> {
+  const run = async (m: "queue" | "steer") => {
+    let timedOut = false;
+    try {
+      return await withTimeout(driver.send(sessionId, content, m), timeoutMs, () => {
+        timedOut = true;
+        return `发送对话超时（${sessionId}）`;
+      });
+    } catch (err) {
+      if (timedOut) throw new SendTimeoutError(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
   try {
-    return await withTimeout(driver.send(sessionId, content, mode), timeoutMs, () => `发送对话超时（${sessionId}）`);
+    const res = await run(mode);
+    if (res?.accepted === false && mode === "steer") return await run("queue");
+    return res;
   } catch (err) {
-    if (mode !== "steer") throw err;
-    return await withTimeout(driver.send(sessionId, content, "queue"), timeoutMs, () => `发送对话超时（${sessionId}）`);
+    if (err instanceof SendTimeoutError || mode !== "steer") throw err;
+    return await run("queue");
   }
 }
 
@@ -78,7 +95,10 @@ export class DialogueRouter {
     this.inFlightSends.set(sessionId, (this.inFlightSends.get(sessionId) ?? 0) + 1);
     let settled = false;
     try {
-      const res = await sendWithFallback(driver, sessionId, content, mode, this.ctx.spawnTimeoutMs);
+      const sendTimeout =
+        this.ctx.turnTimeoutMs ??
+        (this.ctx.spawnTimeoutMs > 0 && this.ctx.spawnTimeoutMs < 5_000 ? this.ctx.spawnTimeoutMs : 30 * 60_000);
+      const res = await sendWithFallback(driver, sessionId, content, mode, sendTimeout);
       settled = res?.accepted !== false;
       return res;
     } finally {

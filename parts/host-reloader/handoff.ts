@@ -49,16 +49,19 @@ const cleanParts = (value: unknown): string[] =>
 
 /** Write (or patch) the handoff with no BOM; fresh `starting` handoffs reset old completion fields. */
 export function writeRestartHandoff(filePath: string, data: Partial<RestartHandoff>): RestartHandoff {
+  const existing = readJsonFile<Partial<RestartHandoff>>(filePath) ?? {};
   const isFreshStart = data.phase === "starting" && Boolean(data.runId);
-  const previous = isFreshStart ? {} : (readJsonFile<Partial<RestartHandoff>>(filePath) ?? {});
-  const rawSid = data.coordinatorSessionId !== undefined ? data.coordinatorSessionId : previous.coordinatorSessionId;
+  const previous = isFreshStart ? {} : existing;
+  const incomingSid = typeof data.coordinatorSessionId === "string" ? data.coordinatorSessionId.trim() : "";
+  const existingSid = typeof existing.coordinatorSessionId === "string" ? existing.coordinatorSessionId.trim() : "";
+  const coordinatorSessionId = incomingSid || existingSid || null;
   const merged: RestartHandoff = {
     ...previous,
     ...data,
     runId: String(data.runId ?? previous.runId ?? "").trim(),
     phase: (data.phase ?? previous.phase ?? "starting") as HandoffPhase,
     workspaceDir: String(data.workspaceDir ?? previous.workspaceDir ?? "").trim(),
-    coordinatorSessionId: typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null,
+    coordinatorSessionId,
     enableParts: data.enableParts !== undefined ? cleanParts(data.enableParts) : cleanParts(previous.enableParts),
     requestedAt: String(data.requestedAt ?? previous.requestedAt ?? new Date().toISOString()).trim(),
   };

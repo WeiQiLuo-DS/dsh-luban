@@ -15,7 +15,7 @@ export interface RoleLimitResult { role: RoleProvider; truncated: boolean }
 const CATEGORIES = ["coordinator", "worker", "qa"] as const;
 type Category = (typeof CATEGORIES)[number];
 type ToolRestriction = { deny?: string[]; allow?: string[] };
-type AgentLike = { ctx?: { tools?: { view?: (scope: unknown) => { restrictableNames?: Iterable<string> } | undefined; restrict?: (filter: ToolRestriction) => unknown } } };
+type AgentLike = { session?: unknown; ctx?: { tools?: { view?: (scope: unknown) => { restrictableNames?: Iterable<string> } | undefined; restrict?: (filter: ToolRestriction) => unknown } } };
 export interface ConfinementResult { applied: boolean; denied: string[]; skipped: string[]; disposable?: unknown }
 function uniq(values: Iterable<string>): string[] {
   return [...new Set([...values].map((value) => value.trim()).filter(Boolean))];
@@ -175,6 +175,16 @@ function loadValidRolesFromDir(rolesDir: string, onError: (path: string, message
   return out;
 }
 
+function readRestrictable(tools: NonNullable<AgentLike["ctx"]>["tools"], scope: unknown): string[] {
+  if (!tools?.view || scope === undefined) return [];
+  try {
+    const viewed = tools.view(scope);
+    return viewed?.restrictableNames ? uniq(viewed.restrictableNames) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Intersect a role's desired deny set with the host's actual restrictable names.
  * DSH throws on unknown names, so only known names may reach tools.restrict().
@@ -186,9 +196,9 @@ export function applyRoleConfinement(
 ): ConfinementResult {
   const tools = agentLike.ctx?.tools;
   const requestedDeny = uniq(role.tools.deny ?? []);
-  const viewedByCtx = agentLike.ctx !== undefined ? tools?.view?.(agentLike.ctx) : undefined;
-  const viewed = viewedByCtx?.restrictableNames ? viewedByCtx : tools?.view?.(agentLike);
-  const restrictable = viewed?.restrictableNames ? uniq(viewed.restrictableNames) : [];
+  const preferAgent = "session" in agentLike && agentLike.session !== undefined;
+  const primary = preferAgent ? readRestrictable(tools, agentLike) : readRestrictable(tools, agentLike.ctx);
+  const restrictable = primary.length > 0 ? primary : readRestrictable(tools, preferAgent ? agentLike.ctx : agentLike);
   if (restrictable.length === 0) return { applied: false, denied: [], skipped: requestedDeny };
   const known = new Set(restrictable);
   const skipped = requestedDeny.filter((name) => !known.has(name));

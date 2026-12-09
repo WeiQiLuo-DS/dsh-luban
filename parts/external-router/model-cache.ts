@@ -12,6 +12,7 @@ interface StoredProfileModels {
   binary: string;
   models: CliModelEntry[];
   updatedAt: string;
+  imageSupported?: boolean;
 }
 
 export type AcpModelsStore = Record<string, StoredProfileModels>;
@@ -82,13 +83,48 @@ export function updateCachedModels(
   profileId: string,
   binary: string,
   rawModels: unknown[],
+  imageSupported?: boolean,
 ): CliModelEntry[] {
   const resolvedHome = resolveWorkbenchHome(homeDir);
   const store = initModelCache(resolvedHome);
+  const existing = store[profileId];
   const models = normalizeModelList(rawModels);
-  store[profileId] = { binary, models, updatedAt: new Date().toISOString() };
+  const imgCap = imageSupported ?? (existing?.binary === binary ? existing.imageSupported : undefined);
+  store[profileId] = {
+    binary,
+    models,
+    updatedAt: new Date().toISOString(),
+    ...(imgCap !== undefined ? { imageSupported: imgCap } : {}),
+  };
   writeModelStore(resolvedHome, store);
   return models;
+}
+
+/** Cache negotiated ACP promptCapabilities.image for listModels/resolveModel. */
+export function updateCachedCapabilities(
+  homeDir: string | undefined,
+  profileId: string,
+  binary: string,
+  imageSupported: boolean,
+): void {
+  const resolvedHome = resolveWorkbenchHome(homeDir);
+  const store = initModelCache(resolvedHome);
+  const existing = store[profileId];
+  store[profileId] = {
+    binary,
+    models: existing?.binary === binary ? existing.models : [],
+    updatedAt: new Date().toISOString(),
+    imageSupported,
+  };
+  writeModelStore(resolvedHome, store);
+}
+
+/** Read cached or profile-declared image modality support (`undefined` before first handshake). */
+export function getCachedImageSupport(profile: CliRouterProfile, homeDir?: string): boolean | undefined {
+  if (typeof profile.imageSupported === "boolean") return profile.imageSupported;
+  const store = initModelCache(resolveWorkbenchHome(homeDir));
+  const cached = store[profile.id];
+  return cached && cached.binary === profile.binary ? cached.imageSupported : undefined;
 }
 
 /** Parse `agy models` tab-separated output (`slug\tDisplay Name`). */

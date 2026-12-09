@@ -4,7 +4,7 @@ import {
   attachAcpStdoutReader, buildAcpMcpServers, killAcpEntry, sendAcpRpc, spawnAcpProcess, writeAcpJson,
   type AcpSessionEntry,
 } from "./acp-proc.ts";
-import { updateCachedModels, type CliRouterProfile } from "./profiles.ts";
+import { updateCachedCapabilities, updateCachedModels, type CliRouterProfile } from "./profiles.ts";
 import { normalizeAcpUsage } from "./proxy-env.ts";
 import { formatAcpToolCall, formatAcpToolUpdate, type AcpPromptBlock, type DshStreamChunk } from "./protocol.ts";
 
@@ -50,6 +50,16 @@ export class AcpSessionPool {
     killAcpEntry(entry);
   }
 
+  async stopSession(key: string): Promise<void> {
+    const entry = this.sessions.get(key);
+    if (!entry) return;
+    this.sessions.delete(key);
+    if (entry.acpSessionId && !entry.closed) {
+      writeAcpJson(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: entry.acpSessionId } });
+    }
+    killAcpEntry(entry, "ACP session stopped");
+  }
+
   private async ensureSession(key: string, profile: CliRouterProfile, role = "coordinator", cwdOverride?: string): Promise<AcpSessionEntry> {
     const cwd = cwdOverride || this.getWorkspaceDir();
     const existing = this.sessions.get(key);
@@ -76,36 +86,48 @@ export class AcpSessionPool {
       attachAcpStdoutReader(entry, this.requestApproval);
       this.sessions.set(key, entry);
 
-      const init = (await sendAcpRpc(entry, "initialize", {
-        protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "dsh-workbench-v2", version: "0.3.0" },
-      })) as Record<string, unknown> | undefined;
-      const agentCaps = init?.agentCapabilities as Record<string, unknown> | undefined;
-      const promptCaps = agentCaps?.promptCapabilities as Record<string, unknown> | undefined;
-      if (promptCaps !== undefined) entry.imageSupported = promptCaps.image === true;
+      try {
+        const init = (await sendAcpRpc(entry, "initialize", {
+          protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "dsh-workbench-v2", version: "0.3.0" },
+        })) as Record<string, unknown> | undefined;
+        if (entry.closed || this.sessions.get(key) !== entry) throw new Error("ACP session stopped during initialize");
+        const agentCaps = init?.agentCapabilities as Record<string, unknown> | undefined;
+        const promptCaps = agentCaps?.promptCapabilities as Record<string, unknown> | undefined;
+        if (promptCaps !== undefined) {
+          entry.imageSupported = promptCaps.image === true;
+          profile.imageSupported = entry.imageSupported;
+          updateCachedCapabilities(this.homeDir, profile.id, profile.binary, entry.imageSupported);
+        }
 
-      const mcpServers = buildAcpMcpServers(profile, this.bridgeScriptPath, this.homeDir, cwd, apiBase, role, key);
-      const savedId = this.savedIds[key];
-      let created: Record<string, unknown> | undefined;
-      if (savedId) {
-        try {
-          created = (await sendAcpRpc(entry, "session/load", { sessionId: savedId, cwd, mcpServers })) as Record<string, unknown>;
-          entry.acpSessionId = savedId;
-        } catch { created = undefined; }
+        const mcpServers = buildAcpMcpServers(profile, this.bridgeScriptPath, this.homeDir, cwd, apiBase, role, key);
+        const savedId = this.savedIds[key];
+        let created: Record<string, unknown> | undefined;
+        if (savedId) {
+          try {
+            created = (await sendAcpRpc(entry, "session/load", { sessionId: savedId, cwd, mcpServers })) as Record<string, unknown>;
+            entry.acpSessionId = savedId;
+          } catch { created = undefined; }
+        }
+        if (!entry.acpSessionId) {
+          created = (await sendAcpRpc(entry, "session/new", { cwd, mcpServers })) as Record<string, unknown>;
+          const sid = typeof created?.sessionId === "string" ? created.sessionId : "";
+          if (!sid) throw new Error("ACP session/new returned no sessionId");
+          entry.acpSessionId = sid;
+          this.savedIds[key] = sid;
+          writeSessionMap(this.storePath, this.savedIds);
+        }
+        if (entry.closed || this.sessions.get(key) !== entry) throw new Error("ACP session stopped during handshake");
+        const modelsInfo = created?.models as { currentModelId?: string; availableModels?: unknown[] } | undefined;
+        entry.currentModel = modelsInfo?.currentModelId ?? null;
+        if (Array.isArray(modelsInfo?.availableModels) && modelsInfo.availableModels.length > 0) {
+          updateCachedModels(this.homeDir, profile.id, profile.binary, modelsInfo.availableModels, entry.imageSupported);
+        }
+        return entry;
+      } catch (err) {
+        if (this.sessions.get(key) === entry) this.sessions.delete(key);
+        killAcpEntry(entry, err instanceof Error ? err.message : String(err));
+        throw err;
       }
-      if (!entry.acpSessionId) {
-        created = (await sendAcpRpc(entry, "session/new", { cwd, mcpServers })) as Record<string, unknown>;
-        const sid = typeof created?.sessionId === "string" ? created.sessionId : "";
-        if (!sid) throw new Error("ACP session/new returned no sessionId");
-        entry.acpSessionId = sid;
-        this.savedIds[key] = sid;
-        writeSessionMap(this.storePath, this.savedIds);
-      }
-      const modelsInfo = created?.models as { currentModelId?: string; availableModels?: unknown[] } | undefined;
-      entry.currentModel = modelsInfo?.currentModelId ?? null;
-      if (Array.isArray(modelsInfo?.availableModels) && modelsInfo.availableModels.length > 0) {
-        updateCachedModels(this.homeDir, profile.id, profile.binary, modelsInfo.availableModels);
-      }
-      return entry;
     })();
 
     this.inflightInit.set(key, initTask);
@@ -161,13 +183,27 @@ export class AcpSessionPool {
       if (kind === "text") emittedText += text;
       push({ type: kind === "text" ? "text-delta" : "reasoning-delta", index: active.index, text });
     };
+    let live = entry;
     const onAbort = () => {
-      if (entry.acpSessionId) writeAcpJson(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: entry.acpSessionId } });
+      if (live.acpSessionId && !live.closed) {
+        writeAcpJson(live, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: live.acpSessionId } });
+      }
     };
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      const live = await this.ensureSession(key, profile, role, cwdOverride);
+      if (signal?.aborted) {
+        push({ type: "finish", reason: { kind: "aborted" } });
+        yield queue.shift()!;
+        return;
+      }
+      live = await this.ensureSession(key, profile, role, cwdOverride);
+      if (signal?.aborted) {
+        onAbort();
+        push({ type: "finish", reason: { kind: "aborted" } });
+        yield queue.shift()!;
+        return;
+      }
       live.lastUsedAt = Date.now();
       live.activeSignal = signal;
       const modelWarn = await this.syncSessionModel(live, model);

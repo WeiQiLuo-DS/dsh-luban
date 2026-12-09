@@ -12,6 +12,7 @@ export interface SpawnContext {
   hostModel: () => RoleModel | undefined;
   cwd: string;
   timeoutMs: number;
+  turnTimeoutMs?: number;
   getBootMemory?: () => Promise<string>;
   bind: (
     sessionId: string,
@@ -109,6 +110,7 @@ export interface SpawnOverrides {
   notifyKind?: "qa" | "worker";
   notifyMode?: "queue" | "steer";
   notifyMessage?: string;
+  sendTimeoutMs?: number;
   skipNotify?: boolean;
 }
 
@@ -196,13 +198,17 @@ export async function spawnRoleSession(
     ...(binding.activeTicketId ? { activeTicketId: binding.activeTicketId } : {}),
   };
   if (tickets.length > 0 && !overrides.skipNotify) {
+    const sendTimeout =
+      overrides.sendTimeoutMs ??
+      ctx.turnTimeoutMs ??
+      (ctx.timeoutMs > 0 && ctx.timeoutMs < 5_000 ? ctx.timeoutMs : 30 * 60_000);
     const deliveryFailure = await notifyTickets(
       driver,
       driverId,
       roleId,
       sessionId,
       tickets,
-      ctx.timeoutMs,
+      sendTimeout,
       overrides.notifyMode ?? "steer",
       overrides.notifyKind ?? "qa",
       overrides.notifyMessage,

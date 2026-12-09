@@ -608,4 +608,136 @@ describe("toDshParameters manifest contract", () => {
       await loader.stop();
     }
   });
+
+  it("protects sessionFrozenMemory against async warmBootMemory race, merges countBusyHostSessions, and dynamically re-confines live agents", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+
+    let resolveBootMem!: (v: string) => void;
+    const bootMemPromise = new Promise<string>((res) => { resolveBootMem = res; });
+    const listeners = new Map<string, Array<(p: unknown) => void>>();
+    let roleDeny = ["write"];
+    let restrictable = ["read", "write", "wb_extra"];
+    const restrictCalls: Array<{ deny?: string[] }> = [];
+    let disposedCount = 0;
+
+    (globalThis as Record<string, unknown>).__wbTestBootMemPromise = bootMemPromise;
+    (globalThis as Record<string, unknown>).__wbTestDynConfine = {
+      listeners,
+      getRoleDeny: () => roleDeny,
+      getRestrictable: () => restrictable,
+      onRestrict: (f: { deny?: string[] }) => { restrictCalls.push(f); },
+      onDispose: () => { disposedCount += 1; },
+    };
+
+    writeFileSync(
+      join(distDir, "releases", "k-dyn.mjs"),
+      `export async function bootKernel(opts) {
+        globalThis.__wbTestDynOpts = opts;
+        const chassis = {
+          getTools: () => [{ name: "wb_extra", roles: ["coordinator"], parameters: {} }],
+          getRoles: () => [{ id: "worker.dev", category: "worker", name: "Dev", promptInjection: "dev", rules: [], tools: { deny: globalThis.__wbTestDynConfine.getRoleDeny() } }],
+          on: (ev, fn) => {
+            const arr = globalThis.__wbTestDynConfine.listeners.get(ev) || [];
+            arr.push(fn);
+            globalThis.__wbTestDynConfine.listeners.set(ev, arr);
+            return () => {};
+          },
+          emit: (ev, payload) => {
+            for (const fn of globalThis.__wbTestDynConfine.listeners.get(ev) || []) fn(payload);
+          },
+        };
+        return {
+          getChassis: () => chassis,
+          listParts: () => [],
+          getBootMemory: () => globalThis.__wbTestBootMemPromise,
+          resolveRoleForSession: (sid) => sid === "w-dyn" ? { id: "worker.dev", category: "worker", name: "Dev", promptInjection: "dev", rules: [] } : undefined,
+          confineAgent: (agent) => {
+            const names = globalThis.__wbTestDynConfine.getRestrictable();
+            const deny = globalThis.__wbTestDynConfine.getRoleDeny().filter((d) => names.includes(d));
+            const disposable = agent.ctx.tools.restrict({ deny });
+            return { applied: deny.length > 0, denied: deny, skipped: [], disposable };
+          },
+          getOrchestrator: () => ({ snapshot: () => ({ sessions: { "w-dyn": { status: "idle", roleId: "worker.dev" } } }) }),
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-dyn.mjs", prev: null }));
+
+    let promptSectionFn: ((ctx: unknown) => string) | undefined;
+    const liveAgent = {
+      session: { id: "w-dyn", cwd: wsDir },
+      ctx: {
+        tools: {
+          view: () => ({ restrictableNames: restrictable }),
+          restrict: (filter: { deny?: string[] }) => {
+            restrictCalls.push(filter);
+            return { lift: () => { disposedCount += 1; } };
+          },
+        },
+      },
+    };
+    const plainHostChat = { session: { id: "plain-chat-busy" } };
+
+    const loader = apply(
+      {
+        on: () => {},
+        inject: (deps: string[], fn: (scoped: Record<string, unknown>) => void) => {
+          if (deps.includes("systemPrompt")) {
+            fn({ systemPrompt: { section: (spec: { text: (ctx: unknown) => string }) => { promptSectionFn = spec.text; } } });
+          }
+        },
+        root: {
+          get: (name: string) => {
+            if (name === "tools") return { register: () => {} };
+            if (name === "agents") return { list: () => [liveAgent, plainHostChat] };
+            if (name === "approval") {
+              return { approvalStateOf: (s: { id: string }) => ({ turnOpen: s.id === "plain-chat-busy" }) };
+            }
+            return null;
+          },
+        },
+      },
+      { distDir, homeDir, workspaceDir: wsDir, configPath: join(homeDir, "config.json"), defineTool: (d: unknown) => d },
+    );
+
+    try {
+      await loader.start();
+
+      // 1. Before warmBootMemory resolves, systemPrompt must NOT lock "" permanently into sessionFrozenMemory.
+      const beforeWarm = promptSectionFn!({ agent: liveAgent });
+      expect(beforeWarm).not.toContain("FROZEN-MEMORY");
+
+      resolveBootMem("FROZEN-MEMORY");
+      await new Promise((r) => setTimeout(r, 20));
+      const afterWarm = promptSectionFn!({ agent: liveAgent });
+      expect(afterWarm).toContain("FROZEN-MEMORY");
+
+      // 2. countBusyHostSessions() prevents premature idle restart when a non-workbench host chat is busy.
+      const dynOpts = (globalThis as Record<string, unknown>).__wbTestDynOpts as {
+        config: { getBusySnapshot: () => { sessionsBusy: number; hostBusy: number } };
+      };
+      expect(dynOpts.config.getBusySnapshot()).toMatchObject({ sessionsBusy: 1, hostBusy: 1 });
+
+      // 3. Initial confinement applied; role.updated changes deny -> disposes previous & re-restricts dynamically.
+      expect(restrictCalls).toEqual([{ deny: ["write"] }]);
+      roleDeny = ["write", "wb_extra"];
+      for (const fn of listeners.get("role.updated") ?? []) fn({ roleId: "worker.dev" });
+      expect(disposedCount).toBe(1);
+      expect(restrictCalls).toEqual([{ deny: ["write"] }, { deny: ["write", "wb_extra"] }]);
+
+      // 4. Bootloader rollback safety when prev release path no longer exists on disk.
+      writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/missing.mjs", prev: "releases/deleted-prev.mjs" }));
+      const rb = await loader.reload();
+      expect(rb.ok).toBe(false);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestBootMemPromise;
+      delete (globalThis as Record<string, unknown>).__wbTestDynConfine;
+      delete (globalThis as Record<string, unknown>).__wbTestDynOpts;
+      await loader.stop();
+    }
+  });
 });

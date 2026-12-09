@@ -97,9 +97,10 @@ export function isPeakInstant(
   const yesterdayOk = isPeakCalendarDay(atMs - DAY_MS, schedule, yestCal);
 
   return schedule.windows.some((w) => {
-    if (w.startMin <= w.endMin) return todayOk && min >= w.startMin && min < w.endMin;
+    const endMin = w.endMin > 1440 ? w.endMin - 1440 : w.endMin;
+    if (w.endMin <= 1440 && w.startMin <= w.endMin) return todayOk && min >= w.startMin && min < w.endMin;
     if (min >= w.startMin) return todayOk;
-    if (min < w.endMin) return yesterdayOk;
+    if (min < endMin) return yesterdayOk;
     return false;
   });
 }
@@ -122,12 +123,13 @@ export function findNextPhaseChange(
     candidates.add(base);
     for (const w of schedule.windows) {
       candidates.add(base + w.startMin * MINUTE_MS);
-      candidates.add(base + w.endMin * MINUTE_MS);
+      const endMin = w.endMin > 1440 ? w.endMin - 1440 : w.endMin;
+      candidates.add(base + endMin * MINUTE_MS);
     }
   }
   const sorted = [...candidates].sort((a, b) => a - b);
   for (const ts of sorted) {
-    if (ts <= atMs + 500) continue;
+    if (ts <= atMs) continue;
     const p = calendarParts(ts, schedule.utcOffsetMin);
     const yp = calendarParts(ts - DAY_MS, schedule.utcOffsetMin);
     if (isPeakInstant(ts, schedule, holidaysByYear[String(p.year)], holidaysByYear[String(yp.year)]) !== currentPeak) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   WORKBENCH_DIR_NAME,
@@ -74,6 +74,91 @@ function renameWithRetry(src: string, dest: string): void {
   }
 }
 
+interface OutcomeInput {
+  input: SubmitBlackboxReviewInput;
+  ticketId: string;
+  actor: string;
+  verdict: Verdict;
+  requestedVerdict?: Verdict;
+  missingBlocks: string[];
+  report: string;
+  reviewMarkdown: string;
+  reviewPath: string;
+  ticketDir: string;
+  moved: boolean;
+  merged: boolean;
+  conflict?: boolean;
+  mergeDetail?: string;
+  blueprintCheck?: string;
+}
+
+function recordAndEmitReview(p: OutcomeInput): SubmitBlackboxReviewResult {
+  const { input, ticketId, actor, verdict, requestedVerdict, missingBlocks, report, reviewMarkdown, reviewPath, ticketDir, moved, merged, conflict, mergeDetail, blueprintCheck } = p;
+  const summary = conflict !== undefined && verdict === "blocked" && requestedVerdict === "pass"
+    ? `QA pass blocked on merge: ${ticketId} kept in in-review`
+    : `QA ${verdict}: ${ticketId}${moved ? " moved to done" : " kept in in-review"}`;
+  const ticketEvent = input.timeline.append({
+    kind: "ticket",
+    topic: ticketId,
+    actor,
+    summary,
+    data: {
+      ticketId,
+      verdict,
+      ...(requestedVerdict && requestedVerdict !== verdict ? { requestedVerdict } : {}),
+      missingBlocks,
+      moved,
+      merged,
+      ...(conflict !== undefined ? { conflict } : {}),
+      ...(mergeDetail ? { mergeDetail } : {}),
+      reviewPath,
+      ...(blueprintCheck ? { blueprintCheck } : {}),
+    },
+  });
+  const lesson = input.lesson?.trim();
+  const lessonEvent = lesson
+    ? input.timeline.append({
+        kind: "lesson",
+        topic: ticketId,
+        actor,
+        summary: lesson,
+        data: { ticketId, verdict, ...(conflict ? { conflict: true } : {}), source: "blackbox-qa" },
+      })
+    : undefined;
+  input.emit("qa.reviewed", {
+    ...ticketEvent,
+    ticketId,
+    verdict,
+    ...(requestedVerdict && requestedVerdict !== verdict ? { requestedVerdict } : {}),
+    missingBlocks,
+    report,
+    ...(blueprintCheck ? { blueprintCheck } : {}),
+    moved,
+    merged,
+    ...(conflict !== undefined ? { conflict } : {}),
+    ...(mergeDetail ? { mergeDetail } : {}),
+    reviewPath,
+    event: ticketEvent,
+    ...(lessonEvent ? { lessonEvent } : {}),
+  });
+  return {
+    ticketId,
+    verdict,
+    missingBlocks,
+    report,
+    reviewMarkdown,
+    reviewPath,
+    moved,
+    merged,
+    ...(conflict !== undefined ? { conflict } : {}),
+    ...(mergeDetail ? { mergeDetail } : {}),
+    ...(blueprintCheck ? { blueprintCheck } : {}),
+    ticketDir,
+    ticketEvent,
+    ...(lessonEvent ? { lessonEvent } : {}),
+  };
+}
+
 export async function submitBlackboxReview(
   input: SubmitBlackboxReviewInput,
 ): Promise<SubmitBlackboxReviewResult> {
@@ -117,157 +202,81 @@ export async function submitBlackboxReview(
   requireBlueprintCheckWhenCommitted(workspaceDir, meta, review.verdict, blueprintCheck);
 
   const actor = typeof input.actor === "string" && input.actor.trim() ? input.actor.trim() : "qa";
+  const markdown = formatReviewMarkdown(review);
+  const sourceReviewPath = join(sourceDir, "review.md");
+  const prevReview = existsSync(sourceReviewPath) ? readFileSync(sourceReviewPath, "utf8") : undefined;
+  writeFileSync(sourceReviewPath, markdown, "utf8");
+
+  let ticketDir = sourceDir;
+  if (shouldMove) {
+    mkdirSync(doneRoot, { recursive: true });
+    // Move to done/ BEFORE finalizeHooks so worktree.merged unlocks dependsOn tickets atomically.
+    renameWithRetry(sourceDir, doneDir);
+    ticketDir = doneDir;
+  }
+
   let merged = false;
   let mergeDetail: string | undefined;
 
   if (shouldMove && Array.isArray(input.finalizeHooks) && input.finalizeHooks.length > 0) {
-    for (const hook of input.finalizeHooks) {
-      const hookRes = await hook({ ticketId, workspaceDir, ticketDir: sourceDir, meta });
-      if (!hookRes) continue;
-      if (!hookRes.ok) {
-        const conflictNote = `\n\n## 结单合入阻断说明\n\n${hookRes.detail || "主仓合入失败，工单暂留待验区。"}`;
-        const blockedReport = `${review.report}${conflictNote}`;
-        const blockedReview: BlackboxReview = {
-          verdict: "blocked",
-          missingBlocks: review.missingBlocks,
-          report: blockedReport,
-        };
-        const blockedMarkdown = formatReviewMarkdown(blockedReview);
-        const reviewPath = join(sourceDir, "review.md");
-        writeFileSync(reviewPath, blockedMarkdown, "utf8");
-        const ticketEvent = input.timeline.append({
-          kind: "ticket",
-          topic: ticketId,
-          actor,
-          summary: `QA pass blocked on merge: ${ticketId} kept in in-review`,
-          data: {
+    try {
+      for (const hook of input.finalizeHooks) {
+        const hookRes = await hook({ ticketId, workspaceDir, ticketDir, meta });
+        if (!hookRes) continue;
+        if (!hookRes.ok) {
+          renameWithRetry(doneDir, sourceDir);
+          const conflictNote = `\n\n## 结单合入阻断说明\n\n${hookRes.detail || "主仓合入失败，工单暂留待验区。"}`;
+          const blockedReport = `${review.report}${conflictNote}`;
+          const blockedMarkdown = formatReviewMarkdown({
+            verdict: "blocked",
+            missingBlocks: review.missingBlocks,
+            report: blockedReport,
+          });
+          writeFileSync(sourceReviewPath, blockedMarkdown, "utf8");
+          return recordAndEmitReview({
+            input,
             ticketId,
+            actor,
             verdict: "blocked",
             requestedVerdict: review.verdict,
             missingBlocks: review.missingBlocks,
+            report: blockedReport,
+            reviewMarkdown: blockedMarkdown,
+            reviewPath: sourceReviewPath,
+            ticketDir: sourceDir,
             moved: false,
             merged: false,
             conflict: Boolean(hookRes.conflict),
             mergeDetail: hookRes.detail,
-            reviewPath,
-          },
-        });
-        const lesson = input.lesson?.trim();
-        let lessonEvent: TimelineEvent | undefined;
-        if (lesson) {
-          lessonEvent = input.timeline.append({
-            kind: "lesson",
-            topic: ticketId,
-            actor,
-            summary: lesson,
-            data: { ticketId, verdict: "blocked", source: "blackbox-qa" },
+            blueprintCheck: blueprintCheck || undefined,
           });
         }
-        input.emit("qa.reviewed", {
-          ...ticketEvent,
-          ticketId,
-          verdict: "blocked",
-          requestedVerdict: review.verdict,
-          missingBlocks: review.missingBlocks,
-          report: blockedReport,
-          ...(blueprintCheck ? { blueprintCheck } : {}),
-          moved: false,
-          merged: false,
-          conflict: Boolean(hookRes.conflict),
-          mergeDetail: hookRes.detail,
-          reviewPath,
-          event: ticketEvent,
-          ...(lessonEvent ? { lessonEvent } : {}),
-        });
-        return {
-          ticketId,
-          verdict: review.verdict,
-          missingBlocks: review.missingBlocks,
-          report: blockedReport,
-          reviewMarkdown: blockedMarkdown,
-          reviewPath,
-          moved: false,
-          merged: false,
-          conflict: Boolean(hookRes.conflict),
-          mergeDetail: hookRes.detail,
-          ticketDir: sourceDir,
-          ticketEvent,
-          ...(lessonEvent ? { lessonEvent } : {}),
-          ...(blueprintCheck ? { blueprintCheck } : {}),
-        };
+        if (hookRes.merged) merged = true;
+        if (hookRes.detail) mergeDetail = hookRes.detail;
       }
-      if (hookRes.merged) merged = true;
-      if (hookRes.detail) mergeDetail = hookRes.detail;
+    } catch (err) {
+      if (existsSync(doneDir) && !existsSync(sourceDir)) renameWithRetry(doneDir, sourceDir);
+      if (prevReview !== undefined) writeFileSync(sourceReviewPath, prevReview, "utf8");
+      else rmSync(sourceReviewPath, { force: true });
+      throw err;
     }
   }
 
-  const markdown = formatReviewMarkdown(review);
-  writeFileSync(join(sourceDir, "review.md"), markdown, "utf8");
-  let ticketDir = sourceDir;
-  if (shouldMove) {
-    mkdirSync(doneRoot, { recursive: true });
-    renameWithRetry(sourceDir, doneDir);
-    ticketDir = doneDir;
-  }
-  const reviewPath = join(ticketDir, "review.md");
-
-  const ticketEvent = input.timeline.append({
-    kind: "ticket",
-    topic: ticketId,
+  return recordAndEmitReview({
+    input,
+    ticketId,
     actor,
-    summary: `QA ${review.verdict}: ${ticketId}${shouldMove ? " moved to done" : " kept in in-review"}`,
-    data: {
-      ticketId,
-      verdict: review.verdict,
-      missingBlocks: review.missingBlocks,
-      moved: shouldMove,
-      merged,
-      reviewPath,
-      ...(blueprintCheck ? { blueprintCheck } : {}),
-    },
-  });
-
-  const lesson = input.lesson?.trim();
-  let lessonEvent: TimelineEvent | undefined;
-  if (lesson) {
-    lessonEvent = input.timeline.append({
-      kind: "lesson",
-      topic: ticketId,
-      actor,
-      summary: lesson,
-      data: { ticketId, verdict: review.verdict, source: "blackbox-qa" },
-    });
-  }
-
-  input.emit("qa.reviewed", {
-    ...ticketEvent,
-    ticketId,
-    verdict: review.verdict,
-    missingBlocks: review.missingBlocks,
-    report: review.report,
-    ...(blueprintCheck ? { blueprintCheck } : {}),
-    moved: shouldMove,
-    merged,
-    reviewPath,
-    event: ticketEvent,
-    ...(lessonEvent ? { lessonEvent } : {}),
-  });
-
-  return {
-    ticketId,
     verdict: review.verdict,
     missingBlocks: review.missingBlocks,
     report: review.report,
     reviewMarkdown: markdown,
-    reviewPath,
+    reviewPath: join(ticketDir, "review.md"),
+    ticketDir,
     moved: shouldMove,
     merged,
-    ...(mergeDetail ? { mergeDetail } : {}),
-    ...(blueprintCheck ? { blueprintCheck } : {}),
-    ticketDir,
-    ticketEvent,
-    ...(lessonEvent ? { lessonEvent } : {}),
-  };
+    mergeDetail,
+    blueprintCheck: blueprintCheck || undefined,
+  });
 }
 
 function ticketsRootFor(env: PartEnv): string {

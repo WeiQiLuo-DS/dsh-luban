@@ -23,6 +23,7 @@ function pruneTrailsNow() {
     }
     trailSweepTimer = setTimeout(pruneTrailsNow, Math.max(40, soonest + 10));
   }
+  if (typeof notifyLive === "function") notifyLive();
 }
 
 function recordCursorFlight(resolvedPairs) {
@@ -93,7 +94,8 @@ function ticketNodeIdForCursor(state, c) {
 }
 
 function neuralLinksSvg(state, resolvedPairs) {
-  if (!resolvedPairs || !resolvedPairs.length) return null;
+  var pulseEls = typeof renderNeuralBeamPulses === "function" ? renderNeuralBeamPulses(resolvedPairs || []) : [];
+  if ((!resolvedPairs || !resolvedPairs.length) && !pulseEls.length) return null;
   var now = Date.now();
   var paths = [];
   var i;
@@ -163,7 +165,7 @@ function neuralLinksSvg(state, resolvedPairs) {
     }
   }
 
-  if (!paths.length) return null;
+  if (!paths.length && !pulseEls.length) return null;
   return h("svg", { className: "wb-neural-svg", "data-cursor-neural": "true", "aria-hidden": "true" },
     paths.map(function (pt) {
       if (pt.kind === "comet") {
@@ -177,7 +179,8 @@ function neuralLinksSvg(state, resolvedPairs) {
         pt.x2 !== undefined ? h("circle", { cx: Math.round(pt.x2), cy: Math.round(pt.y2), r: "3.2", fill: pt.color, opacity: isHub ? "0.55" : "0.9" }) : null,
         h("circle", { r: isHub ? "2.6" : "3.5", fill: "#fff", stroke: pt.color, strokeWidth: "1.2" },
           h("animateMotion", { dur: isHub ? "1.8s" : "1.25s", repeatCount: "indefinite", path: pt.d })));
-    }));
+    }),
+    pulseEls);
 }
 function resolveFleetSyncNode(token, nodes, ticketHint) {
   var raw = chatStripAt(token).toLowerCase();

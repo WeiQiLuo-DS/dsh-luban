@@ -78,11 +78,11 @@ function buildSections(ctx: {
       title: "大工程：纯净同源沙盘、半圆光标与活蓝图配合",
       summary: "整体交互终态归「原型沙盘」（纯净同源 /preview，支持外链 CDN 与直读 DOM），模块终态与硬边界归「活蓝图」，施工切片归任务看板。",
       steps: [
-        "在沙盘里把终态做成可交互原型（`/preview` 仅对 `.env`/`.git`/`.workbench` 等敏感路径返回 403，不注入限制脚本或额外响应头），人类直接点着拍板。",
+        "在沙盘里把终态做成可交互原型（`/preview` 为真同源沙盘：仅拦 `.env`/`.git`/`.workbench` 等敏感路径返回 `403`，不注 `CSP: sandbox` 与探针脚本，原生支持外链 CDN、ES Modules、`localStorage`、`.mp4` `206` Range 流式拖动与 iframe 内虚拟光标落点），人类直接点着拍板。",
         "拍板后 `wb_plan action=commit` 落成三面蓝图节点（form / scenario / capability），它就是防失忆的设计真值。",
-        "`wb_ticket action=dispatch nodeId=<章节>` 把章节拆成施工切片；大工程可 `dispatch --hold` 攒齐后 `wb_ticket action=release` 统一开闸；多光标聚集时自动按半圆扇形防叠展开。",
+        "`wb_ticket action=dispatch nodeId=<章节>` 把章节拆成施工切片（默认并发上限 `maxConcurrentWorkers: 4`）；大工程可 `dispatch --hold` 攒齐后 `wb_ticket action=release` 统一开闸；多光标聚集时按半圆扇形防叠展开并叠加 `Micro-drift` 微漂移与双向能量光束脉冲。",
         "施工中随时双向对话：点编队星图节点、虚拟光标或工单即可开 `💬 双向对话` 气泡窗（`POST/GET /api/workbench-v2/dialogue`），或调 `wb_ticket action=intervene` 原地 steer 纠偏。",
-        "透明动作表盘与保代码重拉：`GET /state` 的 `sessionActivity` 与 `session.activity` SSE 实时展示 `activeTool · elapsed` 与 `⏸️ 已停轮次·未交单`；执行卡住时可点 `🔄 重拉工位` 或调 `POST /api/workbench-v2/sessions/recycle` / `wb_orchestrator(action=\"recycle\")` 保留 worktree 未提交代码并换新会话续跑。",
+        "透明动作表盘与无限制慢模型回合：`GET /state` 的 `sessionActivity` 与 `session.activity` SSE 实时展示 `activeTool · elapsed` 与 `⏸️ 已停轮次·未交单`；`turnTimeoutMs` 与 `spawnTimeoutMs` 解耦且支持 ACP `driver.stop()` 中止；执行卡住时可点 `🔄 重拉工位`（`POST /sessions/recycle`）保留 worktree 未提交代码换新会话续跑。",
       ],
     },
     {
@@ -93,7 +93,8 @@ function buildSections(ctx: {
         "直接说「把主按钮改成 999px 胶囊圆角」这类单点需求，主控走 `wb_ticket action=quick` 一步落单。",
         `也可以自己动手：\`node scripts/wb.mjs quick <标题> <目标> --workspace ${ctx.workspaceDir}\`。`,
         "跨角色主动沟通：`wb_sync` 支持 `@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human` / `@all` 及 `ticketId`、`urgent`、`needDecision`、`options`；空闲自动唤醒并捕获回传气泡，忙碌退避至 `<sync-pulse>`（内置 4 轮防乒乓熔断，裁决结果自动推回原工单 Worker）。",
-        "交卷前执行代理必须跑通 typecheck 与测试；`wb_submit` 之后黑盒 QA 先测真机可用性，再对照蓝图判是否滑坡降级；带 `skipQa: true` 的专职角色（如 `worker.errand`）可直接结单，教训沉淀进纯文本知识库。",
+        "双账本知识库（`wb_vault`）：长期账本（`USER.md`/`wiki`/`journal.jsonl` 按工作区隔离并基于 `mtime` 增量自动重建 FTS5 索引，首轮抢跑不锁死空 KV 缓存）+ 短期便签（`ttlHours` / `scope:\"transient\"`，自动过期不污染冻结 `USER.md`）。",
+        "交卷前执行代理必须跑通 typecheck 与测试；`wb_submit` 之后黑盒 QA 先测真机可用性，再对照蓝图判是否滑坡降级；带 `skipQa: true` 的专职角色（如 `worker.errand`）可直接结单，教训按工作区沉淀进纯文本知识库。",
       ],
     },
     {
@@ -103,7 +104,8 @@ function buildSections(ctx: {
       steps: [
         "外部桌面客户端：在「跨端大脑触手」点「一键接入」，或调 `wb_bridge action=link targetId=claude-code`；写入受管 SKILL.md + scripts/wb.mjs 副本。",
         `去外部客户端粘贴唤醒口令：「${WAKE_PROMPT}」；\`scripts/mcp-bridge.mjs\` 会从 \`/state\` 动态同步全部内置及热插拔工具/角色。`,
-        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`、局域网/公网 Webhook、`dsh-im` 以及一键装入无线伴侣零件。",
+        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`、`GET /remote/state?sinceSeq=<n>` 增量拉取、`急单：xxx` 豁免峰谷限流直派、`草稿：xxx` 直落蓝图草稿本、局域网/私网 Webhook、`dsh-im` 以及一键装入无线伴侣零件。",
+        "跨端实拍回传闭环：`wb_mobile`（对 `coordinator` / `worker` / `qa` 开放，支持 `registerPreview`）与 `POST /remote/mobile/artifact` 可把手机端截图/实拍图直接落盘注册到原型沙盘并唤醒关联工单。",
         `活说明书随时可取：GET ${ctx.apiBase}/manual 或 \`wb_bridge action=manual\`（本地回环一行 curl 直调，无需多余自定义头）。`,
       ],
     },
@@ -113,7 +115,7 @@ function buildSections(ctx: {
       summary: "不用改宿主、不用重新编译：把 `.mjs`/`.ts` 或带 `# @wb-part` 头的 `.py` 丢进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，工作台自动热长出工具、角色与路由。",
       steps: [
         "典型官方样板 `examples/parts/mobile-companion.mjs`：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或手动放进全局 `parts/` 目录。",
-        "装入后免改内核立刻热挂载 `:8952` 局域网/热点网关（`/remote/ping`、`/remote/mobile/{poll,result}`）、`:8953`/UDP `:8954` 免防火墙反向发现与中继（`/remote/mobile/{discover,pair}` 直连 `/companion/{ping,pair,exec,outbox,inbox}`）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色。",
+        "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`）、`:8953`/UDP `:8954` 免防火墙反向发现与中继（`/remote/mobile/{discover,pair}` 直连 `/companion/{ping,pair,exec,outbox,inbox}`）、`wb_mobile` 工具（开放给 `coordinator` / `worker` / `qa`）与 `skipQa: true` 的 `worker.errand` 外勤角色。",
         "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 工作台」开关里；删文件或停用即零残留退场。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
       ],

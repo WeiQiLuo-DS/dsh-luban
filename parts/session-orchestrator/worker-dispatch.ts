@@ -17,6 +17,7 @@ export interface DispatchContext {
   workerRoleId: string;
   maxConcurrentWorkers: number;
   spawnTimeoutMs: number;
+  turnTimeoutMs?: number;
   store: SessionStateStore;
   timeline: TimelineReaderWriter;
   getRoles: () => RoleProvider[];
@@ -53,6 +54,7 @@ async function deliverAndRollbackOnFailure(
   roleId: string,
   sessionId: string,
   prepared: { workDir: string; cleanup?: () => Promise<void> },
+  cleanupOnRollback: boolean,
   ctx: DispatchContext,
   result: SyncResult,
 ): Promise<boolean> {
@@ -64,7 +66,7 @@ async function deliverAndRollbackOnFailure(
   let notifyFailure: SessionFailure | undefined;
   try {
     notifyFailure = await notifyTickets(
-      driver, driverId, roleId, sessionId, [deliveredTicket], ctx.spawnTimeoutMs, "steer", "worker",
+      driver, driverId, roleId, sessionId, [deliveredTicket], ctx.turnTimeoutMs ?? ctx.spawnTimeoutMs, "steer", "worker",
     );
   } catch (error) {
     notifyFailure = { roleId, phase: "notify", driverId, sessionId, message: messageOf(error) };
@@ -78,9 +80,14 @@ async function deliverAndRollbackOnFailure(
     branch: undefined,
     isolationDriver: undefined,
   });
-  ctx.store.updateSession(sessionId, { status: "idle", activeTicketId: undefined });
+  if (cleanupOnRollback) {
+    await driver.stop(sessionId).catch(() => {});
+    ctx.store.removeSession(sessionId);
+    await prepared.cleanup?.().catch(() => {});
+  } else {
+    ctx.store.updateSession(sessionId, { status: "idle", activeTicketId: undefined });
+  }
   ctx.save();
-  await prepared.cleanup?.().catch(() => {});
   recordErr(ctx, result, { ...notifyFailure, ticketId: ticket.ticketId });
   return false;
 }
@@ -171,7 +178,7 @@ async function reuseWorkerSlot(
   });
   ctx.save();
 
-  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, role.id, prior.sessionId, prepared, ctx, result);
+  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, role.id, prior.sessionId, prepared, false, ctx, result);
   if (ok) {
     result.notified.push(ticket.ticketId);
     await settleDispatchedTurn(ctx, driverId, prior.sessionId, ticket.ticketId);
@@ -198,7 +205,7 @@ export async function dispatchBacklogTicket(
   const reuseFrom = ticket.reuseFrom?.trim();
   if (reuseFrom) {
     const prior = reuseFrom === "last"
-      ? ctx.store.findLastCompletedWorker(roleId)
+      ? ctx.store.findLastCompletedWorker(roleId, driverId)
       : ctx.store.findWorkerByTicket(reuseFrom);
     if (!prior) {
       if (reuseFrom !== "last") {
@@ -210,6 +217,11 @@ export async function dispatchBacklogTicket(
     } else if (prior.binding.roleId !== roleId) {
       const msg = `前序工单 "${reuseFrom}" 绑定角色为 "${prior.binding.roleId}"，与 "${roleId}" 不匹配，禁止跨角色复用`;
       recordErr(ctx, result, { roleId, phase: "bind", message: msg, ticketId: ticket.ticketId });
+      notifyCoordinator(ctx, ticket.ticketId, msg);
+      return;
+    } else if (prior.binding.driverId && prior.binding.driverId !== driverId) {
+      const msg = `前序工单 "${reuseFrom}" 绑定驱动为 "${prior.binding.driverId}"，与 "${driverId}" 不匹配，禁止跨驱动复用`;
+      recordErr(ctx, result, { roleId, phase: "bind", message: msg, driverId, ticketId: ticket.ticketId });
       notifyCoordinator(ctx, ticket.ticketId, msg);
       return;
     } else {
@@ -281,9 +293,12 @@ export async function dispatchBacklogTicket(
   });
   moveTicketToInProgress(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
 
-  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, outcome.record.sessionId, prepared, ctx, result);
+  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, outcome.record.sessionId, prepared, true, ctx, result);
   if (ok) {
     result.notified.push(ticket.ticketId);
     await settleDispatchedTurn(ctx, driverId, outcome.record.sessionId, ticket.ticketId);
+  } else {
+    const idx = result.spawned.findIndex((r) => r.sessionId === outcome.record?.sessionId);
+    if (idx >= 0) result.spawned.splice(idx, 1);
   }
 }

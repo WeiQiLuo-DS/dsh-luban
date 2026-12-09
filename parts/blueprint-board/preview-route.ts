@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { RouteHandler, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 import type { BlueprintStore } from "./blueprint.ts";
@@ -12,6 +12,13 @@ const MIME_BY_EXT: Record<string, string> = {
   ".gif": "image/gif",
   ".webp": "image/webp",
   ".svg": "image/svg+xml; charset=utf-8",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
   ".md": "text/markdown; charset=utf-8",
   ".markdown": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
@@ -99,19 +106,94 @@ function isSensitivePath(workspaceRoot: string, targetPath: string): boolean {
   return false;
 }
 
-function sendPreviewBytes(httpRes: {
-  statusCode: number;
-  setHeader?: (k: string, v: string) => void;
-  end?: (body?: Buffer | string) => void;
-}, resolved: string): void {
+function readHeader(headers: Record<string, unknown> | undefined, name: string): string {
+  if (!headers) return "";
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    const raw = headers[key];
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    return typeof val === "string" ? val.trim() : "";
+  }
+  return "";
+}
+
+function parseByteRange(rawHeader: string, totalSize: number): { start: number; end: number } | null {
+  if (totalSize <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rawHeader.trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return null;
+  let start: number;
+  let end: number;
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isInteger(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Math.min(totalSize - 1, Number(rawEnd)) : totalSize - 1;
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= totalSize || end < start) return null;
+  return { start, end };
+}
+
+function readFileSlice(resolved: string, start: number, end: number): Buffer {
+  const len = end - start + 1;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = openSync(resolved, "r");
+  try {
+    let offset = 0;
+    while (offset < len) {
+      const n = readSync(fd, buf, offset, len - offset, start + offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return offset === len ? buf : buf.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function sendPreviewBytes(
+  httpReq: { headers?: Record<string, unknown> },
+  httpRes: {
+    statusCode: number;
+    setHeader?: (k: string, v: string) => void;
+    end?: (body?: Buffer | string) => void;
+  },
+  resolved: string,
+  isHead = false,
+): void {
   const ext = extname(resolved).toLowerCase();
   const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
-  const body = readFileSync(resolved);
-  httpRes.statusCode = 200;
+  const totalSize = statSync(resolved).size;
   httpRes.setHeader?.("content-type", contentType);
   httpRes.setHeader?.("cache-control", "no-store");
   httpRes.setHeader?.("x-content-type-options", "nosniff");
-  httpRes.end?.(body);
+  httpRes.setHeader?.("accept-ranges", "bytes");
+
+  const rangeHeader = readHeader(httpReq?.headers, "range");
+  if (rangeHeader) {
+    const parsed = parseByteRange(rangeHeader, totalSize);
+    if (!parsed) {
+      httpRes.statusCode = 416;
+      httpRes.setHeader?.("content-range", `bytes */${totalSize}`);
+      httpRes.end?.();
+      return;
+    }
+    const slice = readFileSlice(resolved, parsed.start, parsed.end);
+    httpRes.statusCode = 206;
+    httpRes.setHeader?.("content-range", `bytes ${parsed.start}-${parsed.start + slice.length - 1}/${totalSize}`);
+    httpRes.setHeader?.("content-length", String(slice.length));
+    httpRes.end?.(isHead ? undefined : slice);
+    return;
+  }
+
+  httpRes.statusCode = 200;
+  httpRes.setHeader?.("content-length", String(totalSize));
+  httpRes.end?.(isHead ? undefined : readFileSync(resolved));
 }
 
 /**
@@ -124,15 +206,15 @@ export function createPreviewRouteHandler(
   blueprint: BlueprintStore,
 ): RouteHandler {
   return ({ req, res, url }) => {
-    const httpReq = req as { method?: string };
+    const httpReq = req as { method?: string; headers?: Record<string, unknown> };
     const httpRes = res as {
       statusCode: number;
       setHeader?: (k: string, v: string) => void;
       end?: (body?: Buffer | string) => void;
     };
     const method = (httpReq?.method ?? "GET").toUpperCase();
-    if (method !== "GET") {
-      httpRes.setHeader?.("allow", "GET");
+    if (method !== "GET" && method !== "HEAD") {
+      httpRes.setHeader?.("allow", "GET, HEAD");
       sendStatus(httpRes, 405, `不允许使用 ${method} 方法访问预览路由`);
       return;
     }
@@ -206,6 +288,6 @@ export function createPreviewRouteHandler(
       return;
     }
 
-    sendPreviewBytes(httpRes, resolved);
+    sendPreviewBytes(httpReq, httpRes, resolved, method === "HEAD");
   };
 }

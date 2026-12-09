@@ -89,6 +89,12 @@ describe("remote-commander · parser & friendly errors", () => {
     expect(parseRemoteCommand("新建：把按钮调大")).toEqual({ kind: "ticket", text: "把按钮调大" });
     expect(parseRemoteCommand("许愿: 加深色模式")).toEqual({ kind: "ticket", text: "加深色模式" });
     expect(parseRemoteCommand("/ticket fix login bug")).toEqual({ kind: "ticket", text: "fix login bug" });
+    expect(parseRemoteCommand("急单：修复支付超时")).toEqual({ kind: "ticket", text: "修复支付超时", urgent: true });
+    expect(parseRemoteCommand("加急: 首页白屏")).toEqual({ kind: "ticket", text: "首页白屏", urgent: true });
+    expect(parseRemoteCommand("⚡马上修一下登录")).toEqual({ kind: "ticket", text: "马上修一下登录", urgent: true });
+    expect(parseRemoteCommand("草稿：加一个夜间护眼模式")).toEqual({ kind: "draft", text: "加一个夜间护眼模式" });
+    expect(parseRemoteCommand("灵感: 首页加快捷键提示")).toEqual({ kind: "draft", text: "首页加快捷键提示" });
+    expect(parseRemoteCommand("便签：明天验证缓存")).toEqual({ kind: "draft", text: "明天验证缓存" });
   });
 
   it("handles bare digits and confirmation words safely depending on open questions", () => {
@@ -816,6 +822,58 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
       expect(seeded.ok).toBe(true);
       expect(seeded.written).toEqual([join(homeDir, "parts", "mobile-companion.mjs")]);
       expect(readFileSync(join(homeDir, "parts", "mobile-companion.mjs"), "utf8")).toContain("mobile-companion");
+
+      // 6) Urgent quick tickets (急单：/⚡), draft to scratchpad (草稿：), and ?sinceSeq= filtering
+      const draftedNotes: Array<Record<string, unknown>> = [];
+      chassis.registerTool({
+        name: "wb_plan",
+        description: "Mock plan tool",
+        roles: ["coordinator"],
+        parameters: {},
+        execute: async (args) => {
+          const rec = { id: `D-${draftedNotes.length + 1}`, ...args };
+          draftedNotes.push(rec);
+          return rec;
+        },
+      });
+      const urgentCmd = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { text: "急单：修好登录按钮" },
+      });
+      expect(urgentCmd.status).toBe(200);
+      expect(urgentCmd.json.ok).toBe(true);
+      expect(dispatchedTickets.at(-1)).toMatchObject({ action: "quick", goal: "修好登录按钮", urgent: true });
+
+      const draftCmd = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { text: "草稿：给蓝图加语音输入" },
+      });
+      expect(draftCmd.status).toBe(200);
+      expect(draftCmd.json.ok).toBe(true);
+      expect(draftCmd.json.action).toBe("draft");
+      expect(draftedNotes).toHaveLength(1);
+      expect(draftedNotes[0]).toMatchObject({ action: "draft", text: "给蓝图加语音输入", topic: "mobile-idea" });
+
+      const ev1 = chassis.timeline.append({ kind: "system", topic: "seq", actor: "test", summary: "first" });
+      const ev2 = chassis.timeline.append({ kind: "system", topic: "seq", actor: "test", summary: "second" });
+      const stDelta = await invokeRoute(
+        [{
+          suffix: "/remote/state",
+          handler: (ctx) => routes.find((r) => r.suffix === "/remote/state")!.handler({
+            ...ctx,
+            url: new URL(`http://127.0.0.1:4321/api/workbench-v2/remote/state?sinceSeq=${ev1.seq}`),
+          }),
+        }],
+        "/remote/state",
+        { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } },
+      );
+      expect(stDelta.status).toBe(200);
+      expect(stDelta.json.latestSeq).toBe(ev2.seq);
+      expect(stDelta.json.events.map((e: { seq: number }) => e.seq)).toEqual([ev2.seq]);
     } finally {
       await kernel.dispose();
     }

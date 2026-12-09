@@ -32,6 +32,8 @@ function disposeRuntime() {
   try { stopReloadTicker(); } catch (e) {}
   try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}
   try { if (typeof clearCursorTrails === "function") clearCursorTrails(); } catch (e) {}
+  try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
+  try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -85,6 +87,12 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
+    return function () {
+      try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
+      try { disconnectEvents(); } catch (e) {}
+      try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
+      try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+    };
   }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);

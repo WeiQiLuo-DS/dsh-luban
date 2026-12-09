@@ -33,7 +33,7 @@
     {
       "id": "knowledge-vault",
       "name": "纯文本知识库",
-      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 trigram 全文索引与原生 wb_vault 工具。",
+      "summary": "双账本纯文本记忆（长期 USER.md/wiki/日志 + 短期工作区临时便签），配合 Node 24 原生 SQLite FTS5 全文索引与原生 wb_vault 工具。",
       "requires": [],
       "provides": [
         "tool:wb_vault",
@@ -253,7 +253,7 @@
     {
       "name": "wb_vault",
       "partId": "knowledge-vault",
-      "description": "检索或写入纯文本知识库（基于 SQLite FTS5 全文搜索 USER.md、wiki 笔记、经验日志与挂载语料库）。",
+      "description": "检索或写入双账本纯文本知识库（长期 USER.md/wiki/journal + 短期工作区临时便签 scratch-notes，支持 TTL 自动过期归档）。",
       "roles": [
         "coordinator",
         "worker",
@@ -262,7 +262,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：search（检索） | write（写入日志） | index（查看索引摘要）。",
+          "description": "操作类型：search（检索） | write（写入日志或临时便签） | read_notes（读取未过期临时便签） | index（查看索引摘要）。",
           "required": true
         },
         "query": {
@@ -279,11 +279,11 @@
         },
         "topic": {
           "type": "string",
-          "description": "日志简短主题（action=write 时必填）。"
+          "description": "简短主题或便签标题（action=write 时必填）。"
         },
         "summary": {
           "type": "string",
-          "description": "纯文本经验教训或决策摘要（action=write 时必填）。"
+          "description": "正文经验教训、决策摘要或便签内容（action=write 时必填）。"
         },
         "tags": {
           "type": "array",
@@ -291,6 +291,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "ttlHours": {
+          "type": "number",
+          "description": "可选：临时便签过期小时数（> 0 或 scope=\"transient\" 时写入短期便签账本，默认 24 小时）。"
+        },
+        "scope": {
+          "type": "string",
+          "description": "可选：写入范围 longterm（默认，长期日志） | transient（短期临时便签，不污染启动 KV 缓存）。"
         }
       }
     },
@@ -382,7 +390,14 @@
         },
         "allowTools": {
           "type": "array",
-          "description": "额外工具白名单（可选）",
+          "description": "工具白名单（可选；设置后仅允许所列工具）",
+          "items": {
+            "type": "string"
+          }
+        },
+        "addAllowTools": {
+          "type": "array",
+          "description": "在继承父类工具集基础上额外追加的允许工具（开放父类保持全量开放，封闭白名单父类追加进白名单）",
           "items": {
             "type": "string"
           }

@@ -411,6 +411,28 @@ describe("applyRoleConfinement", () => {
     expect(result.applied).toBe(true);
     expect(result.denied).toEqual(["write", "ask_user_question"]);
   });
+
+  it("passes agentLike cleanly to tools.view when session is present or when view(agent.ctx) returns empty/throws", () => {
+    const scopes: unknown[] = [];
+    const agent = {
+      session: { id: "s-1" },
+      ctx: {
+        tools: {
+          view(scope: unknown) {
+            scopes.push(scope);
+            if (scope !== agent) throw new Error("expected agent");
+            return { restrictableNames: ["read", "ask_user_question"] };
+          },
+          restrict: () => ({ lift: () => undefined }),
+        },
+      },
+    };
+    const dev = BUILTIN_ROLES.find((role) => role.id === "worker.dev")!;
+    const res = applyRoleConfinement(agent, dev);
+    expect(res.applied).toBe(true);
+    expect(res.denied).toEqual(["ask_user_question"]);
+    expect(scopes).toEqual([agent]);
+  });
 });
 
 describe("roleConfinementPart.mount", () => {
@@ -647,8 +669,38 @@ describe("wb_role role workshop", () => {
 
     await mounted.run({ action: "save", id: "worker.a", extends: "worker.dev" });
     await mounted.run({ action: "save", id: "worker.b", extends: "worker.a" });
+    const aFile = join(root, ".workbench", "roles", "worker.a.json");
+    const beforeCycle = readFileSync(aFile, "utf8");
     await expect(mounted.run({ action: "save", id: "worker.a", extends: "worker.b" })).rejects.toThrow(/Circular/);
+    expect(readFileSync(aFile, "utf8")).toBe(beforeCycle);
     await expect(mounted.run({ action: "explode" })).rejects.toThrow(/不支持的动作/);
+  });
+
+  it("supports addAllowTools on open parent roles without locking down the inherited toolset", async () => {
+    const root = tempRoot();
+    const mounted = await mountWorkshop(root, join(root, "home"));
+
+    await mounted.run({
+      action: "save",
+      id: "worker.open_plus",
+      extends: "worker.dev",
+      addAllowTools: ["wb_extra_tool"],
+    });
+    const openResolved = resolveRole("worker.open_plus", [...mounted.roles.values()]);
+    expect(openResolved.tools.allow).toBeUndefined();
+    const { agent } = strictAgent(["read", "write", "wb_extra_tool", "ask_user_question"]);
+    const openConfined = applyRoleConfinement(agent, openResolved);
+    expect(openConfined.denied).toEqual(["ask_user_question"]);
+
+    await mounted.run({
+      action: "save",
+      id: "worker.closed_plus",
+      extends: "worker.research",
+      addAllowTools: ["wb_extra_tool"],
+    });
+    const closedResolved = resolveRole("worker.closed_plus", [...mounted.roles.values()]);
+    expect(closedResolved.tools.allow).toContain("wb_python");
+    expect(closedResolved.tools.allow).toContain("wb_extra_tool");
   });
 
   it("deletes only custom roles: file removed, role unregistered, builtins protected", async () => {

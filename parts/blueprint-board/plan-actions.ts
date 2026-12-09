@@ -72,7 +72,7 @@ export async function executePlanAction(
   }
 
   if (action === "draft") {
-    const summary = raw(args, "summary") || raw(args, "content");
+    const summary = raw(args, "summary") || raw(args, "content") || raw(args, "text");
     if (!summary.trim()) throw new Error("wb_plan(draft) 需要非空的 summary");
     const ev = chassis.timeline.append({ kind: "draft", topic: text(args, "topic") || text(args, "nodeId") || "scratchpad", actor, summary });
     chassis.emit("plan.drafted", {
@@ -179,7 +179,7 @@ export async function executePlanAction(
     const state = blueprint.managePreview({
       op,
       versionId,
-      filePath: optional(args, "filePath"),
+      filePath: optional(args, "filePath") || optional(args, "entryFile"),
       label: optional(args, "label"),
     });
     if (op === "approve") {

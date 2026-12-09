@@ -356,4 +356,45 @@ describe("bidirectional dialogue router", () => {
     expect(driver.sent.some((m) => m.sessionId === "host-1" && m.content.includes("T-0030"))).toBe(true);
     expect(kernel.getChassis().timeline.readAll().some((e) => e.topic === "worker.unsubmitted_idle")).toBe(true);
   });
+
+  it("7) never re-sends as queue when steer times out (prevents duplicate double-turns)", async () => {
+    const dir = tempRoot();
+    const sentModes: string[] = [];
+    const slowSteerDriver: AgentRuntimeDriver = {
+      id: BUILTIN_DRIVER_ID,
+      name: "Slow Steer Driver",
+      isAvailable: () => true,
+      spawn: async (opts) => ({ sessionId: "sess-slow-1", driverId: BUILTIN_DRIVER_ID, roleId: opts.roleId }),
+      send: async (_sid, _content, mode = "queue") => {
+        sentModes.push(mode);
+        await new Promise((r) => setTimeout(r, 120));
+        return { accepted: true };
+      },
+      stop: async () => {},
+    };
+    writeTicket(dir, "in-progress", "T-0040", "worker.dev");
+    const kernel = await bootKernel({
+      workspaceDir: dir,
+      homeDir: tempRoot(),
+      sessionId: "host-1",
+      config: { spawnTimeoutMs: 40, turnTimeoutMs: 40 },
+      runtimes: [slowSteerDriver],
+      parts: ALL_PARTS.filter((p) => p.id === "temporal-pulse" || p.id === "blueprint-board" || p.id === "session-orchestrator"),
+    });
+    for (const r of makeRoles()) kernel.getChassis().registerRole(r);
+    cleanups.push(() => kernel.dispose());
+
+    const orch = getSessionOrchestrator(kernel.getChassis())!;
+    // Bind T-0040 first, mark busy, then deliver urgent steer that times out at 40ms
+    const res = await orch.handleTicketIntervene({ ticketId: "T-0040", text: "first" });
+    expect(res.delivered).toBe(false);
+    // Simulate busy session for steer path
+    const urgentOk = await orch.handleAgentSync({
+      actor: "human", to: "@T-0040", topic: "dialogue.chat", ticketId: "T-0040", message: "urgent steer", urgent: true,
+    });
+    expect(urgentOk).toBe(false);
+    // Must never fall back to a duplicate "queue" send after a timeout
+    expect(sentModes.every((m) => m === "queue" || m === "steer")).toBe(true);
+    expect(sentModes).toHaveLength(2);
+  });
 });

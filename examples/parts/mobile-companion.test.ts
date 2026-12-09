@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PartDefinition } from "../../core/contracts.ts";
 import { createKernel } from "../../core/kernel.ts";
+import { blueprintBoardPart } from "../../parts/blueprint-board/index.ts";
 import { remoteCommanderPart } from "../../parts/remote-commander/index.ts";
 import { createDialogueRouteHandler } from "../../parts/session-orchestrator/dialogue-route.ts";
 import mobileCompanionRaw from "./mobile-companion.mjs";
@@ -510,5 +511,157 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     // k1 disposal must NOT tear down k2's active server
     const pingAfterK1Dispose = await fetch(`http://127.0.0.1:${port}/api/workbench-v2/remote/ping`);
     expect(pingAfterK1Dispose.status).toBe(200);
+  });
+
+  it("serves dual-workspace multi-tenant Hub without EADDRINUSE and routes by ?workspaceDir= or hostAttached", async () => {
+    const ws1 = makeTemp("wb-hub-ws1-");
+    const ws2 = makeTemp("wb-hub-ws2-");
+    const homeDir = makeTemp("wb-hub-home-");
+    const token = "tok_test_multi_ws_123";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+    mkdirSync(join(ws2, ".workbench"), { recursive: true });
+    writeFileSync(join(ws2, ".workbench", "sessions.json"), JSON.stringify({ hostSessionId: "coord-ws2", hostAttached: true }), "utf8");
+
+    const [k1, k2] = await Promise.all([
+      createKernel({
+        workspaceDir: ws1,
+        homeDir,
+        parts: [remoteCommanderPart, mobileCompanionPart],
+        config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+      }),
+      createKernel({
+        workspaceDir: ws2,
+        homeDir,
+        parts: [remoteCommanderPart, mobileCompanionPart],
+        config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+      }),
+    ]);
+    cleanups.push(() => k2.dispose());
+    cleanups.push(() => k1.dispose());
+
+    const s1 = k1.getChassis().getStateContributions?.().mobileCompanion?.() as { lanListening: boolean; lanPort: number; lanError?: string; workspaceCount: number };
+    const s2 = k2.getChassis().getStateContributions?.().mobileCompanion?.() as { lanListening: boolean; lanPort: number; lanError?: string; workspaceCount: number };
+    expect(s1.lanListening).toBe(true);
+    expect(s2.lanListening).toBe(true);
+    expect(s1.lanError).toBeUndefined();
+    expect(s2.lanError).toBeUndefined();
+    expect(s1.lanPort).toBe(s2.lanPort);
+    expect(s2.workspaceCount).toBe(2);
+
+    const pingRes = await fetch(`http://127.0.0.1:${s1.lanPort}/api/workbench-v2/remote/ping`);
+    expect(pingRes.status).toBe(200);
+    expect(await pingRes.json()).toMatchObject({ ok: true, lanListening: true, workspaceCount: 2 });
+
+    // Default routing selects hostAttached workspace (ws2)
+    k1.getChassis().timeline.append({ kind: "system", topic: "t1", actor: "a", summary: "ws1-only" });
+    const defaultStateRes = await fetch(`http://127.0.0.1:${s1.lanPort}/api/workbench-v2/remote/state?sinceSeq=0`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const defaultJson = (await defaultStateRes.json()) as { events: Array<{ summary: string }> };
+    expect(defaultJson.events.some((e) => e.summary === "ws1-only")).toBe(false);
+
+    // Explicit ?workspaceDir= routes directly to ws1
+    const ws1StateRes = await fetch(
+      `http://127.0.0.1:${s1.lanPort}/api/workbench-v2/remote/state?sinceSeq=0&workspaceDir=${encodeURIComponent(ws1)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const ws1Json = (await ws1StateRes.json()) as { events: Array<{ summary: string }> };
+    expect(ws1Json.events.some((e) => e.summary === "ws1-only")).toBe(true);
+
+    // Disposing ws1 keeps ws2's hub server alive; disposing ws2 tears it down
+    await k1.dispose();
+    const pingAfterWs1 = await fetch(`http://127.0.0.1:${s1.lanPort}/api/workbench-v2/remote/ping`);
+    expect(pingAfterWs1.status).toBe(200);
+    expect(await pingAfterWs1.json()).toMatchObject({ ok: true, lanListening: true, workspaceCount: 1 });
+  });
+
+  it("allows qa role to call wb_mobile with registerPreview + outbound beams, and handles POST /remote/mobile/artifact", async () => {
+    const ws = makeTemp("wb-mob-qa-");
+    const homeDir = makeTemp("wb-mob-qa-home-");
+    const token = "tok_test_qa_artifact_123";
+    const phone = await startMockPhoneCompanion(token, { paired: true });
+    const sampleB64 = "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+    phone.setExecHandler((body) => ({
+      ok: true,
+      actionId: body.actionId,
+      guardState: "normal",
+      note: "qa-live-shot",
+      screenshotJpegB64: sampleB64,
+    }));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [blueprintBoardPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const chassis = kernel.getChassis();
+    const mobileEvents: Array<Record<string, unknown>> = [];
+    const previewEvents: Array<Record<string, unknown>> = [];
+    const syncEvents: Array<Record<string, unknown>> = [];
+    chassis.on("mobile.updated", (p) => mobileEvents.push(p as Record<string, unknown>));
+    chassis.on("preview.updated", (p) => previewEvents.push(p as Record<string, unknown>));
+    chassis.on("agent.sync", (p) => syncEvents.push(p as Record<string, unknown>));
+
+    const out = (await kernel.handleTool(
+      "wb_mobile",
+      {
+        op: "bg_snapshot",
+        ticketId: "T-0099",
+        registerPreview: true,
+        previewLabel: "真机 QA 截图",
+        timeoutMs: 3000,
+      },
+      { role: "qa", actor: "qa.blackbox" },
+    )) as {
+      ok: boolean;
+      preview?: { versionId: string; entryFile: string; imageFile: string; previewRegistered: boolean };
+    };
+
+    expect(out.ok).toBe(true);
+    expect(out.preview?.previewRegistered).toBe(true);
+    expect(existsSync(join(ws, out.preview!.imageFile))).toBe(true);
+    expect(existsSync(join(ws, out.preview!.entryFile))).toBe(true);
+    expect(mobileEvents.some((e) => e.direction === "outbound" && e.actorRole === "qa" && e.op === "bg_snapshot" && e.ticketId === "T-0099")).toBe(true);
+    expect(previewEvents.some((e) => e.versionId === out.preview!.versionId)).toBe(true);
+
+    // POST /remote/mobile/artifact saves JPEG + HTML, registers preview, and wakes @T-0100
+    const s = chassis.getStateContributions?.().mobileCompanion?.() as { lanPort: number };
+    const artRes = await fetch(`http://127.0.0.1:${s.lanPort}/api/workbench-v2/remote/mobile/artifact`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        imageJpegB64: `data:image/jpeg;base64,${sampleB64}`,
+        label: "扫码实拍",
+        ticketId: "T-0100",
+        note: "已完成真机扫码",
+      }),
+    });
+    expect(artRes.status).toBe(200);
+    const artJson = (await artRes.json()) as {
+      ok: boolean;
+      versionId: string;
+      entryFile: string;
+      imageFile: string;
+      previewRegistered: boolean;
+    };
+    expect(artJson.ok).toBe(true);
+    expect(artJson.previewRegistered).toBe(true);
+    expect(existsSync(join(ws, artJson.imageFile))).toBe(true);
+    expect(existsSync(join(ws, artJson.entryFile))).toBe(true);
+    expect(syncEvents.some((e) => e.to === "@T-0100" && e.ticketId === "T-0100" && e.topic === "mobile.artifact")).toBe(true);
+    expect(chassis.timeline.readAll().some((ev) => ev.kind === "sync" && ev.to === "@T-0100" && ev.topic === "mobile.artifact")).toBe(true);
   });
 });

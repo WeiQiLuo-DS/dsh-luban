@@ -46,8 +46,16 @@ async function collectFiles(root: string, rel = "", out = new Map<string, string
     if (shouldSkip(entry.name) || entry.isSymbolicLink()) continue;
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (isProtectedWorkbenchPath(relPath)) continue;
-    if (entry.isDirectory()) await collectFiles(root, relPath, out);
-    else if (entry.isFile()) out.set(relPath, join(root, relPath));
+    const full = join(root, relPath);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) await collectFiles(root, relPath, out);
+    else if (st.isFile()) out.set(relPath, full);
   }
   return out;
 }

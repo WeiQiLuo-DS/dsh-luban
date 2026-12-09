@@ -4,7 +4,7 @@ import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
 import { wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, type WakeContext } from "./coordinator-wake.ts";
-import { dispatchStartedTicket, handleErrandCompleted, pauseWorkerForOffPeak } from "./errand.ts";
+import { dispatchStartedTicket, handleFastTrackCompleted, pauseWorkerForOffPeak } from "./fast-track.ts";
 import { createSessionRecorder, ensureHostCoordinatorBound, type SessionRecorder } from "./host-bind.ts";
 import { executeSlotRecycle, SlotRecycleError, type RecycleContext, type RecycleInput, type RecycleResult } from "./slot-recycle.ts";
 import { scanBacklogTickets } from "./tickets.ts";
@@ -16,6 +16,7 @@ import { DialogueRouter } from "./dialogue-router.ts";
 import type { EnsureInput, EnsureResult, OffPeakGateHook, OrchestratorSnapshot, SessionOrchestratorOptions, SessionRecord, SyncResult } from "./types.ts";
 
 const EMPTY_SYNC: SyncResult = { spawned: [], notified: [], failed: [] };
+const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
 
 export class SessionOrchestrator {
   private readonly options: SessionOrchestratorOptions;
@@ -23,6 +24,7 @@ export class SessionOrchestrator {
   private readonly coordinatorRoleId: string;
   private readonly workerRoleId: string;
   private readonly spawnTimeoutMs: number;
+  private readonly turnTimeoutMs: number;
   private readonly maxConcurrentWorkers: number;
   private readonly ticketsRoot: string;
   private readonly cwd: string;
@@ -45,7 +47,14 @@ export class SessionOrchestrator {
     this.workerRoleId = readString(config, "workerRoleId") ?? "worker.dev";
     this.qaState = { qaRoleId: readString(config, "qaRoleId") ?? "qa.blackbox", notified: new Map<string, string>(), lastQaFailure: "" };
     this.spawnTimeoutMs = readNumber(config, "spawnTimeoutMs", 15_000);
-    this.maxConcurrentWorkers = readNumber(config, "maxConcurrentWorkers", 2);
+    const rawTurnTimeout = config.turnTimeoutMs;
+    this.turnTimeoutMs =
+      typeof rawTurnTimeout === "number" && Number.isFinite(rawTurnTimeout) && rawTurnTimeout >= 0
+        ? rawTurnTimeout
+        : typeof config.spawnTimeoutMs === "number" && Number.isFinite(config.spawnTimeoutMs) && config.spawnTimeoutMs > 0 && config.spawnTimeoutMs < 5_000
+          ? config.spawnTimeoutMs
+          : DEFAULT_TURN_TIMEOUT_MS;
+    this.maxConcurrentWorkers = Math.min(12, Math.max(1, Math.floor(readNumber(config, "maxConcurrentWorkers", 4))));
     const configuredTickets = readString(config, "ticketsRoot");
     this.ticketsRoot = configuredTickets
       ? (isAbsolute(configuredTickets) ? configuredTickets : resolve(options.workspaceDir, configuredTickets))
@@ -64,7 +73,7 @@ export class SessionOrchestrator {
     });
     this.dialogue = new DialogueRouter({
       workspaceDir: options.workspaceDir, ticketsRoot: this.ticketsRoot, workerRoleId: this.workerRoleId,
-      qaRoleId: this.qaState.qaRoleId, spawnTimeoutMs: this.spawnTimeoutMs, store: this.store, timeline: options.timeline,
+      qaRoleId: this.qaState.qaRoleId, spawnTimeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, store: this.store, timeline: options.timeline,
       getRoles: options.getRoles, getRuntimes: () => options.getRuntimes?.() ?? [],
       spawnContext: () => this.spawnContext(), save: () => this.recorder.save(),
       announceSpawn: (record, source) => this.recorder.announceSpawn(record, source), emit: options.emit,
@@ -211,7 +220,7 @@ export class SessionOrchestrator {
 
   handleTicketCompleted(payload: unknown): Promise<SyncResult> {
     return this.runLockedSync(() =>
-      handleErrandCompleted(payload, this.dispatchContext(), this.wakeContext(), () => this.syncLocked()),
+      handleFastTrackCompleted(payload, this.dispatchContext(), this.wakeContext(), () => this.syncLocked()),
     );
   }
 
@@ -230,7 +239,7 @@ export class SessionOrchestrator {
   async steerWorkerSession(sessionId: string, roleId: string, message: string): Promise<void> {
     const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
     if ("failure" in target) return;
-    await notifyTickets(target.driver, target.driverId, roleId, sessionId, [], this.spawnTimeoutMs, "steer", "worker", message);
+    await notifyTickets(target.driver, target.driverId, roleId, sessionId, [], this.turnTimeoutMs, "steer", "worker", message);
   }
 
   async pauseWorkerTicketForOffPeak(sessionId: string, roleId: string, ticketId: string): Promise<void> {
@@ -273,7 +282,7 @@ export class SessionOrchestrator {
   private dispatchContext(): DispatchContext {
     return {
       ...this.baseCtx(), workerRoleId: this.workerRoleId, maxConcurrentWorkers: this.maxConcurrentWorkers,
-      spawnTimeoutMs: this.spawnTimeoutMs, getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
+      spawnTimeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, getWorkerPrepHooks: () => this.options.getWorkerPrepHooks?.() ?? [],
       readHumanMessages: this.options.readHumanMessages, getHostSessionTurnState: this.options.getHostSessionTurnState,
       onWorkerTurnSettled: async (info) => { await checkWorkerUnsubmittedIdle(info, this.turnReceiptContext()); },
       spawnContext: () => this.spawnContext(), hostModel: () => this.hostModel, offpeakGate: this.offpeakGate,
@@ -305,7 +314,7 @@ export class SessionOrchestrator {
   private spawnContext(): SpawnContext {
     return {
       getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [],
-      hostModel: () => this.hostModel, cwd: this.cwd, timeoutMs: this.spawnTimeoutMs, getBootMemory: this.options.getBootMemory,
+      hostModel: () => this.hostModel, cwd: this.cwd, timeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, getBootMemory: this.options.getBootMemory,
       bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra), save: () => this.recorder.save(),
     };
   }

@@ -154,7 +154,8 @@ export function apply(ctx, config = {}) {
         }
       } catch { /* a missing orchestrator means no worker is mid-turn */ }
     }
-    return { sessionsBusy, jobsBusy: 0 };
+    const hostBusy = hostBridge.countBusyHostSessions();
+    return { sessionsBusy: sessionsBusy + hostBusy, hostBusy, jobsBusy: 0 };
   };
 
   /** Ticket columns across every known workspace; a restart must never interrupt any project. */
@@ -210,6 +211,8 @@ export function apply(ctx, config = {}) {
   const liveActivityCache = new Map();
   const lastCursorEmit = new Map();
   const warmedBootMemory = new Map();
+  const warmInFlight = new Map();
+  const warmVersion = new Map();
   const sessionFrozenMemory = new Map();
 
   function recordLiveActivity(sid, entry) {
@@ -220,12 +223,24 @@ export function apply(ctx, config = {}) {
     if (buf.length > 30) buf.splice(0, buf.length - 30);
   }
 
-  function warmBootMemory(kernel, wsDir) {
+  function warmBootMemory(kernel, wsDir, force = false) {
     const key = normalizeWorkspaceKey(wsDir || "");
     if (!key || !kernel || typeof kernel.getBootMemory !== "function") return;
-    Promise.resolve(kernel.getBootMemory()).then((text) => {
-      if (typeof text === "string") warmedBootMemory.set(key, text);
-    }).catch(() => {});
+    if (!force && warmInFlight.has(key)) return warmInFlight.get(key);
+    const ver = (warmVersion.get(key) ?? 0) + 1;
+    warmVersion.set(key, ver);
+    const p = Promise.resolve(kernel.getBootMemory())
+      .then((text) => {
+        if (warmVersion.get(key) === ver && typeof text === "string") {
+          warmedBootMemory.set(key, text);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (warmVersion.get(key) === ver) warmInFlight.delete(key);
+      });
+    warmInFlight.set(key, p);
+    return p;
   }
 
   const buildBootOpts = (wsDir, cfg = readUserConfig(configPath), isPrimary = false) => ({
@@ -354,10 +369,22 @@ export function apply(ctx, config = {}) {
         bootOptions: buildBootOpts(wsDir, userCfg, isPrimary),
         onKernelReady: (kernel) => {
           onKernelReady?.(kernel);
+          if (!isPrimary) {
+            for (const t of kernel.getChassis?.()?.getTools?.() ?? []) {
+              hostBridge.registerOneHostTool(t);
+            }
+          }
           hostBridge.confineAlreadyLiveBoundAgents(kernel);
-          warmBootMemory(kernel, wsDir);
-          kernel.getChassis?.()?.on?.("qa.reviewed", () => warmBootMemory(kernel, wsDir));
-          kernel.getChassis?.()?.on?.("dropin.changed", () => hostBridge.syncHostTools(kernel));
+          warmBootMemory(kernel, wsDir, true);
+          const chassis = kernel.getChassis?.();
+          chassis?.on?.("qa.reviewed", () => warmBootMemory(kernel, wsDir, true));
+          chassis?.on?.("dropin.changed", () => {
+            hostBridge.syncHostTools(kernel);
+            hostBridge.confineAlreadyLiveBoundAgents(kernel);
+          });
+          chassis?.on?.("role.updated", () => {
+            hostBridge.confineAlreadyLiveBoundAgents(kernel);
+          });
         },
         webServerHandlers: isPrimary ? webServerHandlers : {},
       }),
@@ -689,13 +716,15 @@ export function apply(ctx, config = {}) {
           const sid = promptCtx?.agent?.session?.id;
           if (typeof sid !== "string") return "";
           const entry = pool.resolveEntry({ sessionId: sid });
-          const role = entry.loader.getKernel()?.resolveRoleForSession?.(sid);
+          const kernel = entry.loader.getKernel();
+          const role = kernel?.resolveRoleForSession?.(sid);
           if (!role) return "";
           if (!sessionFrozenMemory.has(sid)) {
             const wsKey = normalizeWorkspaceKey(entry.workspaceDir || "");
             if (warmedBootMemory.has(wsKey)) {
               sessionFrozenMemory.set(sid, (warmedBootMemory.get(wsKey) ?? "").trim());
             } else {
+              warmBootMemory(kernel, entry.workspaceDir);
               return formatRolePromptSection(role, "");
             }
           }

@@ -244,6 +244,7 @@ function renderFleetSvg(model) {
         h("animateMotion", { dur: "1.2s", repeatCount: "indefinite", path: arc.d })),
       arc.label ? h("text", { x: arc.mx, y: arc.my - 4, textAnchor: "middle", fill: arc.color, className: "wb-fleet-arc-lbl" }, arc.label) : null);
   }),
+  typeof renderFleetBeamPulses === "function" ? renderFleetBeamPulses(model) : null,
   model.nodes.map(function (n) {
     var nx = Math.round(n.x - n.w / 2);
     var ny = Math.round(n.y - n.h / 2);

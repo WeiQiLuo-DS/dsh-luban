@@ -26,6 +26,7 @@ export interface AcpSessionEntry {
   busy: Promise<void>;
   onUpdate: ((update: Record<string, unknown>) => void) | null;
   activeSignal?: AbortSignal;
+  closeReader?: () => void;
 }
 
 export function writeAcpJson(entry: AcpSessionEntry, payload: unknown): void {
@@ -49,6 +50,7 @@ export function sendAcpRpc(entry: AcpSessionEntry, method: string, params: Recor
 
 export function attachAcpStdoutReader(entry: AcpSessionEntry, requestApproval: ApprovalHandler | null): void {
   const rl = createInterface({ input: entry.proc.stdout });
+  entry.closeReader = () => rl.close();
   rl.on("line", (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -137,8 +139,15 @@ export function spawnAcpProcess(
     : spawn(profile.binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 }
 
-export function killAcpEntry(entry: AcpSessionEntry): void {
+export function killAcpEntry(entry: AcpSessionEntry, reason = "ACP session stopped"): void {
+  const wasClosed = entry.closed;
   entry.closed = true;
+  entry.onUpdate = null;
+  if (!wasClosed) {
+    entry.closeReader?.();
+    for (const slot of entry.pending.values()) slot.reject(new Error(reason));
+    entry.pending.clear();
+  }
   try { entry.proc.stdin.end(); } catch { /* ignore */ }
   const pid = entry.proc.pid;
   try { entry.proc.kill(); } catch { /* ignore */ }

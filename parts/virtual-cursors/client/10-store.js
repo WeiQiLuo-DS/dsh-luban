@@ -258,6 +258,7 @@ var store = (function () {
     next.events = events;
     next.tickets = tickets;
     next.parts = parts;
+    if (typeof recordBeamPulse === "function") recordBeamPulse(raw);
     set(next);
   }
   return { get: function () { return state; }, set: set, subscribe: subscribe, ingest: ingest };

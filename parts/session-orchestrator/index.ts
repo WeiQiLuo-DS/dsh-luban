@@ -2,6 +2,8 @@
  * session-orchestrator: turns one host-injected sessionId into an event-driven
  * coordinator / slot-pinned parallel worker / lazy QA team via AgentRuntimeDriver.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { resolveDshRoot, resolveTicketsRoot, type AgentRuntimeDriver, type PartDefinition, type PartEnv, type WorkbenchChassis } from "../../core/contracts.ts";
 import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
 import { createDialogueRouteHandler } from "./dialogue-route.ts";
@@ -182,7 +184,12 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     chassis.on("qa.reviewed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleQaReviewed(payload).catch(() => {}); }),
     chassis.on("question.resolved", (payload) => { void engine.handleQuestionResolved(payload).catch(() => {}); }),
     chassis.on("agent.sync", (payload) => { void engine.handleAgentSync(payload).catch(() => {}); }),
-    chassis.on("remote.updated", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("remote.updated", (payload) => {
+      const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
+      if (rec?.paused === true) return;
+      if (existsSync(join(env.workspaceDir, ".workbench", "paused"))) return;
+      void engine.sync().catch(() => {});
+    }),
     chassis.on("ticket.intervene", (payload) => {
       const receipt = engine.handleTicketIntervene(payload).catch((err) => ({
         delivered: false,

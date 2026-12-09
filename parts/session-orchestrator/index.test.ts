@@ -1114,4 +1114,96 @@ describe("Step 1 reliability: failure wake, deterministic unsubmitted idle recei
     expect(toolRes).toMatchObject({ ok: true, oldSessionId: "sess-2", newSessionId: "sess-3", ticketId: "T-0001" });
     expect(fake.stopped).toEqual(["sess-1", "sess-2"]);
   });
+
+  it("defaults maxConcurrentWorkers to 4, drains backlog on remote.updated(paused:false), and decouples turnTimeoutMs from spawnTimeoutMs", async () => {
+    const workspaceDir = tempRoot();
+    const roles = baseRoles();
+    const slowDriver: AgentRuntimeDriver = {
+      id: BUILTIN_DRIVER_ID,
+      name: "SlowTurnDriver",
+      isAvailable: () => true,
+      async spawn(opts) { return { sessionId: `s-${Math.random().toString(36).slice(2, 7)}`, driverId: BUILTIN_DRIVER_ID, roleId: opts.roleId }; },
+      async send() {
+        await new Promise((r) => setTimeout(r, 80));
+        return { accepted: true };
+      },
+      async stop() {},
+    };
+    const stub = createChassisStub(roles, [slowDriver]);
+    // Explicitly omit maxConcurrentWorkers -> must default to 4!
+    // spawnTimeoutMs is 40ms, while turnTimeoutMs is 500ms -> driver.send taking 80ms (> spawnTimeoutMs) must NOT time out!
+    await sessionOrchestratorPart.mount(stub.chassis, {
+      workspaceDir,
+      homeDir: tempRoot(),
+      config: { spawnTimeoutMs: 40, turnTimeoutMs: 500 },
+    });
+    const engine = getSessionOrchestrator(stub.chassis)!;
+    await engine.ensure({ sessionId: "host-1" });
+
+    // Create .workbench/paused, emit remote.updated({ paused: true }) -> nothing dispatches
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "paused"), "paused\n", "utf8");
+    for (const id of ["T-0001", "T-0002", "T-0003", "T-0004", "T-0005"]) createBacklogTicket(workspaceDir, id);
+    stub.chassis.emit("remote.updated", { paused: true });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(engine.listActiveWorkers()).toHaveLength(0);
+
+    // Clear pause and emit remote.updated({ paused: false }) -> sync drains up to default 4 concurrent workers!
+    rmSync(join(workspaceDir, ".workbench", "paused"), { force: true });
+    stub.chassis.emit("remote.updated", { paused: false });
+    await new Promise((r) => setTimeout(r, 550));
+    expect(engine.listActiveWorkers()).toHaveLength(4);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0005"))).toBe(true);
+    stub.controller.abort();
+  });
+
+  it("rejects reuseFrom role/driver mismatch and preserves reused worktree on notify rollback", async () => {
+    const workspaceDir = tempRoot();
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("worker.design", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    let cleaned = 0;
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      mkdirSync(slotDir!, { recursive: true });
+      return {
+        workDir: slotDir!,
+        driverId: "git-worktree",
+        branch: `worktree/${ticketId}`,
+        cleanup: async () => { cleaned += 1; rmSync(slotDir!, { recursive: true, force: true }); },
+      };
+    };
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const ctx = harness(workspaceDir, roles, {}, [prepHook]);
+    ctx.register(fake);
+    await ctx.engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    await ctx.engine.sync();
+    const slot1Dir = join(workspaceDir, ".worktrees", "slot-1");
+    writeFileSync(join(slot1Dir, "keep.txt"), "precious", "utf8");
+
+    // Mark T-0001 completed
+    mkdirSync(join(workspaceDir, ".workbench", "tickets", "done"), { recursive: true });
+    renameSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001"), join(workspaceDir, ".workbench", "tickets", "done", "T-0001"));
+    await ctx.engine.handleWorktreeMerged({ ticketId: "T-0001" });
+
+    // Role mismatch on reuseFrom -> bind failure
+    createBacklogTicket(workspaceDir, "T-0002", { roleId: "worker.design", reuseFrom: "T-0001" });
+    const mismatchRes = await ctx.engine.sync();
+    expect(mismatchRes.failed.some((f) => f.phase === "bind" && f.ticketId === "T-0002" && f.message.includes("禁止跨角色复用"))).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0002"))).toBe(true);
+    rmSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0002"), { recursive: true, force: true });
+
+    // Notify failure during reuseWorkerSlot -> moves ticket back to backlog WITHOUT deleting pre-existing slot1Dir!
+    fake.send = async () => ({ accepted: false });
+    createBacklogTicket(workspaceDir, "T-0003", { roleId: "worker.dev", reuseFrom: "T-0001" });
+    const rollbackRes = await ctx.engine.sync();
+    expect(rollbackRes.failed.some((f) => f.phase === "notify" && f.ticketId === "T-0003")).toBe(true);
+    expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0003"))).toBe(true);
+    expect(existsSync(join(slot1Dir, "keep.txt"))).toBe(true);
+    expect(cleaned).toBe(0);
+  });
 });

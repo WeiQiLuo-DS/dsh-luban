@@ -230,7 +230,7 @@ function remoteCommanderBody(state, compact) {
   var fullUiUrl = resolveRemoteEndpointUrl(rc.mobileUiUrl, API + "/remote/ui", apiOrigin);
   var guideBase = resolveRemoteEndpointUrl(rc.guideEndpoint, API + "/remote/guide", apiOrigin);
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
-  var webhookVal = state.remoteWebhookDraft !== undefined ? state.remoteWebhookDraft : (rc.webhookUrl || "");
+  var webhookVal = (state.remoteWebhookDraft !== undefined && state.remoteWebhookDraft !== null) ? String(state.remoteWebhookDraft) : (rc.webhookUrl || "");
   var mc = state && state.mobileCompanion;
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
@@ -303,12 +303,21 @@ function remoteCommanderBody(state, compact) {
           h("input", {
             className: "wb-input", style: { flex: 1 }, "data-remote-webhook-input": "true",
             value: webhookVal, placeholder: "可选外部 Webhook 网址（如 https://...）",
-            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); }
+            onChange: function (e) { store.set({ remoteWebhookDraft: e && e.target ? e.target.value : "" }); }
           }),
+          webhookVal ? h("button", {
+            type: "button", className: "wb-btn", "data-remote-webhook-clear": "true", disabled: busy,
+            onClick: function () { store.set({ remoteWebhookDraft: "" }); }
+          }, "清空") : null,
           h("button", {
             type: "button", className: "wb-btn", "data-remote-webhook-save": "true", disabled: busy,
             onClick: function () {
-              remoteSaveConfig({ webhookUrl: webhookVal }, "已更新 Webhook 地址").then(function (r) { if (r) store.set({ remoteWebhookDraft: undefined }); });
+              var cleanHook = String(webhookVal || "").trim();
+              remoteSaveConfig({ webhookUrl: cleanHook }, cleanHook ? "已更新 Webhook 地址" : "已清空 Webhook 地址").then(function (r) {
+                if (!r) return;
+                var curRc = remoteStateOf(store.get());
+                store.set({ remoteWebhookDraft: cleanHook ? undefined : "", remoteCommander: Object.assign({}, curRc, { webhookUrl: cleanHook }) });
+              });
             }
           }, "保存"))) : null));
 }

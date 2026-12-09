@@ -149,14 +149,45 @@ export function startTicket(h: BoardHelpers, ticketId: string, actor = "worker")
   const id = assertTicketId(ticketId), found = h.mustFind(id);
   if (found.column === "in-progress") {
     const meta = h.readMeta(found.dir, id);
+    if (!meta.workerSessionId && !meta.slotId) {
+      h.emit("ticket.started", {
+        ticketId: id,
+        roleId: meta.roleId,
+        ...(meta.reuseFrom ? { reuseFrom: meta.reuseFrom } : {}),
+        ...(meta.urgent ? { urgent: true } : {}),
+        ...(meta.skipQa ? { skipQa: true } : {}),
+        ...(meta.tier ? { tier: meta.tier } : {}),
+        actor,
+        dir: found.dir,
+      });
+    }
     return { ...meta, column: "in-progress", dir: found.dir };
   }
   if (found.column !== "backlog") throw new Error(`工单 ${id} 当前位于 ${found.column}，无法开始施工`);
   const preMeta = h.readMeta(found.dir, id);
+  const deps = Array.isArray(preMeta.dependsOn) ? preMeta.dependsOn : [];
+  if (deps.length > 0) {
+    const unmet = deps.filter((d) => {
+      const doneDir = join(h.ticketsRoot, "done", d);
+      return !existsSync(doneDir) || !statSync(doneDir).isDirectory();
+    });
+    if (unmet.length > 0) {
+      throw new Error(`工单 ${id} 前置依赖尚未完成（${unmet.join(", ")}），无法开始施工`);
+    }
+  }
   if (preMeta.held) { delete preMeta.held; writeMetaAtomic(join(found.dir, "meta.json"), preMeta); }
   const dir = h.move(id, found.dir, "in-progress"), meta = h.readMeta(dir, id);
   h.log("start", id, actor, `开始施工 ${id}`, meta.roleId);
-  h.emit("ticket.started", { ticketId: id, roleId: meta.roleId, ...(meta.reuseFrom ? { reuseFrom: meta.reuseFrom } : {}) });
+  h.emit("ticket.started", {
+    ticketId: id,
+    roleId: meta.roleId,
+    ...(meta.reuseFrom ? { reuseFrom: meta.reuseFrom } : {}),
+    ...(meta.urgent ? { urgent: true } : {}),
+    ...(meta.skipQa ? { skipQa: true } : {}),
+    ...(meta.tier ? { tier: meta.tier } : {}),
+    actor,
+    dir,
+  });
   return { ...meta, column: "in-progress", dir };
 }
 

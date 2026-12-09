@@ -12,35 +12,11 @@ import { renderMobileRemoteHtml } from "./mobile-ui.ts";
 import { parseRemoteCommand, resolveOptionAnswer } from "./parser.ts";
 import { deliverOrAutoSpawnWish, runReincarnateCommand } from "./reincarnate.ts";
 import { maskToken, setWorkspacePaused } from "./store.ts";
+import { formatStructuredRemotePrompt, hasStructuredFields } from "./structured.ts";
 import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
 
 export type { RouterDeps } from "./auth.ts";
 export { buildPublicState, checkRemoteAccess, isLoopbackPeer, isPrivateOrLoopbackPeer, readBoardSnapshot } from "./auth.ts";
-
-function formatStructuredRemotePrompt(input: RemoteCommandInput): string {
-  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
-  const factLines = Array.isArray(input.facts)
-    ? input.facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2)
-    : input.facts && typeof input.facts === "object"
-      ? Object.entries(input.facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
-      : [];
-  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
-  const blocks: string[] = [];
-  if (input.taskId) blocks.push(`关联任务单号：${input.taskId}`);
-  if (quotes.length > 0) blocks.push(`【机主原话】\n${quotes.map((q) => `> ${q}`).join("\n")}`);
-  else if (input.text.trim()) blocks.push(`【机主原话】\n> ${input.text.trim()}`);
-  if (factLines.length > 0) blocks.push(`【现场事实】\n${factLines.join("\n")}`);
-  if (rawDraft) blocks.push(`【端侧参考草稿】\n${rawDraft}`);
-  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) blocks.push(`【补充说明】\n${input.text.trim()}`);
-  return blocks.join("\n\n").trim() || input.text.trim();
-}
-
-function hasStructuredFields(input: RemoteCommandInput): boolean {
-  return Boolean(
-    input.escalateToMainBrain || input.directWorker || input.roleId || (input.tier && input.tier !== "auto") ||
-    input.contextMode || input.facts !== undefined || input.ownerQuotes !== undefined || input.l1Draft !== undefined,
-  );
-}
 
 export async function executeRemoteCommand(input: RemoteCommandInput, deps: RouterDeps): Promise<RemoteCommandResult> {
   const idKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
@@ -121,14 +97,37 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
     } else if (parsed.kind === "ticket") {
       try {
         const title = clipText(parsed.text, 28) || "手机新增任务";
-        const created = (await callTool("wb_ticket", { action: "quick", title, goal: parsed.text })) as Record<string, unknown>;
+        const urgent = parsed.urgent === true;
+        const created = (await callTool("wb_ticket", {
+          action: "quick",
+          title,
+          goal: parsed.text,
+          ...(urgent ? { urgent: true } : {}),
+        })) as Record<string, unknown>;
         const tid = String(created?.ticketId || "");
         result = {
           ok: true, mode: "local", action: "ticket", data: created,
-          reply: snap.paused ? `📝 已记入暂存队列（${tid || title}），等你发「继续」就会立刻安排 AI 开始做。` : `🚀 已新建任务 ${tid ? `（${tid}）` : ""} 并送入执行队列！做好或验收时会提醒你。`,
+          reply: snap.paused
+            ? `📝 已记入暂存队列（${tid || title}），等你发「继续」就会立刻安排 AI 开始做。`
+            : `${urgent ? "⚡ 已加急派单" : "🚀 已新建任务"} ${tid ? `（${tid}）` : ""} 并送入执行队列！${urgent ? "（豁免峰谷限流）" : "做好或验收时会提醒你。"}`,
         };
       } catch (err) {
         result = { ok: false, mode: "local", action: "ticket", reply: `记任务失败：${err instanceof Error ? err.message : String(err)}` };
+      }
+    } else if (parsed.kind === "draft") {
+      try {
+        const drafted = (await callTool("wb_plan", {
+          action: "draft",
+          text: parsed.text,
+          summary: parsed.text,
+          topic: "mobile-idea",
+        })) as Record<string, unknown>;
+        result = {
+          ok: true, mode: "local", action: "draft", data: drafted,
+          reply: `💡 已记入桌面端「蓝图草稿箱」（${clipText(parsed.text, 36)}），可在蓝图面板随时收录或派单。`,
+        };
+      } catch (err) {
+        result = { ok: false, mode: "local", action: "draft", reply: `记草稿失败：${err instanceof Error ? err.message : String(err)}` };
       }
     } else if (parsed.kind === "reply") {
       if (snap.questions.length === 0) {
@@ -209,7 +208,7 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     sendJson(ctx.res as ResLike, 200, {
       ok: true,
       ...pub,
-      ...(events !== undefined ? { events } : {}),
+      ...(events !== undefined ? { events, timeline: events } : {}),
       board: readBoardSnapshot(chassis, deps.workspaceDir),
     });
   }));

@@ -76,6 +76,12 @@ function isDockedHidden(state, id) {
   return !vis[id];
 }
 
+function showDockTabBar(state, id, dockedList) {
+  if (!dockedList || dockedList.length < 2) return false;
+  if (state && state.dockSplit) return id === activeDockPanelId(state);
+  return true;
+}
+
 function selectDockTab(id) {
   var cur = store.get();
   if (!cur.panels[id]) return;

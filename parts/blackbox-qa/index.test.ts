@@ -453,4 +453,59 @@ describe("blackboxQaPart / wb_review", () => {
     expect(existsSync(source)).toBe(false);
     expect(existsSync(join(dir, ".workbench", "tickets", "done", "w7-default", "review.md"))).toBe(true);
   });
+
+  it("moves ticket to done/ BEFORE finalizeHooks emit completion signal and preserves lesson on merge conflict", async () => {
+    const dir = makeTemp();
+    const ticketsRoot = join(dir, ".workbench", "tickets");
+    const source = makeTicket(ticketsRoot, "w7-order");
+    const timelineFile = join(dir, ".workbench", "timeline.jsonl");
+    const timeline = new TimelineStore(timelineFile);
+    let doneExistsDuringFinalize = false;
+
+    const passed = await submitBlackboxReview({
+      ticketsRoot,
+      workspaceDir: dir,
+      timeline,
+      emit: () => {},
+      ticketId: "w7-order",
+      verdict: "pass",
+      report: "真机全部通过。",
+      finalizeHooks: [
+        async () => {
+          doneExistsDuringFinalize = existsSync(join(ticketsRoot, "done", "w7-order"));
+          return { ok: true, merged: true };
+        },
+      ],
+    });
+    expect(passed.moved).toBe(true);
+    expect(doneExistsDuringFinalize).toBe(true);
+    expect(existsSync(source)).toBe(false);
+
+    // Conflict rollback: keeps ticket in in-review/ with verdict: blocked (not pass) and preserves lesson
+    const conflictSource = makeTicket(ticketsRoot, "w7-conflict-lesson");
+    const emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const blocked = await submitBlackboxReview({
+      ticketsRoot,
+      workspaceDir: dir,
+      timeline,
+      emit: (event, payload) => emitted.push({ event, payload: payload as Record<string, unknown> }),
+      ticketId: "w7-conflict-lesson",
+      verdict: "pass",
+      report: "核心流程通过但合并冲突。",
+      lesson: "并行修改同一文件前先同步拆分。",
+      finalizeHooks: [
+        async () => ({ ok: false, conflict: true, detail: "CONFLICT in src/index.ts" }),
+      ],
+    });
+
+    expect(blocked.moved).toBe(false);
+    expect(blocked.verdict).toBe("blocked");
+    expect(blocked.conflict).toBe(true);
+    expect(existsSync(conflictSource)).toBe(true);
+    expect(existsSync(join(ticketsRoot, "done", "w7-conflict-lesson"))).toBe(false);
+    expect(parseReviewMarkdown(readFileSync(join(conflictSource, "review.md"), "utf8")).verdict).toBe("blocked");
+    expect(blocked.lessonEvent?.summary).toBe("并行修改同一文件前先同步拆分。");
+    expect(emitted[0].payload.conflict).toBe(true);
+    expect((emitted[0].payload.lessonEvent as TimelineEvent)?.summary).toBe("并行修改同一文件前先同步拆分。");
+  });
 });

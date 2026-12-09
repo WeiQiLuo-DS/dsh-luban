@@ -810,10 +810,9 @@
         setTimeout(function () {
           var fr = document.querySelector("iframe.wb-preview-frame");
           if (fr) {
-            fr.removeAttribute("sandbox");
             fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
-              + '<h3 style="margin:0 0 8px">报表导出预览 v1（同源沙盘）</h3>'
-              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已移除 CSP sandbox 限制，父页面全息光标可直接穿透定位沙盘元素。</p>'
+              + '<h3 style="margin:0 0 8px">报表导出预览 v1（真·同源沙盘）</h3>'
+              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已启用 <code>allow-same-origin</code>，全息光标可直接穿透定位沙盘内部 DOM 与截图产物。</p>'
               + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
               + '</body></html>';
             fr.onload = function () {
@@ -867,84 +866,128 @@
         clearDemoTimers();
         if (typeof int.stopFleetDemo === "function") int.stopFleetDemo();
         setActiveTab("split");
-        int.closePanel("activity-stream");
-        int.openPanel("blueprint", { pinned: true });
-        int.openPanel("task-board", { pinned: true });
-        int.store.set({ dockSplit: window.innerWidth >= 768, activeDockId: "blueprint", fleetRehearsing: true });
-        var t0 = Date.now();
-        var hasErrand = Boolean(mockState.mobileCompanion);
-        var cursors0 = {
-          coordinator: {
-            agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-            badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
-            intent: "同时聚焦 T-0001 拆解边界（扇形防叠）", click: true, seenAt: t0
-          },
-          "worker.dev": {
-            agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
-            badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
-            intent: "隔离工位并行施工（半圆展开）", click: true, seenAt: t0
-          }
+        if (!mockState.tickets.columns.inProgress.some(function (t) { return t.ticketId === "T-0005"; })) {
+          mockState.tickets.columns.inProgress.push({
+            ticketId: "T-0005", nodeId: "sec-3", title: "急单：修复移动端导出 BOM 编码", roleId: "worker.errand", urgent: true, skipQa: true, column: "inProgress"
+          });
+        }
+        if (!mockState.blueprint.scratchpad.some(function (d) { return d.id === "d-mob-1"; })) {
+          mockState.blueprint.scratchpad.push({
+            id: "d-mob-1", topic: "sec-3", summary: "草稿：移动端截图标注导出按钮间距微调 + 补齐 UTF-8 BOM", recordedAt: new Date().toISOString()
+          });
+        }
+        mockState.sessionActivity["demo-qa-1"] = {
+          sessionId: "demo-qa-1", roleId: "qa.blackbox", ticketId: "T-0001",
+          activeTool: { name: "wb_review", summary: "同源沙盘压测", startedAt: new Date().toISOString() },
+          turnState: "running", updatedAt: new Date().toISOString()
         };
-        if (hasErrand) {
-          cursors0["worker.errand"] = {
-            agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
-            badgeNo: "#04", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_mobile", phase: "execution",
-            intent: "协同核对字段规范（半圆展开）", click: true, seenAt: t0
-          };
-        } else {
-          cursors0["qa.blackbox"] = {
-            agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-            badgeNo: "#03", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_review", phase: "review",
-            intent: "预设验收基线（半圆展开）", click: true, seenAt: t0
+        mockState.sessionActivity["demo-errand-1"] = {
+          sessionId: "demo-errand-1", roleId: "worker.errand", ticketId: "T-0005",
+          activeTool: { name: "wb_mobile", summary: "手机截图入沙盘", startedAt: new Date().toISOString() },
+          turnState: "running", updatedAt: new Date().toISOString()
+        };
+        int.openPanel("blueprint", { pinned: true });
+        int.openPanel("activity-stream", { pinned: true });
+        int.openPanel("prototype-preview", { pinned: true });
+        int.openPanel("task-board", { pinned: true });
+        int.store.set({
+          dockSplit: window.innerWidth >= 768,
+          activeDockId: "prototype-preview",
+          fleetRehearsing: true,
+          tickets: mockState.tickets.columns.backlog.concat(mockState.tickets.columns.inProgress, mockState.tickets.columns.inReview, mockState.tickets.columns.done),
+          blueprint: Object.assign({}, mockState.blueprint),
+          sessionActivity: Object.assign({}, mockState.sessionActivity)
+        });
+        function buildRehearsalCursors(now) {
+          return {
+            coordinator: {
+              agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
+              badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
+              intent: "拆解急单与工单切片（扇形微漂移）", click: true, seenAt: now
+            },
+            "worker.dev": {
+              agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
+              badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
+              intent: "隔离工作树流式施工（有机呼吸）", click: true, seenAt: now
+            },
+            "worker.research": {
+              agentId: "worker.research", roleName: "科研分析", roleId: "worker.research", color: "#14c9c9",
+              badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_python", phase: "execution",
+              intent: "常驻 Python 生成趋势图", click: false, seenAt: now
+            },
+            "qa.blackbox": {
+              agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+              badgeNo: "#04", selector: "#demo-export-btn", anchorId: "preview", ticketId: "T-0002", action: "wb_review", phase: "review",
+              intent: "穿透同源沙盘核验导出按钮", click: true, seenAt: now
+            },
+            "worker.errand": {
+              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
+              badgeNo: "#05", selector: "#demo-mobile-shot", anchorId: "ticket:T-0005", ticketId: "T-0005", action: "wb_mobile", phase: "execution",
+              intent: "手机截图直投同源沙盘（急单免QA）", click: true, seenAt: now
+            },
+            "worker.audit": {
+              agentId: "worker.audit", roleName: "移动端巡检", roleId: "worker.audit", color: "#ec4899",
+              badgeNo: "#06", anchorId: "panel:activity-stream", action: "wb_sync", phase: "presence",
+              intent: "校验远控双向脉冲与草稿队列", click: false, seenAt: now
+            }
           };
         }
-        int.store.set({ cursors: cursors0 });
-        function pushRehearsalSync(actor, to, topic, summary, dataObj) {
+        int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
+        setTimeout(function () {
+          var fr = document.querySelector("iframe.wb-preview-frame");
+          if (fr) {
+            fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:12px;background:#f8fafc;color:#0f172a;display:grid;gap:10px">'
+              + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
+              + '<strong style="font-size:13px">🏔 同源沙盘 · 报表导出 & 手机截图回传</strong>'
+              + '<button id="demo-export-btn" style="padding:6px 12px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:11.5px;cursor:pointer">导出趋势报表 CSV</button>'
+              + '</div>'
+              + '<div id="demo-mobile-shot" style="border:1px solid #cbd5e1;border-radius:10px;padding:10px;background:#fff;display:flex;align-items:center;gap:10px">'
+              + '<svg width="54" height="82" viewBox="0 0 54 82"><rect x="2" y="2" width="50" height="78" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/><rect x="8" y="12" width="38" height="20" rx="4" fill="#1e293b"/><path d="M12 26 L22 18 L31 23 L42 14" stroke="#34d399" stroke-width="2" fill="none"/><rect x="8" y="38" width="38" height="8" rx="3" fill="#3370ff"/><rect x="8" y="52" width="28" height="6" rx="3" fill="#475569"/></svg>'
+              + '<div style="font-size:11.5px;line-height:1.5"><b>📱 手机截图已直投沙盘</b><div style="color:#475569">来源：<code>急单：</code> / <code>草稿：</code> 远控指令<br/>状态：允许同源 DOM 光标穿透标注</div></div>'
+              + '</div></body></html>';
+            fr.onload = function () {
+              int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
+            };
+          }
+        }, 70);
+        function pushRehearsalSync(evName, actor, to, topic, summary, dataObj) {
           var ev = {
             id: "tl-reh-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
             seq: mockState.timelineTail.length + 1, kind: "sync", topic: topic,
             actor: actor, to: to, summary: summary, data: dataObj || {}, recordedAt: new Date().toISOString()
           };
           mockState.timelineTail.push(ev);
-          int.store.ingest(Object.assign({ event: "agent.sync" }, ev));
+          int.store.ingest(Object.assign({ event: evName || "agent.sync" }, ev));
         }
-        pushRehearsalSync("worker.dev", "@T-0002", "schema-sync",
-          "Worker-1 已对齐 CSV 分块流式 API Schema（row/code/detail），@T-0002 可直接消费生成趋势图。",
+        pushRehearsalSync("remote.updated", "human", "@coordinator", "remote.updated",
+          "📱 远控端下发：急单：修复移动端导出 BOM 编码 + 草稿：按钮间距微调",
+          { direction: "inbound", ticketId: "T-0005" });
+        pushRehearsalSync("ticket.dispatched", "coordinator", "@T-0001", "ticket.dispatched",
+          "🧭 主控派发 T-0001 与急单 T-0005 至隔离工作树",
+          { ticketId: "T-0001", roleId: "coordinator" });
+        pushRehearsalSync("agent.sync", "worker.dev", "@T-0002", "schema-sync",
+          "Worker-1 已对齐 CSV 分块流式 Schema，@T-0002 可直接消费出图。",
           { ticketId: "T-0001", roleId: "worker.dev" });
         demoTimers.push(setTimeout(function () {
-          var t1 = Date.now();
-          var cursors1 = {
-            coordinator: {
-              agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-              badgeNo: "#01", anchorId: "node:sec-2", nodeId: "sec-2", action: "wb_plan", phase: "intent",
-              intent: "巡检蓝图 1.2 并响应 @T-0002 决策请求", click: true, seenAt: t1
-            },
-            "qa.blackbox": {
-              agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-              badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_review", phase: "review",
-              intent: "实测产物并对照蓝图", click: true, seenAt: t1
-            }
-          };
-          if (hasErrand) {
-            cursors1["worker.errand"] = {
-              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
-              badgeNo: "#04", anchorId: "ticket:T-0004", ticketId: "T-0004", nodeId: "sec-2", action: "wb_mobile", phase: "execution",
-              intent: "操控移动副屏采回对比结论（免QA直结）", click: true, seenAt: t1
-            };
-          }
-          int.store.set({ cursors: cursors1 });
-          pushRehearsalSync("worker.research", "@coordinator", "need-decision",
-            "Worker-2 请示：趋势图导出分辨率默认 1080p 轻量预览还是 4K 高清打印？",
-            { ticketId: "T-0002", roleId: "worker.research", needDecision: true, options: ["1080p 轻量", "4K 高清"] });
-        }, 1450));
+          int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
+          pushRehearsalSync("agent.sync", "human", "@qa.blackbox", "dialogue.chat",
+            "📱 人类 -> 🔍 QA：请穿透同源沙盘核验导出按钮与手机回传截图",
+            { fromRole: "human", ticketId: "T-0002" });
+          pushRehearsalSync("mobile.updated", "qa.blackbox", "human", "mobile.updated",
+            "🔍 QA -> 📱 远控端：同源沙盘压测通过，趋势图与截图定位一致",
+            { direction: "outbound", roleId: "qa.blackbox", ticketId: "T-0002" });
+        }, 950));
         demoTimers.push(setTimeout(function () {
-          pushRehearsalSync("coordinator", "@T-0002", "dialogue.reply",
-            "主控已拍板批准「1080p 轻量」为默认导出，附 --hd 参数支持 4K，已推送回 @T-0002 继续施工。",
-            { ticketId: "T-0002", roleId: "coordinator", isReply: true });
-          pushRehearsalSync("qa.blackbox", "@T-0001", "qa-feedback",
-            "黑盒 QA 已完成 100MB CSV 边界压测，仅需补一条 --encoding 参数提示即可合入！",
+          pushRehearsalSync("qa.reviewed", "qa.blackbox", "@T-0001", "qa.reviewed",
+            "🔍 黑盒 QA 完成 100MB CSV 边界验真，准备合入交付",
             { ticketId: "T-0001", roleId: "qa.blackbox" });
-        }, 2500));
+          pushRehearsalSync("remote.notify", "coordinator", "human", "remote.notify",
+            "🧭 主控 -> 📱 远控端：6 路蜂群协同与截图沙盘已就绪，请审阅定稿",
+            { direction: "outbound", roleId: "coordinator" });
+          pushRehearsalSync("mobile.updated", "worker.errand", "human", "mobile.updated",
+            "🏃 外勤 -> 📱 远控端：急单 T-0005 已免 QA 直结并同步截图回执",
+            { direction: "outbound", roleId: "worker.errand", ticketId: "T-0005" });
+        }, 1900));
         demoTimers.push(setTimeout(function () {
           int.store.set({ fleetRehearsing: false });
         }, 3600));

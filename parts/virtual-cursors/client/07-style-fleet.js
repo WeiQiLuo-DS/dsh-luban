@@ -45,6 +45,9 @@ var CSS_FLEET = [
   ".wb-neural-tether{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:6 5;animation:wb-dash-flow .9s linear infinite}",
   ".wb-neural-hub{fill:none;stroke-width:1.4;stroke-dasharray:4 5;opacity:.45;animation:wb-dash-flow 1.4s linear infinite}",
   ".wb-neural-comet{fill:none;stroke-width:2.5;stroke-linecap:round;stroke-dasharray:48 160;animation:wb-comet-fade 1.15s ease-out forwards}",
+  ".wb-beam-pulse-arc{fill:none;stroke-width:2;stroke-opacity:.42;stroke-dasharray:5 5;animation:wb-dash-flow .7s linear infinite}",
+  ".wb-beam-pulse-glow{filter:blur(2px);pointer-events:none}",
+  ".wb-beam-pulse-dot{filter:drop-shadow(0 0 6px currentColor);pointer-events:none}",
   "@keyframes wb-comet-fade{0%{opacity:.95;stroke-dashoffset:48}100%{opacity:0;stroke-dashoffset:-90}}",
   /* Holographic Tactical Virtual Cursors 2.0 */
   ".wb-cursor-halo{border-radius:11px;animation:wb-halo-pulse 1.9s ease-in-out infinite}",

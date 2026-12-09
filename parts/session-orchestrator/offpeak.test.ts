@@ -220,4 +220,23 @@ describe("role-aware live real-time off-peak gate", () => {
     gate.dispose();
     orch.dispose();
   });
+
+  it("evaluates overnight cross-midnight weekday windows accurately (e.g. Friday 22:00 -> Saturday 00:15)", () => {
+    const baseSched = parseDeepSeekPricingHtml(SAMPLE_HTML, "https://ds", "2026-12-09T00:00:00Z")!;
+    const overnightSched = {
+      ...baseSched,
+      windows: [{ startMin: 22 * 60, endMin: 2 * 60, label: "22:00-02:00" }],
+    };
+    const cal = parseHolidayPayload(SAMPLE_HOLIDAY, 2026, "https://cal", "2026-12-09T00:00:00Z")!;
+    const cache: OffPeakLiveCache = { fetchedAt: "2026-12-09T00:00:00Z", schedules: [overnightSched], holidaysByYear: { "2026": cal }, errors: [] };
+    const cfg = { mode: "new-only" as const, checkpointMinutes: 5, stopMinutes: 1, startBufferSec: 5 };
+    const ds = { provider: "deepseek-account", model: "deepseek-flash" };
+
+    // Friday 2026-12-11 22:30 -> peak; Saturday 2026-12-12 00:15 (trailing Friday window) -> peak;
+    // Saturday 2026-12-12 02:01 -> offpeak; Monday 2026-12-14 00:15 (trailing Sunday) -> offpeak!
+    expect(evaluateRoleGate(Date.parse("2026-12-11T22:30:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "peak", canDispatch: false });
+    expect(evaluateRoleGate(Date.parse("2026-12-12T00:15:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "peak", canDispatch: false });
+    expect(evaluateRoleGate(Date.parse("2026-12-12T02:01:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "offpeak", canDispatch: true });
+    expect(evaluateRoleGate(Date.parse("2026-12-14T00:15:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "offpeak", canDispatch: true });
+  });
 });

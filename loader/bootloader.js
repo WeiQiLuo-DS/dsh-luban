@@ -18,8 +18,10 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   let swapRev = 0;
   let inFlight = 0;
   let swapping = false;
+  let stopped = false;
   let pendingSwaps = 0;
   let startPromise = null;
+  let startInFlight = null;
   const drainWaiters = [];
   const callQueue = [];
   const webServers = new Set();
@@ -27,7 +29,13 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   let swapQueue = Promise.resolve();
 
   const readPointer = () => {
-    if (existsSync(activeFile)) return JSON.parse(readFileSync(activeFile, "utf8"));
+    if (existsSync(activeFile)) {
+      try {
+        return JSON.parse(readFileSync(activeFile, "utf8"));
+      } catch {
+        return { current: null, prev: null };
+      }
+    }
     if (existsSync(join(distDir, "kernel.mjs"))) return { current: "kernel.mjs", prev: null };
     return { current: null, prev: null };
   };
@@ -83,9 +91,16 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
       const prevController = currentController;
       const prevPath = currentPath;
       let prevDisposed = false;
+      let loaded = null;
       try {
         // Boot replacement first so getKernel() never exposes a dead kernel mid-swap.
-        const loaded = await loadBundle(targetBundlePath);
+        loaded = await loadBundle(targetBundlePath);
+        if (stopped) {
+          try { loaded.controller.abort(); } catch { /* ignore */ }
+          try { await loaded.kernel?.dispose?.(); } catch { /* ignore */ }
+          loaded = null;
+          return { ok: false, rolledBack: false, active: currentPath, error: "Bootloader stopped during swap" };
+        }
         if (prevController) prevController.abort();
         if (prevKernel) {
           prevDisposed = true;
@@ -94,6 +109,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
         currentKernel = loaded.kernel;
         currentController = loaded.controller;
         currentPath = targetBundlePath;
+        loaded = null;
         bindWebServers(currentKernel);
         const existingPtr = readPointer();
         const nextPrev = prevPath && prevPath !== targetBundlePath ? prevPath : (existingPtr.prev ?? null);
@@ -101,6 +117,11 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
         if (onKernelReady) onKernelReady(currentKernel);
         return { ok: true, rolledBack: false, active: currentPath };
       } catch (err) {
+        if (loaded) {
+          try { loaded.controller.abort(); } catch { /* ignore */ }
+          try { await loaded.kernel?.dispose?.(); } catch { /* ignore */ }
+          loaded = null;
+        }
         let rolledBack = false;
         if (!prevDisposed && prevKernel) {
           currentKernel = prevKernel;
@@ -108,7 +129,11 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
           currentPath = prevPath;
           rolledBack = Boolean(prevPath);
         } else {
-          const candidates = [prevPath, readPointer().prev].filter((v, i, a) => typeof v === "string" && v && a.indexOf(v) === i);
+          let ptrPrev = null;
+          try { ptrPrev = readPointer().prev; } catch { /* ignore */ }
+          const candidates = [prevPath, ptrPrev, "kernel.mjs"]
+            .filter((v, i, a) => typeof v === "string" && v && a.indexOf(v) === i)
+            .filter((v) => existsSync(resolve(distDir, v)));
           for (const fallback of candidates) {
             try {
               const restored = await loadBundle(fallback);
@@ -145,10 +170,15 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   }
 
   async function start() {
+    if (startInFlight) return startInFlight;
     const ptr = readPointer();
     if (!ptr.current) throw new Error(`No active kernel pointer in ${activeFile}（未检测到构建内核，请先在插件目录运行 npm install && npm run build）`);
-    startPromise = swapTo(ptr.current);
-    return startPromise;
+    stopped = false;
+    startInFlight = swapTo(ptr.current).finally(() => {
+      startInFlight = null;
+    });
+    startPromise = startInFlight;
+    return startInFlight;
   }
 
   async function callTool(toolName, args, callCtx) {
@@ -187,8 +217,10 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
     getKernel: () => currentKernel,
     getActivePath: () => currentPath,
     async stop() {
+      stopped = true;
       swapping = true;
       await drainInFlight();
+      await swapQueue.catch(() => {});
       for (const d of bridgeDisposers) {
         try { d(); } catch { /* ignore */ }
       }

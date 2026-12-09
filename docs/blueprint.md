@@ -168,7 +168,7 @@ flowchart LR
 | `wb_plan` | `blueprint-board` | 主控 | 大工程设计真值：`draft`（草稿本）、`commit`（三面定稿蓝图）、`preview`（原型版本登记与定稿） |
 | `wb_ticket` | `blueprint-board` | 主控 | `quick`（1 步轻量快单）、`dispatch`（蓝图零转述派单）、`start`、`rework`、`intervene`（实时干预）、`snapshot` |
 | `wb_sync` | `temporal-pulse` | 主控 / 执行 / QA | 定向（`@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human`）或 `@all` 广播，支持 `ticketId`/`urgent`/`needDecision`/`options`，空闲自动唤醒、忙碌退避 `<sync-pulse>` |
-| `wb_vault` | `knowledge-vault` | 主控 / 执行 | 检索与沉淀纯文本记忆（`USER.md` / `wiki/*.md` / 本地科研文档 Node 24 FTS5） |
+| `wb_vault` | `knowledge-vault` | 主控 / 执行 / QA | 双账本纯文本知识库（长期 `USER.md`/`wiki`/按工作区隔离的 `journal.jsonl` + `mtime` 增量 FTS5 自动重建 + `ttlHours` 短期临时便签） |
 | `wb_submit` | `blueprint-board` | 执行 | 执行代理唯一交卷出口：写黑盒 `usage-guide.md` 移入 `in-review/` 并懒唤醒 QA |
 | `wb_review` | `blackbox-qa` | QA | QA 唯一验收出口：2 行机读头 + 完整黑盒体验长文（硬拦 `missingBlocks` / 自建考场 / 替身签 `pass`） |
 | `wb_python` | `python-runtime` | 执行 / 主控 | `Mei` 范式持久 Python 3（跨轮留变量、`show_image` 看图、>16 KiB 自动溢写） |
@@ -177,7 +177,7 @@ flowchart LR
 
 1. **挂载即连 SSE + 全量事件监听**：`Overlay` 挂载时立即建立 `EventSource(/events)` 并监听真实状态事件（`surface.changed`、`agent.cursor`、`agent.sync`、`ticket.intervene`、`qa.reviewed`、`mobile.updated`、`session.bound`、`session.spawned`、`session.failed`；**已正式移除 `ticket.draft.field` 假打字动画**），确保主控调 `wb_surface` 无需先点胶囊即可即时弹窗、`rendered: true`。
 2. **4 块浮窗直连磁盘真值（0 空壳）与纯净 `/preview` 同源沙盘**：
-   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 同源内嵌 `<iframe src="/api/workbench-v2/preview?...">`；`/preview` 仅拦截 `.env` / `.git` / `.workbench` 敏感路径与目录穿越（`403`），不注入 `CSP: sandbox` 或额外 `postMessage` 探针脚本，保留自由完整的同源交互体验；本地桥接路由保持回环 + 同源校验，取消 `X-Workbench-*` 前置自定义 Header 门槛；
+   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 真同源内嵌 `<iframe src="/api/workbench-v2/preview?...">`（含 `<video>` `.mp4` `206` Range 流式播放）；`/preview` 仅拦截 `.env` / `.git` / `.workbench` 敏感路径与目录穿越（`403`），不注入 `CSP: sandbox` 或额外探针脚本，原生支持 ES Modules、`localStorage` 与 iframe 内虚拟光标落点；本地桥接路由保持回环 + 同源校验，取消 `X-Workbench-*` 前置自定义 Header 门槛；
    - **蓝图与草稿本**：读取 `state.blueprint.nodes`（展示三面原文）与 `state.blueprint.scratchpad`；
    - **任务看板**：读取 `state.tickets` 四列真值（支持 `RoleProvider.skipQa` / `skipQa: true` 免 QA 快速结单直入 `done/`），点选工单后点「发送」直接调真实 `POST /api/workbench-v2/tool`（`wb_ticket.intervene`），同步写 `ticket.md` 并 `steer` 在跑的 Worker；
    - **实时事件流**：首次打开即加载 `state.timelineTail`，随后实时追加 SSE 推送事件。
@@ -206,7 +206,8 @@ flowchart LR
 
 内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im` 与开放 Webhook（支持公网及局域网/私网地址，不再做 SSRF 误拦）极简底座；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需热插拔：
 
-- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载 `:8952` 网关、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环；同时内置 **`:8953` + UDP `:8954` 免防火墙反向伴侣协议**（`POST /remote/mobile/{discover,pair}` 主动探测局域网手机并反向轮询/直连 `/companion/{ping,pair,exec,outbox,inbox}`），`:8952` 监听端口通过全局 `LOCK_KEY` 在热重载期间先释放旧锁再接管，彻底避免 `EADDRINUSE`。
+- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载**多工作区共享 `:8952` 多租户网关**（`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `coordinator` / `worker` / `qa` 全开放的 `wb_mobile` 工具**（支持 `registerPreview`）与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环（手机实拍直接推送进原型沙盘并唤醒工单）；同时内置 **`:8953` + UDP `:8954` 免防火墙反向伴侣协议**（`POST /remote/mobile/{discover,pair}` 主动探测局域网手机并反向轮询/直连 `/companion/{ping,pair,exec,outbox,inbox}`），`:8952` 监听端口通过全局 `HUB_KEY` 在热重载期间平滑移交，彻底避免 `EADDRINUSE`；`remote-commander` 原生支持 `急单：xxx`（豁免峰谷限流）、`草稿：xxx`（直落蓝图草稿本）与 `GET /remote/state?sinceSeq=<n>` 增量事件流。
+- **双账本 `wb_vault`、KV Cache 零锁死与强模型慢回合通道**：`knowledge-vault` 支持 `ttlHours` 短期便签（不污染冻结 `USER.md`）、`mtime` 增量 FTS5 自动重建与按工作区隔离的 `qa.reviewed` 教训；`loader/index.js` 首轮预热竞态不再永久锁死 `""` 空缓存；`session-orchestrator` 默认并发 `maxConcurrentWorkers: 4`、`turnTimeoutMs` 与 `spawnTimeoutMs`（15s）解耦，并支持 ACP `driver.stop()` 与全宿主多工作区空闲静默重启；前端在场光标叠加 `Micro-drift` 与双向能量光束脉冲。
 - **透明动作表盘与确定性终态回执（`core/session-activity.ts` + `turn-receipt.ts` + `slot-recycle.ts`）**：
   - **`SessionActivityTracker`（`core/session-activity.ts`）**：结合工具起止钩子与宿主 `getHostSessionTurnState` 实时投影 `/state.sessionActivity` 并广播 `session.activity` SSE；当执行代理停轮却未调用 `wb_submit` 且无待裁决提问时，标出 `turnState: "idle_unsubmitted"`（星图/气泡亮起 `⏸️ 已停轮次·未交单`）。
   - **确定性终态回执（`coordinator-wake.ts` + `parts/session-orchestrator/turn-receipt.ts`）**：不加超时断头台；Worker 失败时 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实唤醒主控，`checkWorkerUnsubmittedIdle` 核对 4 项确定性事实后唤醒主控。

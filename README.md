@@ -104,8 +104,8 @@ node scripts/curate-showcase.mjs             # 本机绝对路径 → <workspace
 - **第 1 层 · `🕸️ 编队星图`**：实时事件流内置 1:1 像素级自适应深空星图，直观呈现「人类/远控 → 主控编排 → 执行/科研 → 黑盒 QA → 沙盘/合入」全链路状态，支持 **`✨ 演练流转`** 零 Token 走位预演，看板顶部同步附带紧凑迷你星图条。
 - **第 2 层 · 跨面板神经关联光束**：蓝图章节与看板工单、主控与执行代理之间实时绘制贝塞尔能量连线与脉冲粒子。
 - **第 3 层 · 自由同源 `/preview` 沙盘与多光标半圆扇形编队**：
-  - **自由同源 `/preview` 原型沙盘**：`/preview` 仅对 `.env`/`.git`/`.workbench` 等敏感路径与目录穿越返回 `403`，**移除强加的 `CSP: sandbox` 与探针注入**——原生支持加载外链 CDN 脚本、同源 `iframe.contentDocument` 直读 DOM 与无障碍点选；本地桥接路由保留回环 + 同源保护，**取消多余 `X-Workbench-*` 自定义头门槛**，本机一行 `curl` 即可直接调 `/state` 或 `/tool`。
-  - **全息战术光标 2.0 & 半圆扇形防叠编队**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，点击铭牌即可**原地插话**；当多把光标聚集在同一目标附近（间距 `< 28px`）时，由 `applyCursorFlocking` 自动按**半圆扇形防叠展开**，不再叠成一团。
+  - **真同源 `/preview` 原型沙盘**：`/preview` 仅对 `.env`/`.git`/`.workbench` 等敏感路径与目录穿越返回 `403`，**不注 `CSP: sandbox` 与探针脚本**——原生支持外链 CDN、**ES Modules**、**`localStorage`**、**`.mp4` `206` Range 流式拖动**、父页直读 DOM 以及**沙盘 iframe 内虚拟光标落点**；本地桥接路由保留回环 + 同源保护，**取消多余 `X-Workbench-*` 自定义头门槛**，本机一行 `curl` 即可直接调 `/state` 或 `/tool`。
+  - **全息战术光标 2.0 & `Micro-drift` / 双向光束 / 半圆扇形编队**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，在场光标叠加 **`Micro-drift` 微漂移**与**双向能量光束脉冲**（默认并发 `maxConcurrentWorkers: 4`），点击铭牌即可**原地插话**；多光标聚集（间距 `< 28px`）时由 `applyCursorFlocking` 按**半圆扇形防叠展开**。
 
 ## 二、新手与进阶教程：快单、谷价省钱、热插拔扩展与主控转生
 
@@ -143,20 +143,22 @@ wb_ticket  action: "quick"
    - **`全守卫跨谷续跑（checkpoint）`**：峰前 `5 分钟` 自动向运行中 Worker 推送存档提醒把进度写入 `ticket.md`、`1 分钟` 避开合入安全停机，下个谷价到来时自动从原工作树槽位 `reuseFrom` 无损续跑。
 3. **不卡主控与急单豁免**：只拦配置了分时计价模型（如 `deepseek*`）的 Worker；外部 ACP 主控、黑盒 QA 与原型沟通白天照常推进；看板待派卡片随时可点 **「⚡ 急单」** 单单立即放行。
 
-### 4. `♻️ 主控转生`（上下文撑长不降智、不断链）
+### 4. `♻️ 主控转生`、`wb_vault` 双账本记忆与 KV Cache 零锁死保护
 
-长会话对话变慢或上下文变重时，可在设置页点击 **「♻️ 主控转生」**、直接在对话/手机端发送 **「主控转生」**（或跑 `node scripts/wb.mjs reincarnate`）：工作台会自动新建一个干净的主控会话，并从磁盘自动注入 `blueprint.json`、工单队列与知识库摘要，桌面端收到 `coordinator.reincarnated` 后自动跟跳，零记忆丢失继续协作。
+- **`♻️ 主控转生`**：长会话对话变慢或上下文变重时，可在设置页点击 **「♻️ 主控转生」**、直接在对话/手机端发送 **「主控转生」**（或跑 `node scripts/wb.mjs reincarnate`）：工作台会自动新建一个干净的主控会话，并从磁盘自动注入 `blueprint.json`、工单队列与知识库摘要，桌面端收到 `coordinator.reincarnated` 后自动跟跳，零记忆丢失继续协作。
+- **`wb_vault` 双账本与零首轮锁死保护**：支持长期账本（`USER.md` / `wiki` / 按工作区隔离的 `journal.jsonl` 教训沉淀，检索时基于 **`mtime` 增量自动重建** SQLite FTS5 索引）与短期项目便签（`ttlHours` / `scope:"transient"`，自动过期归档不污染冻结 `USER.md`）；`loader/index.js` 首轮记忆预热竞态不再把空串 `""` 永久锁进 `sessionFrozenMemory`，确保新会话 KV Cache 前缀稳定命中。
 
-### 5. 🧩 热插拔生态扩展教程（以 `mobile-companion.mjs` 无线伴侣为例）
+### 5. 🧩 热插拔生态扩展教程（以 `mobile-companion.mjs` 多工作区跨端闭环为例）
 
 往工作区 `.workbench/parts/` 或全局 `~/.dsh/workbench-v2/parts/` 丢入单文件 `.mjs` / `.ts` 或带 3 行 `# @wb-part` 头的 `.py`，**无需改动内核、无需重新编译**，工作台即刻热长出新工具、角色与 HTTP 路由，并同步出现在「设置 → 工作台」开关及 `scripts/mcp-bridge.mjs`（动态读取 `/state`）中。
 
-以随仓官方零件 **[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)** 为例，3 步实现电脑 ↔ 手机（如 `ShellMind` 伴侣端）双向闭环：
+以随仓官方零件 **[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)** 为例，实现电脑 ↔ 手机（如 `ShellMind` 伴侣端）多工作区跨端闭环：
 
 1. **一键热装入**：打开右下角工作台面板 → **「📱 手机遥控」** → 点击 **「🧩 一键装入无线移动伴侣扩展零件」**（或手动复制 `examples/parts/mobile-companion.mjs` 到 `~/.dsh/workbench-v2/parts/mobile-companion.mjs`）。
-2. **免重启长出完整能力**：`dropin-parts` 热加载后，工作台免改内核自动长出 **`:8952` 局域网/热点无线网关**（`GET /remote/ping`、`POST /remote/mobile/poll`、`POST /remote/mobile/result`）、开放式 **`wb_mobile`** 工具，以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**（`wb_submit` 后免 QA 审核直接结单）。
-3. **📡 `:8953` + UDP `:8954` 免防火墙反向伴侣协议（双模共存）**：当电脑侧 Windows 防火墙拦住手机入站访问 `:8952` 时，可直接在「📱 手机遥控」点 **「🔍 扫描局域网手机」**（或输入 `<phone-ip>:8953` 点直连配对），由工作台主动通过 **UDP `:8954` 广播发现**、调用 **`POST /api/workbench-v2/remote/mobile/{discover,pair}`**，并反向轮询/直连手机伴侣端 **`/companion/{ping,pair,exec,outbox,inbox}`**，与原有 `:8952` 入站网关双模并存；热重载期间 `:8952` 通过全局 `LOCK_KEY` 平滑释放旧监听后再接管，消除 `EADDRINUSE` 端口抢占报错。
-4. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址（或使用免防火墙 `:8953` 直连）接入 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand` 通过 `wb_mobile` 指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
+2. **免重启长出多租户网关与开放工具**：`dropin-parts` 热加载后，工作台免改内核自动长出**多工作区共享 `:8952` 多租户网关**（`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `coordinator` / `worker` / `qa` 全开放的 `wb_mobile` 工具**（支持 `registerPreview`），以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**（`wb_submit` 后免 QA 审核直接结单）。
+3. **跨端实拍直达沙盘 + `急单：` / `草稿：` / `?sinceSeq=`**：手机端可通过 `POST /remote/mobile/artifact`（或 `wb_mobile(registerPreview: true)`）将实拍照片/截图直接落盘并注册到同源 **原型沙盘** 同时唤醒关联工单；手机发 **`急单：xxx`** 可豁免峰谷限流直派、发 **`草稿：xxx`** 直落蓝图草稿本、拉取 **`GET /remote/state?sinceSeq=<n>`** 可按 `seq` 增量同步事件。
+4. **📡 `:8953` + UDP `:8954` 免防火墙反向伴侣协议（双模共存）**：当电脑侧 Windows 防火墙拦住手机入站访问 `:8952` 时，可直接在「📱 手机遥控」点 **「🔍 扫描局域网手机」**（或输入 `<phone-ip>:8953` 点直连配对），由工作台主动通过 **UDP `:8954` 广播发现**、调用 **`POST /api/workbench-v2/remote/mobile/{discover,pair}`**，并反向轮询/直连手机伴侣端 **`/companion/{ping,pair,exec,outbox,inbox}`**，与原有 `:8952` 入站网关双模并存；热重载期间 `:8952` 通过全局 `HUB_KEY` 平滑移交，消除 `EADDRINUSE` 端口抢占报错。
+5. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址（或使用免防火墙 `:8953` 直连）接入 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand`（或由主控/QA 直接调用 `wb_mobile`）指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
 
 ### 6. 💬 人类↔任意角色 & 跨角色双向协作对话通道
 
@@ -171,7 +173,8 @@ wb_ticket  action: "quick"
 不给长耗时工具加粗暴超时断头台，而是把“真在干活还是已经停转”透明照进星图与气泡窗，并在卡死时完整保住半成品代码原地换将：
 
 - **透明动作表盘（`sessionActivity` / `session.activity` SSE）**：编队星图与角色气泡顶部实时展示当前工具与已耗时长（**`🛠️ activeTool · elapsed`**，如 `🛠️ python_exec · 1m12s`）；若执行代理轮次已停但未调用 `wb_submit` 交卷且无未决裁决问题，立即亮起琥珀警示 **`⏸️ 已停轮次·未交单`**。
-- **确定性终态回执（零超时误杀）**：Worker 失败时通过 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实唤醒主控；回合结束由 `checkWorkerUnsubmittedIdle` 核对 4 项确定性事实（无活跃工具且宿主 `turnState !== "running"`、工单仍在 `in-progress`、无未决裁决问题、非谷价暂停），精准判别静默停滞并唤醒主控，绝不误杀长耗时慢任务。
+- **确定性终态回执（零超时误杀）**：支持 ACP **`driver.stop()`** 精准中止与解耦 **`turnTimeoutMs`** 的不限时长慢模型回合（默认并行上限 `maxConcurrentWorkers: 4`）；Worker 失败时通过 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实唤醒主控；回合结束由 `checkWorkerUnsubmittedIdle` 核对 4 项确定性事实（无活跃工具且宿主 `turnState !== "running"`、工单仍在 `in-progress`、无未决裁决问题、非谷价暂停），精准判别静默停滞并唤醒主控，绝不误杀长耗时慢任务。
+- **全宿主双空闲静默重启**：当修改 `loader/*` 外壳需要重启 DSH 时，`host-reloader` 自动检测全宿主多工作区空闲并触发静默重启接回；仅改 `parts/*` / `core/*` / `client/index.js` 则直接热更新生效。
 - **单槽位保留现场重拉（`🔄 重拉工位`）**：点星图 / 气泡窗 / 浮窗上的 **「🔄 重拉工位」**，或调用 **`POST /api/workbench-v2/sessions/recycle`** / **`wb_orchestrator(action="recycle")`**，即可安全中止卡住的 Worker/QA 会话、完整保留隔离 Worktree 目录与未提交改动，并把 `git status` / `diff --stat` 摘要注入新会话原地从断点续跑（禁止对 `coordinator` 主控使用）。
 
 ## 三、跨端与远程互联：自由跨模型配队

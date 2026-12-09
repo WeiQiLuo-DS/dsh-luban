@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "6d055f8e8a25";
+      var CLIENT_BUNDLE_HASH = "625abd69b261";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -844,6 +844,9 @@ var CSS_FLEET = [
   ".wb-neural-tether{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:6 5;animation:wb-dash-flow .9s linear infinite}",
   ".wb-neural-hub{fill:none;stroke-width:1.4;stroke-dasharray:4 5;opacity:.45;animation:wb-dash-flow 1.4s linear infinite}",
   ".wb-neural-comet{fill:none;stroke-width:2.5;stroke-linecap:round;stroke-dasharray:48 160;animation:wb-comet-fade 1.15s ease-out forwards}",
+  ".wb-beam-pulse-arc{fill:none;stroke-width:2;stroke-opacity:.42;stroke-dasharray:5 5;animation:wb-dash-flow .7s linear infinite}",
+  ".wb-beam-pulse-glow{filter:blur(2px);pointer-events:none}",
+  ".wb-beam-pulse-dot{filter:drop-shadow(0 0 6px currentColor);pointer-events:none}",
   "@keyframes wb-comet-fade{0%{opacity:.95;stroke-dashoffset:48}100%{opacity:0;stroke-dashoffset:-90}}",
   /* Holographic Tactical Virtual Cursors 2.0 */
   ".wb-cursor-halo{border-radius:11px;animation:wb-halo-pulse 1.9s ease-in-out infinite}",
@@ -1149,6 +1152,7 @@ var store = (function () {
     next.events = events;
     next.tickets = tickets;
     next.parts = parts;
+    if (typeof recordBeamPulse === "function") recordBeamPulse(raw);
     set(next);
   }
   return { get: function () { return state; }, set: set, subscribe: subscribe, ingest: ingest };
@@ -1291,9 +1295,7 @@ function fetchJson(url, opts) {
     return r.json().then(function (data) { if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status)); return data; });
   });
 }
-function postJson(url, body) {
-  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) });
-}
+function postJson(url, body) { return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) }); }
 function postSurface(body) {
   if (typeof fetch !== "function") return Promise.resolve({ ok: false });
   var ctx = activeContext();
@@ -1327,29 +1329,29 @@ function unsubscribeSessions() {
 }
 function subscribeSessions(ctx) {
   unsubscribeSessions();
-  if (!ctx || typeof ctx.get !== "function") return function () {};
   var s = null;
-  try { s = ctx.get("sessions"); } catch (e) { return function () {}; }
+  try { s = ctx && typeof ctx.get === "function" ? ctx.get("sessions") : null; } catch (e) { s = null; }
   if (!s) return function () {};
+  var disposedSub = false;
   var next = function (v) {
+    if (disposedSub || (typeof runtimeDisposed !== "undefined" && runtimeDisposed)) return;
     if (v && typeof v === "object") {
       if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
       applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId);
-      return;
-    }
-    store.set({ pressure: v });
+    } else store.set({ pressure: v });
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
   applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
   var rawUnsub = null;
-  try {
-    if (typeof s.subscribe === "function") rawUnsub = s.subscribe(next);
-    else if (typeof s.on === "function") rawUnsub = s.on("contextPressure", next);
-  } catch (e) {}
+  try { rawUnsub = typeof s.subscribe === "function" ? s.subscribe(next) : (typeof s.on === "function" ? s.on("contextPressure", next) : null); } catch (e) {}
   sessionUnsub = function () {
-    if (typeof rawUnsub === "function") { try { rawUnsub(); } catch (e) {} }
-    else if (typeof s.off === "function") { try { s.off("contextPressure", next); } catch (e) {} }
-    else if (typeof s.removeListener === "function") { try { s.removeListener("contextPressure", next); } catch (e) {} }
+    disposedSub = true;
+    try {
+      if (typeof rawUnsub === "function") rawUnsub();
+      else if (typeof s.unsubscribe === "function") s.unsubscribe(next);
+      else if (typeof s.off === "function") s.off("contextPressure", next);
+      else if (typeof s.removeListener === "function") s.removeListener("contextPressure", next);
+    } catch (e) {}
     rawUnsub = null;
   };
   return unsubscribeSessions;
@@ -2684,7 +2686,7 @@ function pinPanel(id) {
   if (!panel) return;
   var nextPinned = !panel.pinned;
   var next = Object.assign({}, store.get().panels);
-  next[id] = Object.assign({}, panel, { pinned: nextPinned, auto: !nextPinned });
+  next[id] = Object.assign({}, panel, { pinned: nextPinned, auto: !nextPinned, manualPin: true });
   store.set({ panels: next });
   flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
   if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
@@ -2719,7 +2721,7 @@ function freeRectFor(id, preferred) {
   return allocateRect(id);
 }
 
-/** Merge a `surface.changed` payload: adopt agent-presented panels into the right dock, drop dismissed ones. */
+/** Merge a surface.changed payload: adopt agent-presented panels into the right dock without hijacking user focus/pins. */
 function applySurface(payload) {
   if (!payload || !Array.isArray(payload.panels)) return;
   var cur = store.get();
@@ -2734,34 +2736,29 @@ function applySurface(payload) {
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
-      panels[raw.panelId] = Object.assign({}, prev, { pinned: Boolean(prev.pinned || raw.pinned === true) });
+      var keepPin = prev.manualPin ? !!prev.pinned : Boolean(prev.pinned || raw.pinned === true);
+      panels[raw.panelId] = Object.assign({}, prev, { pinned: keepPin });
       if (!nextActive && prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
     } else if (panelSpec(raw.panelId)) {
       var zAlloc = nextPanelZ(panels, zTop);
       panels = zAlloc.panels;
       zTop = zAlloc.z;
       panels[raw.panelId] = {
-        rect: freeRectFor(raw.panelId, raw.rect),
-        pinned: raw.pinned === true,
-        z: zTop,
-        auto: raw.pinned !== true,
-        origin: "server",
-        maximized: false,
-        prevRect: null,
-        docked: wantDock
+        rect: freeRectFor(raw.panelId, raw.rect), pinned: raw.pinned === true, z: zTop,
+        auto: raw.pinned !== true, origin: "server", maximized: false, prevRect: null, docked: wantDock
       };
-      if (wantDock) { nextActive = raw.panelId; hasNewDocked = true; }
+      if (wantDock) { if (!nextActive) nextActive = raw.panelId; hasNewDocked = true; }
     }
   });
   Object.keys(cur.panels).forEach(function (id) {
-    if (!seen[id] && cur.panels[id].origin !== "server") panels[id] = cur.panels[id];
+    if (!seen[id] && (cur.panels[id].origin !== "server" || cur.panels[id].pinned === true)) panels[id] = cur.panels[id];
   });
   if (nextActive && (!panels[nextActive] || panels[nextActive].docked === false)) {
     var rem = Object.keys(panels).filter(function (k) { return panels[k] && panels[k].docked !== false && !panels[k].maximized; });
     nextActive = rem.length ? rem[rem.length - 1] : null;
   }
   var patch = { panels: panels, zTop: zTop, activeDockId: nextActive || null };
-  if (hasNewDocked) patch.dockCollapsed = false;
+  if (hasNewDocked && !cur.activeDockId) patch.dockCollapsed = false;
   store.set(patch);
   if (typeof applySurfaceFocus === "function") applySurfaceFocus(payload);
 }
@@ -2846,96 +2843,83 @@ function syncViewport() {
 
 var capsuleDragMovedAt = 0;
 
+function trackDragListeners(move, up) {
+  function end() {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("blur", end);
+    up();
+  }
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+}
+
 function beginCapsuleDrag(ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
   if (ev.button !== undefined && ev.button !== 0) return;
-  var sx = ev.clientX;
-  var sy = ev.clientY;
-  var curPos = store.get().capsulePos;
-  var startX = curPos ? curPos.x : null;
-  var startY = curPos ? curPos.y : null;
+  var sx = ev.clientX, sy = ev.clientY, curPos = store.get().capsulePos;
+  var startX = curPos ? curPos.x : null, startY = curPos ? curPos.y : null;
   if (startX === null || startY === null) {
-    var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function"
-      ? ev.currentTarget.getBoundingClientRect()
-      : null;
+    var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function" ? ev.currentTarget.getBoundingClientRect() : null;
     var vp = viewport();
     startX = rect ? rect.left : (vp.w - 116);
     startY = rect ? rect.top : (vp.h - 108);
   }
   var moved = false;
-  function move(n) {
-    var dx = n.clientX - sx;
-    var dy = n.clientY - sy;
-    if (!moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
-    moved = true;
-    store.set({ capsulePos: clampCapsulePos({ x: startX + dx, y: startY + dy }), capsuleDragging: true });
-  }
-  function up() {
-    if (moved) {
+  trackDragListeners(
+    function (n) {
+      var dx = n.clientX - sx, dy = n.clientY - sy;
+      if (!moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      moved = true;
+      store.set({ capsulePos: clampCapsulePos({ x: startX + dx, y: startY + dy }), capsuleDragging: true });
+    },
+    function () {
+      if (!moved) return;
       capsuleDragMovedAt = Date.now();
       var record = saveCapsulePos(store.get().capsulePos);
       store.set(record ? { capsulePos: record, capsuleDragging: false } : { capsuleDragging: false });
     }
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  }
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  );
 }
 
 function beginDrag(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
-  var cur = store.get();
-  var panel = cur.panels[id];
+  var cur = store.get(), panel = cur.panels[id];
   if (!panel) return;
   focusPanel(id);
-  var sx = ev.clientX;
-  var sy = ev.clientY;
+  var sx = ev.clientX, sy = ev.clientY;
   var base = (typeof effectivePanelRect === "function" ? effectivePanelRect(cur, id) : null) || panel.rect;
-  var wasDocked = panel.docked !== false && !panel.maximized;
-  var moved = false;
+  var wasDocked = panel.docked !== false && !panel.maximized, moved = false;
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   store.set({ dragging: id });
-  function move(n) {
-    var dx = n.clientX - sx;
-    var dy = n.clientY - sy;
-    if (wasDocked && !moved && Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-    moved = true;
-    setPanelRect(id, clampRect({ x: base.x + dx, y: base.y + dy, w: base.w, h: base.h }));
-  }
-  function up() {
-    store.set({ dragging: null });
-    persistLayout();
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  }
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  trackDragListeners(
+    function (n) {
+      var dx = n.clientX - sx, dy = n.clientY - sy;
+      if (wasDocked && !moved && Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      moved = true;
+      setPanelRect(id, clampRect({ x: base.x + dx, y: base.y + dy, w: base.w, h: base.h }));
+    },
+    function () { store.set({ dragging: null }); persistLayout(); }
+  );
 }
 
 function beginResize(id, ev) {
   if (!ev || typeof ev.clientX !== "number" || typeof window === "undefined" || !window.addEventListener) return;
-  var cur = store.get();
-  var panel = cur.panels[id];
+  var cur = store.get(), panel = cur.panels[id];
   if (!panel) return;
   if (typeof ev.stopPropagation === "function") ev.stopPropagation();
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   focusPanel(id);
-  var sx = ev.clientX;
-  var sy = ev.clientY;
+  var sx = ev.clientX, sy = ev.clientY;
   var base = (typeof effectivePanelRect === "function" ? effectivePanelRect(cur, id) : null) || panel.rect;
   store.set({ resizing: id });
-  function move(n) {
-    setPanelRect(id, clampRect({ x: base.x, y: base.y, w: base.w + (n.clientX - sx), h: base.h + (n.clientY - sy) }));
-  }
-  function up() {
-    store.set({ resizing: null });
-    persistLayout();
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  }
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  trackDragListeners(
+    function (n) { setPanelRect(id, clampRect({ x: base.x, y: base.y, w: base.w + (n.clientX - sx), h: base.h + (n.clientY - sy) })); },
+    function () { store.set({ resizing: null }); persistLayout(); }
+  );
 }
 
 /* Right-side Studio Dock geometry, tab switching, vertical split, edge peek rail, and undock/redock. */
@@ -3014,6 +2998,12 @@ function isDockedHidden(state, id) {
   if (!isPanelDocked(panel)) return false;
   var vis = visibleDockMap(state);
   return !vis[id];
+}
+
+function showDockTabBar(state, id, dockedList) {
+  if (!dockedList || dockedList.length < 2) return false;
+  if (state && state.dockSplit) return id === activeDockPanelId(state);
+  return true;
 }
 
 function selectDockTab(id) {
@@ -4000,24 +3990,16 @@ function roleChatWindow(state) {
 /* Panel bodies: preview, blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
   return h("div", { className: "wb-empty" },
-    h("span", { className: "wb-empty-icon" }, icon),
-    h("span", { className: "wb-empty-title" }, title),
-    h("span", { className: "wb-muted" }, desc));
+    h("span", { className: "wb-empty-icon" }, icon), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
 }
 function tabBtn(label, active, onClick) {
   return h("button", { type: "button", className: "wb-tab", "data-active": active ? "true" : "false", onClick: onClick }, label);
 }
-
-function isImagePath(p) {
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
-}
-
+function isImagePath(p) { return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || "")); }
 function safeLinkHref(raw) {
   var s = String(raw || "").trim();
   if (!s) return "#";
-  var cleaned = s.replace(/[\u0000-\u0020]+/g, "");
-  if (/^(?:javascript|data|vbscript):/i.test(cleaned)) return "#";
-  return s;
+  return /^(?:javascript|data|vbscript):/i.test(s.replace(/[\u0000-\u0020]+/g, "")) ? "#" : s;
 }
 function renderMarkdownLinks(text) {
   var s = String(text || "");
@@ -4050,16 +4032,31 @@ function humanizeEventText(ev) {
   if (!rawSummary || rawSummary === rawKind) return label || rawKind || "系统事件";
   return label && rawSummary.indexOf(label) < 0 ? ("[" + label + "] " + rawSummary) : rawSummary;
 }
+function safeFrameUrl(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  var c = s.replace(/[\u0000-\u0020]+/g, "");
+  if (/^https?:\/\//i.test(c) || /^\/(?!\/)/.test(c) || /^\.\.?\//.test(c)) return s;
+  if (/^[a-z0-9+.-]+:/i.test(c) || /^\/\//.test(c)) return "";
+  return s;
+}
 function previewSrcFor(v) {
-  return /^https?:\/\//i.test(String(v.filePath || ""))
-    ? v.filePath
-    : withContextQuery(URLS.preview + "/" + encodeURIComponent(v.versionId) + "/");
+  var u = v && v.url ? String(v.url).trim() : "";
+  if (u) return safeFrameUrl(u) || "about:blank";
+  var fp = v && v.filePath ? String(v.filePath) : "";
+  if (/^https?:\/\//i.test(fp)) return safeFrameUrl(fp) || "about:blank";
+  if (/^[a-z0-9+.-]+:/i.test(fp.replace(/[\u0000-\u0020]+/g, ""))) return "about:blank";
+  return withContextQuery(URLS.preview + "/" + encodeURIComponent((v && v.versionId) || "") + "/");
 }
 function previewBox(v, frameCls) {
   var src = previewSrcFor(v);
-  return isImagePath(v.filePath)
+  var rawRef = String((v && (v.url || v.filePath)) || "");
+  if (/\.(mp4|webm)(\?|#|$)/i.test(rawRef)) {
+    return h("video", { src: src, controls: true, playsInline: true, style: { width: "100%", height: "100%", background: "#000" } });
+  }
+  return isImagePath(v.filePath || v.url)
     ? h("img", { src: src, alt: v.label || v.versionId, className: "wb-preview-img" })
-    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms" });
+    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms allow-same-origin allow-modals allow-popups" });
 }
 function previewBody(state) {
   var pv = state.previews || { versions: [], currentVersionId: null, approvedVersionId: null };
@@ -4298,9 +4295,13 @@ function settingsBody(state) {
 function pluginPanelBody(id) {
   var spec = panelSpec(id);
   var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
-  if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
-    var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
-    return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms" });
+  if (rawUrl) {
+    var fullUrl = /^\/(?!\/)/.test(rawUrl)
+      ? withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl))
+      : safeFrameUrl(rawUrl);
+    if (fullUrl) {
+      return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms allow-same-origin allow-popups" });
+    }
   }
   var view = spec && spec.view;
   if (view && typeof view.html === "string" && view.html.trim()) {
@@ -4325,16 +4326,43 @@ function panelBody(id, state, panelRect) {
 var MINI_PRESETS = ["用户追加", "紧急纠偏", "范围调整", "验收补充"];
 var COL_LABELS = { backlog: "待派", "in-progress": "施工中", inProgress: "施工中", "in-review": "待验", inReview: "待验", done: "已完成" };
 
+function bindMiniPointer(move, up) {
+  if (typeof window === "undefined" || !window.addEventListener) return;
+  var end = function () {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("blur", end);
+    if (typeof up === "function") up();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+}
+
+function toggleMiniMaximize(mt) {
+  var cur = store.get().miniTicket || mt;
+  if (!cur) return;
+  if (cur.maximized) {
+    var vp = viewport();
+    var rSize = cur.prevSize || cur.size || null;
+    var rPos = cur.prevPos || cur.pos || { x: 180, y: 96 };
+    var nx = Math.max(8, Math.min(vp.w - Math.min(360, (rSize && rSize.w) || 360) - 8, rPos.x));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, rPos.y));
+    store.set({ miniTicket: Object.assign({}, cur, { maximized: false, pos: { x: nx, y: ny }, size: rSize, prevPos: null, prevSize: null }) });
+  } else {
+    store.set({ miniTicket: Object.assign({}, cur, { maximized: true, prevPos: cur.pos || null, prevSize: cur.size || null }) });
+  }
+}
+
 function startDragMini(pos, ev) {
   if (!ev || (ev.button !== undefined && ev.button !== 0)) return;
   if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("button")) return;
   var live = store.get().miniTicket;
   if (live && live.maximized === true) return;
-  var sx = ev.clientX;
-  var sy = ev.clientY;
-  var ox = pos.x;
-  var oy = pos.y;
-  var move = function (e) {
+  var sx = ev.clientX, sy = ev.clientY, ox = pos.x, oy = pos.y;
+  bindMiniPointer(function (e) {
     var cur = store.get().miniTicket;
     if (!cur) return;
     var vp = viewport();
@@ -4342,17 +4370,7 @@ function startDragMini(pos, ev) {
     var nx = Math.max(8, Math.min(vp.w - minW, ox + (e.clientX - sx)));
     var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, oy + (e.clientY - sy)));
     store.set({ miniTicket: Object.assign({}, cur, { pos: { x: nx, y: ny } }) });
-  };
-  var up = function () {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    }
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  }
+  });
 }
 
 function startResizeMini(mt, ev) {
@@ -4361,37 +4379,28 @@ function startResizeMini(mt, ev) {
   if (typeof ev.preventDefault === "function") ev.preventDefault();
   var vp = viewport();
   var box = !mt.size && ev.currentTarget && ev.currentTarget.parentElement && typeof ev.currentTarget.parentElement.getBoundingClientRect === "function"
-    ? ev.currentTarget.parentElement.getBoundingClientRect()
-    : null;
+    ? ev.currentTarget.parentElement.getBoundingClientRect() : null;
   var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
   var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
   var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
-  var sx = ev.clientX;
-  var sy = ev.clientY;
+  var sx = ev.clientX, sy = ev.clientY;
   store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
-  var move = function (e) {
-    var cur = store.get().miniTicket;
-    if (!cur) return;
-    var curVp = viewport();
-    var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
-    var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
-    store.set({
-      miniTicket: Object.assign({}, cur, {
-        pos: basePos,
-        size: { w: Math.round(nw), h: Math.round(nh) },
-        maximized: false,
-        resizing: true,
-      }),
-    });
-  };
-  var up = function () {
-    var cur = store.get().miniTicket;
-    if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  bindMiniPointer(
+    function (e) {
+      var cur = store.get().miniTicket;
+      if (!cur) return;
+      var curVp = viewport();
+      var nw = Math.max(360, Math.min(curVp.w - basePos.x - 8, ow + (e.clientX - sx)));
+      var nh = Math.max(260, Math.min(curVp.h - basePos.y - 8, oh + (e.clientY - sy)));
+      store.set({
+        miniTicket: Object.assign({}, cur, { pos: basePos, size: { w: Math.round(nw), h: Math.round(nh) }, maximized: false, resizing: true }),
+      });
+    },
+    function () {
+      var cur = store.get().miniTicket;
+      if (cur) store.set({ miniTicket: Object.assign({}, cur, { resizing: false }) });
+    }
+  );
 }
 
 function miniTabContent(mt, state) {
@@ -4483,7 +4492,7 @@ function ticketMiniWindow(state) {
   },
   h("div", {
     className: "wb-mini-head",
-    onDoubleClick: function () { setMt({ maximized: !maxed }); },
+    onDoubleClick: function () { toggleMiniMaximize(mt); },
     onPointerDown: function (e) { startDragMini(pos, e); },
   },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
@@ -4497,7 +4506,7 @@ function ticketMiniWindow(state) {
         type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
         "aria-pressed": maxed ? "true" : "false",
         title: maxed ? "还原小窗" : "一键铺满阅读工单长报告",
-        onClick: function () { setMt({ maximized: !maxed }); },
+        onClick: function () { toggleMiniMaximize(mt); },
       }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
@@ -5098,7 +5107,7 @@ function remoteCommanderBody(state, compact) {
   var fullUiUrl = resolveRemoteEndpointUrl(rc.mobileUiUrl, API + "/remote/ui", apiOrigin);
   var guideBase = resolveRemoteEndpointUrl(rc.guideEndpoint, API + "/remote/guide", apiOrigin);
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
-  var webhookVal = state.remoteWebhookDraft !== undefined ? state.remoteWebhookDraft : (rc.webhookUrl || "");
+  var webhookVal = (state.remoteWebhookDraft !== undefined && state.remoteWebhookDraft !== null) ? String(state.remoteWebhookDraft) : (rc.webhookUrl || "");
   var mc = state && state.mobileCompanion;
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
@@ -5171,12 +5180,21 @@ function remoteCommanderBody(state, compact) {
           h("input", {
             className: "wb-input", style: { flex: 1 }, "data-remote-webhook-input": "true",
             value: webhookVal, placeholder: "可选外部 Webhook 网址（如 https://...）",
-            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); }
+            onChange: function (e) { store.set({ remoteWebhookDraft: e && e.target ? e.target.value : "" }); }
           }),
+          webhookVal ? h("button", {
+            type: "button", className: "wb-btn", "data-remote-webhook-clear": "true", disabled: busy,
+            onClick: function () { store.set({ remoteWebhookDraft: "" }); }
+          }, "清空") : null,
           h("button", {
             type: "button", className: "wb-btn", "data-remote-webhook-save": "true", disabled: busy,
             onClick: function () {
-              remoteSaveConfig({ webhookUrl: webhookVal }, "已更新 Webhook 地址").then(function (r) { if (r) store.set({ remoteWebhookDraft: undefined }); });
+              var cleanHook = String(webhookVal || "").trim();
+              remoteSaveConfig({ webhookUrl: cleanHook }, cleanHook ? "已更新 Webhook 地址" : "已清空 Webhook 地址").then(function (r) {
+                if (!r) return;
+                var curRc = remoteStateOf(store.get());
+                store.set({ remoteWebhookDraft: cleanHook ? undefined : "", remoteCommander: Object.assign({}, curRc, { webhookUrl: cleanHook }) });
+              });
             }
           }, "保存"))) : null));
 }
@@ -5427,6 +5445,7 @@ function renderFleetSvg(model) {
         h("animateMotion", { dur: "1.2s", repeatCount: "indefinite", path: arc.d })),
       arc.label ? h("text", { x: arc.mx, y: arc.my - 4, textAnchor: "middle", fill: arc.color, className: "wb-fleet-arc-lbl" }, arc.label) : null);
   }),
+  typeof renderFleetBeamPulses === "function" ? renderFleetBeamPulses(model) : null,
   model.nodes.map(function (n) {
     var nx = Math.round(n.x - n.w / 2);
     var ny = Math.round(n.y - n.h / 2);
@@ -5565,16 +5584,19 @@ function dockTabCount(state, id) {
   return "";
 }
 function dockTabBar(state, currentId, dockedList) {
-  if (!dockedList || dockedList.length < 2 || state.dockSplit) return null;
-  return h("nav", { className: "wb-dock-bar", "data-dsh-dock-bar": "true", role: "tablist" }, dockedList.map(function (tid) {
+  var show = typeof showDockTabBar === "function" ? showDockTabBar(state, currentId, dockedList) : (!state.dockSplit && dockedList && dockedList.length >= 2);
+  if (!show) return null;
+  var vis = state.dockSplit ? visibleDockMap(state) : null;
+  return h("nav", { className: "wb-dock-bar", "data-dsh-dock-bar": "true", "data-split": state.dockSplit ? "true" : "false", role: "tablist" }, dockedList.map(function (tid) {
     var tspec = panelSpec(tid);
     if (!tspec) return null;
     var active = tid === currentId;
+    var inSplit = !!(vis && vis[tid]);
     var dot = panelCursorColor(state, tid);
     var cnt = dockTabCount(state, tid);
     return h("button", {
       key: tid, type: "button", className: "wb-dock-tab", "data-dock-tab": tid,
-      "data-active": active ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false",
+      "data-active": active ? "true" : "false", "data-split-visible": inSplit ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false",
       title: tspec.title,
       onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); selectDockTab(tid); },
     },
@@ -5763,7 +5785,49 @@ function runFleetDemo() {
   });
 }
 
-/* Presence cursors: visible-target resolution, target halo, click ripple, two-line badge, inline intervention. */
+/* Presence cursors: visible-target resolution, micro-drift physics, target halo, click ripple, two-line badge, inline intervention. */
+var cursorDriftRaf = null;
+var cursorDriftLastTick = 0;
+var cursorPopIme = false;
+function stopCursorDriftLoop() {
+  if (cursorDriftRaf !== null && typeof cancelAnimationFrame === "function") {
+    try { cancelAnimationFrame(cursorDriftRaf); } catch (e) {}
+  }
+  cursorDriftRaf = null;
+}
+function scheduleCursorDriftLoop() {
+  if (cursorDriftRaf !== null || typeof requestAnimationFrame !== "function") return;
+  if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+  cursorDriftRaf = requestAnimationFrame(function () {
+    cursorDriftRaf = null;
+    if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+    var now = Date.now();
+    if (now - cursorDriftLastTick >= 45) {
+      cursorDriftLastTick = now;
+      if (typeof notifyLive === "function") notifyLive();
+    } else {
+      scheduleCursorDriftLoop();
+    }
+  });
+}
+function microDriftOffset(cursor, nowMs, state) {
+  if (!cursor) return { dx: 0, dy: 0 };
+  var tNow = typeof nowMs === "number" ? nowMs : Date.now();
+  var active = !!(cursor.seenAt && (tNow - cursor.seenAt) < 18000);
+  if (!active && typeof resolveSessionActivity === "function") {
+    var act = resolveSessionActivity(state, cursor.roleId, cursor.ticketId, cursor.sessionId || "");
+    if (act && act.turnState === "running") active = true;
+  }
+  if (!active) return { dx: 0, dy: 0 };
+  var s = String(cursor.agentId || cursor.roleId || "a");
+  var seed = 0;
+  for (var i = 0; i < s.length; i += 1) seed = (seed * 31 + s.charCodeAt(i)) & 65535;
+  var phase = (seed % 360) * 0.01745;
+  var t = tNow * 0.0024 + phase;
+  var dx = Math.round((Math.sin(t) * 4.5 + Math.sin(t * 2.1 + phase) * 1.1) * 10) / 10;
+  var dy = Math.round((Math.cos(t * 1.37 + phase * 0.7) * 4.5 + Math.cos(t * 1.9) * 1.0) * 10) / 10;
+  return { dx: dx, dy: dy };
+}
 function activeCursors(state) {
   var parts = state.parts || [];
   for (var i = 0; i < parts.length; i += 1) {
@@ -5838,18 +5902,12 @@ function cursorBadge(c, p) {
   var hint = c.ticketId ? "工单 " + c.ticketId : c.nodeId ? "蓝图小节 " + c.nodeId : c.roleName;
   var roleLine = c.roleName + (c.ticketId ? " · " + c.ticketId : "");
   return h("div", {
-    key: "badge-" + c.agentId,
-    className: "wb-cursor",
-    "data-cursor-agent": c.agentId,
-    "data-flip": flip ? "true" : "false",
-    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color },
+    key: "badge-" + c.agentId, className: "wb-cursor", "data-cursor-agent": c.agentId, "data-flip": flip ? "true" : "false",
+    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color }
   },
   h("span", { className: "wb-cursor-tip", style: { background: c.color, boxShadow: "0 0 10px " + c.color } }),
   h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
-    h("path", {
-      d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z",
-      fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1,
-    })),
+    h("path", { d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z", fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1 })),
   h("div", {
     className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
     title: "点击开启双向对话 / 原地纠偏 · " + hint,
@@ -5863,17 +5921,12 @@ function cursorBadge(c, p) {
   h("span", { className: "wb-cursor-badge-top" },
     h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
     h("span", { className: "wb-cursor-role" }, roleLine),
-    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" },
-      h("i", { style: { background: c.color } }),
-      h("i", { style: { background: c.color } }),
-      h("i", { style: { background: c.color } })),
+    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" }, h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } })),
     h("button", {
-      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId,
-      title: "打开「" + hint + "」💬 双向对话",
-      onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); },
+      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId, title: "打开「" + hint + "」💬 双向对话",
+      onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); }
     }, "💬 对话")),
-  h("span", { className: "wb-cursor-badge-sub" },
-    humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
+  h("span", { className: "wb-cursor-badge-sub" }, humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
   opened ? cursorPopover(c) : null);
 }
 function cursorPopover(c) {
@@ -5893,10 +5946,13 @@ function cursorPopover(c) {
     h("input", {
       className: "wb-cursor-pop-input", "data-cursor-pop-input": c.agentId, type: "text",
       value: pop.text || "", placeholder: "一句话纠偏，回车直达该代理当前轮次",
+      onCompositionStart: function () { cursorPopIme = true; },
+      onCompositionEnd: function () { cursorPopIme = false; },
+      onChange: updateCursorPopText,
       onInput: updateCursorPopText,
       onKeyDown: function (ev) {
         if (!ev) return;
-        if (typeof isImeComposing === "function" && isImeComposing(ev)) return;
+        if (cursorPopIme || (typeof isImeComposing === "function" && isImeComposing(ev))) return;
         if (ev.key === "Enter") { if (ev.preventDefault) ev.preventDefault(); submitCursorPop(c); }
         else if (ev.key === "Escape") closeCursorPop();
       }
@@ -5912,16 +5968,11 @@ function cursorHalo(c, p) {
   return h("div", {
     key: "halo-" + c.agentId, className: "wb-cursor-halo", "data-cursor-halo": c.agentId, "aria-hidden": "true",
     style: {
-      left: (p.left - 4) + "px", top: (p.top - 4) + "px",
-      width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
-      borderColor: c.color, color: c.color,
-      boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26",
-    },
-  },
-  h("i", { className: "wb-halo-c", "data-pos": "tl" }),
-  h("i", { className: "wb-halo-c", "data-pos": "tr" }),
-  h("i", { className: "wb-halo-c", "data-pos": "bl" }),
-  h("i", { className: "wb-halo-c", "data-pos": "br" }));
+      left: (p.left - 4) + "px", top: (p.top - 4) + "px", width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
+      borderColor: c.color, color: c.color, boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26"
+    }
+  }, h("i", { className: "wb-halo-c", "data-pos": "tl" }), h("i", { className: "wb-halo-c", "data-pos": "tr" }),
+  h("i", { className: "wb-halo-c", "data-pos": "bl" }), h("i", { className: "wb-halo-c", "data-pos": "br" }));
 }
 function cursorRipple(c, p) {
   if (!c.click || !p) return null;
@@ -5932,28 +5983,175 @@ function cursorRipple(c, p) {
 }
 function cursorLayer(state) {
   var list = activeCursors(state);
-  if (!list.length) return null;
+  var nowMs = Date.now();
+  var pulsesNow = typeof activeBeamPulses === "function" ? activeBeamPulses(nowMs) : [];
+  if (!list.length && !pulsesNow.length) return null;
   var resolvedPairs = [];
   for (var i = 0; i < list.length; i += 1) {
     var c = list[i];
     var p = resolveCursorTarget(c);
     if (p) resolvedPairs.push({ c: c, p: p });
   }
-  if (!resolvedPairs.length) return null;
+  if (!resolvedPairs.length && !pulsesNow.length) return null;
   if (typeof applyCursorFlocking === "function") resolvedPairs = applyCursorFlocking(resolvedPairs);
+  var anyDrifting = false;
   var items = [];
   for (var j = 0; j < resolvedPairs.length; j += 1) {
     var pair = resolvedPairs[j];
-    var halo = cursorHalo(pair.c, pair.p);
+    var drift = microDriftOffset(pair.c, nowMs, state);
+    var pos = pair.p;
+    if (drift.dx !== 0 || drift.dy !== 0) {
+      anyDrifting = true;
+      pos = Object.assign({}, pos, { x: Math.round((pos.x + drift.dx) * 10) / 10, y: Math.round((pos.y + drift.dy) * 10) / 10 });
+      pair.p = pos;
+    }
+    var halo = cursorHalo(pair.c, pos);
     if (halo) items.push(halo);
-    var ripple = cursorRipple(pair.c, pair.p);
+    var ripple = cursorRipple(pair.c, pos);
     if (ripple) items.push(ripple);
-    items.push(cursorBadge(pair.c, pair.p));
+    items.push(cursorBadge(pair.c, pos));
   }
+  if (anyDrifting) scheduleCursorDriftLoop();
   if (typeof recordCursorFlight === "function") recordCursorFlight(resolvedPairs);
   var neural = typeof neuralLinksSvg === "function" ? neuralLinksSvg(state, resolvedPairs) : null;
   if (neural) items.unshift(neural);
+  if (!items.length) return null;
   return h("div", { className: "wb-cursors", "data-cursor-layer": "true" }, items);
+}
+
+/* Bidirectional neural beam energy projectile pulses (Star-Map & screen-space SVG, pure ES5, zero setInterval). */
+var BEAM_PULSE_TTL_MS = 1800, BEAM_PULSE_MAX = 14;
+var beamPulses = [], beamPulseSeq = 0, beamPulseRaf = null, beamPulseLastTick = 0, beamPulseTimer = null;
+
+function clearBeamPulses() {
+  if (beamPulseRaf !== null && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(beamPulseRaf); } catch (e) {} }
+  beamPulseRaf = null;
+  if (beamPulseTimer !== null && typeof clearTimeout === "function") { try { clearTimeout(beamPulseTimer); } catch (e2) {} }
+  beamPulseTimer = null;
+  beamPulses = [];
+}
+function sweepBeamPulses() {
+  beamPulseTimer = null;
+  var now = Date.now();
+  beamPulses = beamPulses.filter(function (p) { return p && p.expiresAt > now; });
+  if (beamPulses.length && typeof setTimeout === "function") {
+    var nextExp = beamPulses[0].expiresAt - now;
+    for (var i = 1; i < beamPulses.length; i += 1) nextExp = Math.min(nextExp, beamPulses[i].expiresAt - now);
+    beamPulseTimer = setTimeout(sweepBeamPulses, Math.max(40, nextExp + 12));
+  }
+  if (typeof notifyLive === "function") notifyLive();
+}
+function scheduleBeamPulseFrame() {
+  if (beamPulseRaf !== null || typeof requestAnimationFrame !== "function" || !beamPulses.length) return;
+  if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+  beamPulseRaf = requestAnimationFrame(function () {
+    beamPulseRaf = null;
+    if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+    var now = Date.now();
+    beamPulses = beamPulses.filter(function (p) { return p && p.expiresAt > now; });
+    if (!beamPulses.length) { if (typeof notifyLive === "function") notifyLive(); return; }
+    if (now - beamPulseLastTick >= 40) { beamPulseLastTick = now; if (typeof notifyLive === "function") notifyLive(); }
+    else scheduleBeamPulseFrame();
+  });
+}
+function activeBeamPulses(nowMs) {
+  var now = typeof nowMs === "number" ? nowMs : Date.now(), out = [];
+  for (var i = 0; i < beamPulses.length; i += 1) if (beamPulses[i] && beamPulses[i].expiresAt > now) out.push(beamPulses[i]);
+  return out;
+}
+function quadPointAt(x1, y1, cx, cy, x2, y2, t) {
+  var u = 1 - t;
+  return { x: Math.round((u * u * x1 + 2 * u * t * cx + t * t * x2) * 10) / 10, y: Math.round((u * u * y1 + 2 * u * t * cy + t * t * y2) * 10) / 10 };
+}
+function recordBeamPulse(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var ev = String(raw.event || raw.type || raw.kind || "").trim(), topic = String(raw.topic || "").trim();
+  var d = raw.data && typeof raw.data === "object" ? raw.data : {};
+  var dir = String(raw.direction || d.direction || "").trim().toLowerCase(), tid = String(raw.ticketId || d.ticketId || "").trim();
+  var actor = String(raw.fromRole || d.fromRole || raw.actor || raw.roleId || d.roleId || "").trim(), to = String(raw.to || d.to || "").trim();
+  var from = "", target = "", color = "#38bdf8", pDir = "peer";
+  if (ev === "remote.updated" || (ev === "mobile.updated" && dir === "inbound")) {
+    from = "human"; target = "coordinator"; color = "#38bdf8"; pDir = "inbound";
+  } else if ((ev === "mobile.updated" && dir === "outbound") || ev === "remote.notify") {
+    from = actor || "coordinator"; target = "human"; color = "#10b981"; pDir = "outbound";
+  } else if (ev === "ticket.dispatched") {
+    from = "coordinator"; target = tid || actor || "worker.dev"; color = "#3370ff";
+  } else if (ev === "qa.reviewed") {
+    from = "qa.blackbox"; target = tid || to || "coordinator"; color = "#ff7d00";
+  } else if (ev === "agent.sync" || ev === "sync" || ev === "dialogue.chat" || ev === "dialogue.reply" || topic === "dialogue.chat" || topic === "dialogue.reply") {
+    from = actor || "coordinator"; target = to || (tid ? "@" + tid : "coordinator");
+    if (ev === "dialogue.reply" || topic === "dialogue.reply") { color = "#34d399"; pDir = /human|user/i.test(target) ? "outbound" : "peer"; }
+    else if (ev === "dialogue.chat" || topic === "dialogue.chat" || /human|user/i.test(from)) { from = /human|user/i.test(from) ? "human" : from; color = "#38bdf8"; pDir = "inbound"; }
+    else color = roleThemeColor(from, from) || "#a78bfa";
+  } else return null;
+  var now = Date.now();
+  beamPulseSeq += 1;
+  var pulse = { id: "bp-" + beamPulseSeq, event: topic || ev, direction: pDir, from: from, to: target, ticketId: tid, color: color, createdAt: now, expiresAt: now + BEAM_PULSE_TTL_MS };
+  beamPulses = activeBeamPulses(now).concat([pulse]).slice(-BEAM_PULSE_MAX);
+  if (beamPulseTimer === null && typeof setTimeout === "function") beamPulseTimer = setTimeout(sweepBeamPulses, BEAM_PULSE_TTL_MS + 16);
+  scheduleBeamPulseFrame();
+  return pulse;
+}
+function resolvePulseFleetNode(token, nodes, tid) {
+  var raw = String(token || "").trim().replace(/^@+/, "").toLowerCase();
+  if (/^(human|user|ui|mobile|人类|远控)$/.test(raw)) {
+    for (var i = 0; i < nodes.length; i += 1) if (nodes[i] && nodes[i].id === "human") return nodes[i];
+  }
+  return typeof resolveFleetSyncNode === "function" ? resolveFleetSyncNode(token, nodes, tid) : null;
+}
+function pulseSvgNode(key, attr, p, x1, y1, cx, cy, x2, y2, now) {
+  var pt = quadPointAt(x1, y1, cx, cy, x2, y2, clamp((now - p.createdAt) / BEAM_PULSE_TTL_MS, 0, 1));
+  return h("g", Object.assign({ key: key, "data-pulse-direction": p.direction }, attr),
+    h("path", { d: "M " + Math.round(x1) + " " + Math.round(y1) + " Q " + Math.round(cx) + " " + Math.round(cy) + " " + Math.round(x2) + " " + Math.round(y2), className: "wb-beam-pulse-arc", stroke: p.color }),
+    h("circle", { cx: pt.x, cy: pt.y, r: "6.5", fill: p.color, opacity: "0.28", className: "wb-beam-pulse-glow" }),
+    h("circle", { cx: pt.x, cy: pt.y, r: "3.6", fill: "#fff", stroke: p.color, strokeWidth: "1.8", className: "wb-beam-pulse-dot" }));
+}
+function renderFleetBeamPulses(model) {
+  var list = activeBeamPulses(Date.now());
+  if (!list.length || !model || !Array.isArray(model.nodes)) return null;
+  var now = Date.now(), nodes = model.nodes, els = [];
+  for (var i = 0; i < list.length; i += 1) {
+    var p = list[i];
+    var fromN = resolvePulseFleetNode(p.from, nodes, p.from === "human" ? "" : p.ticketId);
+    var toN = resolvePulseFleetNode(p.to, nodes, p.to === "human" ? "" : p.ticketId);
+    if (!fromN || !toN || fromN.id === toN.id) continue;
+    var dx = toN.x - fromN.x, dy = toN.y - fromN.y, dist = Math.max(1, Math.hypot(dx, dy));
+    var arch = (p.direction === "outbound" ? -1 : 1) * Math.min(48, Math.max(16, dist * 0.2));
+    var cx = (fromN.x + toN.x) / 2 - (dy / dist) * arch, cy = (fromN.y + toN.y) / 2 + (dx / dist) * arch;
+    els.push(pulseSvgNode(p.id, { "data-beam-pulse": p.event, "data-pulse-from": fromN.id, "data-pulse-to": toN.id }, p, fromN.x, fromN.y, cx, cy, toN.x, toN.y, now));
+  }
+  if (els.length) scheduleBeamPulseFrame();
+  return els.length ? els : null;
+}
+function pulseEndpointPt(token, resolvedPairs, tid) {
+  var raw = String(token || "").trim().replace(/^@+/, "").toLowerCase();
+  if (/^(human|user|ui|mobile|人类|远控)$/.test(raw)) {
+    return hitCenter(findCursorNode('[data-dsh-panel-id="remote-commander"]', "")) || hitCenter(findCursorNode('[data-dsh-workbench-capsule="true"]', ""));
+  }
+  for (var i = 0; i < (resolvedPairs || []).length; i += 1) {
+    var c = resolvedPairs[i].c, pt = resolvedPairs[i].p;
+    var rk = String(c.roleId || c.roleName || "").toLowerCase(), ct = String(c.ticketId || "").toLowerCase();
+    if ((raw && (rk === raw || ct === raw || rk.indexOf(raw) >= 0)) || (tid && ct === tid.toLowerCase())) return { x: pt.x, y: pt.y };
+  }
+  if (tid) { var tkPt = hitCenter(resolveCursorTarget({ anchorId: "ticket:" + tid })); if (tkPt) return tkPt; }
+  var pid = /qa|黑盒/.test(raw) ? "task-board" : (/coord|主控/.test(raw) ? "blueprint" : "activity-stream");
+  return hitCenter(resolveCursorTarget({ anchorId: "panel:" + pid })) || hitCenter(findCursorNode('[data-dsh-workbench-capsule="true"]', ""));
+}
+function renderNeuralBeamPulses(resolvedPairs) {
+  var list = activeBeamPulses(Date.now());
+  if (!list.length) return [];
+  var now = Date.now(), out = [];
+  for (var i = 0; i < list.length; i += 1) {
+    var p = list[i];
+    var a = pulseEndpointPt(p.from, resolvedPairs, p.from === "human" ? "" : p.ticketId);
+    var b = pulseEndpointPt(p.to, resolvedPairs, p.to === "human" ? "" : p.ticketId);
+    if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 12) continue;
+    var dx = b.x - a.x, dy = b.y - a.y, dist = Math.max(1, Math.hypot(dx, dy)), arch = Math.min(72, Math.max(20, dist * 0.24));
+    var mx = (a.x + b.x) / 2 - (dy / dist) * arch * 0.6, my = (a.y + b.y) / 2 + (dx / dist) * arch * 0.45 - arch * 0.35;
+    out.push(pulseSvgNode("np-" + p.id, { "data-neural-pulse": p.event }, p, a.x, a.y, mx, my, b.x, b.y, now));
+  }
+  if (out.length) scheduleBeamPulseFrame();
+  return out;
 }
 
 /* Screen-space SVG neural tether beams, blueprint<->ticket association arcs, and cursor flight comet trails. */
@@ -5981,6 +6179,7 @@ function pruneTrailsNow() {
     }
     trailSweepTimer = setTimeout(pruneTrailsNow, Math.max(40, soonest + 10));
   }
+  if (typeof notifyLive === "function") notifyLive();
 }
 
 function recordCursorFlight(resolvedPairs) {
@@ -6051,7 +6250,8 @@ function ticketNodeIdForCursor(state, c) {
 }
 
 function neuralLinksSvg(state, resolvedPairs) {
-  if (!resolvedPairs || !resolvedPairs.length) return null;
+  var pulseEls = typeof renderNeuralBeamPulses === "function" ? renderNeuralBeamPulses(resolvedPairs || []) : [];
+  if ((!resolvedPairs || !resolvedPairs.length) && !pulseEls.length) return null;
   var now = Date.now();
   var paths = [];
   var i;
@@ -6121,7 +6321,7 @@ function neuralLinksSvg(state, resolvedPairs) {
     }
   }
 
-  if (!paths.length) return null;
+  if (!paths.length && !pulseEls.length) return null;
   return h("svg", { className: "wb-neural-svg", "data-cursor-neural": "true", "aria-hidden": "true" },
     paths.map(function (pt) {
       if (pt.kind === "comet") {
@@ -6135,7 +6335,8 @@ function neuralLinksSvg(state, resolvedPairs) {
         pt.x2 !== undefined ? h("circle", { cx: Math.round(pt.x2), cy: Math.round(pt.y2), r: "3.2", fill: pt.color, opacity: isHub ? "0.55" : "0.9" }) : null,
         h("circle", { r: isHub ? "2.6" : "3.5", fill: "#fff", stroke: pt.color, strokeWidth: "1.2" },
           h("animateMotion", { dur: isHub ? "1.8s" : "1.25s", repeatCount: "indefinite", path: pt.d })));
-    }));
+    }),
+    pulseEls);
 }
 function resolveFleetSyncNode(token, nodes, ticketHint) {
   var raw = chatStripAt(token).toLowerCase();
@@ -6225,6 +6426,8 @@ function disposeRuntime() {
   try { stopReloadTicker(); } catch (e) {}
   try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}
   try { if (typeof clearCursorTrails === "function") clearCursorTrails(); } catch (e) {}
+  try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
+  try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -6278,6 +6481,12 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
+    return function () {
+      try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
+      try { disconnectEvents(); } catch (e) {}
+      try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
+      try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+    };
   }, []);
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);

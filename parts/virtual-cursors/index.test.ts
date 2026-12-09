@@ -211,6 +211,7 @@ type Internals = {
   store: {
     get: () => {
       workspaceDir?: string;
+      sessionId?: string;
       pressure: number;
       zTop?: number;
       panels: Record<string, { pinned: boolean; z?: number; maximized?: boolean; rect: { x: number; y: number; w: number; h: number } }>;
@@ -223,8 +224,13 @@ type Internals = {
       selectedPreviewId?: string | null;
       previewMode?: string;
       previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
+      activeDockId?: string | null;
+      dockSplit?: boolean;
       capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
-      miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } } | null;
+      miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } | null; prevSize?: { w: number; h: number } | null } | null;
+      remoteCommander?: { enabled?: boolean; webhookUrl?: string; [k: string]: unknown } | null;
+      remoteWebhookDraft?: string;
+      remoteDevOpen?: boolean;
       events: unknown[];
       coordinatorOnline?: boolean;
       autoJumpCoordinator?: boolean;
@@ -3208,10 +3214,14 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     (workerChatPill!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
     expect((internals.store.get().roleChatTarget as { target: string; ticketId: string })).toMatchObject({ target: "@T-0001", ticketId: "T-0001" });
 
-    // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280) + zero setInterval(
+    // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280, 51-beam-pulses.js <= 160, 25-layout.js <= 334) + zero setInterval(
     const chatSrc = readFileSync(fileURLToPath(new URL("./client/34-role-chat.js", import.meta.url)), "utf8");
     expect(chatSrc.split(/\r?\n/).length).toBeLessThanOrEqual(280);
-    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "33-fleet-telemetry.js", "34-role-chat.js", "36-ticket-mini.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "50-cursors.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+    const pulseSrc = readFileSync(fileURLToPath(new URL("./client/51-beam-pulses.js", import.meta.url)), "utf8");
+    expect(pulseSrc.split(/\r?\n/).length).toBeLessThanOrEqual(160);
+    const layoutSrc = readFileSync(fileURLToPath(new URL("./client/25-layout.js", import.meta.url)), "utf8");
+    expect(layoutSrc.split(/\r?\n/).length).toBeLessThanOrEqual(334);
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-bodies.js", "36-ticket-mini.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);
@@ -3405,5 +3415,203 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(pairCall).toBeDefined();
     expect(JSON.parse(String(pairCall!.body))).toEqual({ phoneHost: "192.168.1.88:8953", pairingCode: "654321" });
     expect(textOf(tree())).toContain("🟢 免防火墙直连 (:8953)");
+  });
+
+  it("enforces same-origin sandbox + safeFrameUrl + video preview, split dock tabs, layout pin/focus preservation, micro-drift, bidirectional beam pulses, mini-ticket drag cleanup, webhook clear, and session unsubscribe", async () => {
+    let subCb: ((v: unknown) => void) | undefined;
+    let fakeNow = 10_000;
+    const pendingTimeouts: Array<{ fn: () => void; ms: number }> = [];
+    const mounted = mountOverlay({
+      now: () => fakeNow,
+      timers: {
+        setTimeout: (fn: () => void, ms = 0) => {
+          pendingTimeouts.push({ fn, ms });
+          return pendingTimeouts.length;
+        },
+        clearTimeout: () => undefined,
+      },
+      dom: {
+        querySelector: (sel: string) => {
+          if (sel.includes("panel:blueprint")) return { getBoundingClientRect: () => ({ left: 960, top: 80, width: 280, height: 90 }) };
+          if (sel.includes("panel:task-board")) return { getBoundingClientRect: () => ({ left: 960, top: 460, width: 280, height: 90 }) };
+          if (sel.includes("dsh-workbench-capsule")) return { getBoundingClientRect: () => ({ left: 1320, top: 820, width: 96, height: 34 }) };
+          return null;
+        },
+        querySelectorAll: () => [],
+      },
+      fetchImpl: async (url, init) => {
+        if (url.includes("/remote/config")) {
+          const b = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+          return { ok: true, json: async () => ({ ok: true, state: { enabled: true, webhookUrl: String(b.webhookUrl || "") } }) };
+        }
+        return { ok: true, json: async () => ({ ok: true, panels: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }], parts: [] }) };
+      },
+    });
+    const { internals, tree, listeners, FakeEventSource } = mounted;
+
+    // 1. 35-bodies.js: true same-origin sandbox, safeFrameUrl, external plugin iframe, and <video> preview
+    internals.store.set({
+      catalog: [
+        { id: "prototype-preview", title: "原型沙盘", icon: "🏔" },
+        { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" },
+        { id: "ext-ok", title: "外部工具", group: "plugin", entryUrl: "https://plugin.example.com/ui" },
+        { id: "ext-bad", title: "危险外链", group: "plugin", entryUrl: "javascript:alert(1)" },
+      ],
+      previews: {
+        currentVersionId: "v-html",
+        versions: [
+          { versionId: "v-html", filePath: "sandbox/index.html", label: "HTML" },
+          { versionId: "v-js", url: "javascript:alert(1)", label: "BadJS" },
+          { versionId: "v-data", url: "data:text/html,<script>", label: "BadData" },
+          { versionId: "v-mp4", url: "https://cdn.example.com/demo.mp4", label: "MP4" },
+        ],
+      },
+      selectedPreviewId: "v-html",
+    });
+    internals.openPanel("prototype-preview", { pinned: true });
+    const pvIframe = find(tree(), (n) => n.type === "iframe" && String(n.props?.src).includes("/preview/v-html/"));
+    expect(pvIframe?.props?.sandbox).toBe("allow-scripts allow-forms allow-same-origin allow-modals allow-popups");
+
+    internals.store.set({ selectedPreviewId: "v-js" });
+    expect(find(tree(), (n) => n.type === "iframe" && n.props?.title === "BadJS")?.props?.src).toBe("about:blank");
+    internals.store.set({ selectedPreviewId: "v-data" });
+    expect(find(tree(), (n) => n.type === "iframe" && n.props?.title === "BadData")?.props?.src).toBe("about:blank");
+
+    internals.store.set({ selectedPreviewId: "v-mp4" });
+    const videoEl = find(tree(), (n) => n.type === "video");
+    expect(videoEl).toBeDefined();
+    expect(videoEl?.props?.controls).toBe(true);
+    expect(videoEl?.props?.playsInline).toBe(true);
+    expect(videoEl?.props?.src).toBe("https://cdn.example.com/demo.mp4");
+
+    internals.openPanel("ext-ok", { pinned: true });
+    const extOkFrame = find(tree(), (n) => n.type === "iframe" && n.props?.["data-plugin-frame"] === "ext-ok");
+    expect(extOkFrame?.props?.sandbox).toBe("allow-scripts allow-forms allow-same-origin allow-popups");
+    internals.openPanel("ext-bad", { pinned: true });
+    expect(find(tree(), (n) => n.type === "iframe" && n.props?.["data-plugin-frame"] === "ext-bad")).toBeUndefined();
+
+    // 2. 26-dock.js + 40-panel.js: split mode keeps compact tab switcher strip visible for panels #3 and #4
+    internals.closeAllPanels();
+    internals.openPanel("prototype-preview", { pinned: true });
+    internals.openPanel("blueprint", { pinned: true });
+    internals.openPanel("task-board", { pinned: true });
+    internals.openPanel("activity-stream", { pinned: true });
+    internals.selectDockTab("blueprint");
+    internals.toggleDockSplit();
+    const splitTree = tree();
+    const splitBar = find(splitTree, (n) => n.props?.["data-dsh-dock-bar"] === "true");
+    expect(splitBar).toBeDefined();
+    expect(splitBar?.props?.["data-split"]).toBe("true");
+    expect(collect(splitBar, (n) => typeof n.props?.["data-dock-tab"] === "string")).toHaveLength(4);
+
+    // 3. 25-layout.js: applySurface preserves activeDockId and manually pinned panels
+    internals.pinPanel("prototype-preview"); // unpin -> false
+    internals.pinPanel("prototype-preview"); // pin -> true (manualPin)
+    internals.applySurface({
+      panels: [
+        { panelId: "blueprint", pinned: false },
+        { panelId: "remote-commander", pinned: false },
+      ],
+    });
+    expect(internals.store.get().activeDockId).toBe("blueprint");
+    expect(internals.store.get().panels["prototype-preview"]?.pinned).toBe(true);
+
+    // 4. 50-cursors.js + 52-neural-links.js: micro-drift changes cursor transform smoothly over time, pruneTrailsNow notifies live, IME guard on cursorPop
+    const parseTransform = (node: VNode | undefined) => {
+      const m = /translate3d\(([-\d.]+)px,([-\d.]+)px,0\)/.exec(String(node?.props?.style && (node.props.style as Record<string, unknown>).transform));
+      return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+    };
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "agent.cursor", agentId: "w-drift", roleName: "执行代理", roleId: "worker.dev", anchorId: "panel:blueprint", action: "edit" }),
+    });
+    const pos0 = parseTransform(find(tree(), (n) => n.props?.["data-cursor-agent"] === "w-drift"));
+    fakeNow += 650;
+    const pos1 = parseTransform(find(tree(), (n) => n.props?.["data-cursor-agent"] === "w-drift"));
+    expect(pos0).not.toBeNull();
+    expect(pos1).not.toBeNull();
+    expect(Math.hypot(pos1!.x - pos0!.x, pos1!.y - pos0!.y)).toBeGreaterThan(0.5);
+
+    pendingTimeouts.length = 0;
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "agent.cursor", agentId: "w-drift", roleName: "执行代理", roleId: "worker.dev", anchorId: "panel:task-board", action: "edit" }),
+    });
+    tree();
+    let liveNotified = false;
+    const unsubLive = (internals as unknown as { attachLiveSub: (fn: () => void) => () => void }).attachLiveSub(() => { liveNotified = true; });
+    fakeNow += 2000;
+    const sweepTask = pendingTimeouts.find((t) => t.ms >= 1000 && t.ms <= 1300);
+    expect(sweepTask).toBeDefined();
+    sweepTask!.fn();
+    expect(liveNotified).toBe(true);
+    unsubLive();
+
+    internals.store.set({
+      cursors: {
+        "w-pop": { agentId: "w-pop", roleName: "执行代理", roleId: "worker.dev", color: "#7b61ff", anchorId: "panel:task-board", ticketId: "T-0001", seenAt: fakeNow },
+      },
+      cursorPop: { agentId: "w-pop", ticketId: "T-0001", text: "" },
+    });
+    const popInput = find(tree(), (n) => n.props?.["data-cursor-pop-input"] === "w-pop")!;
+    (popInput.props!.onChange as (e: unknown) => void)({ target: { value: "先补单元测试" } });
+    expect(internals.store.get().cursorPop?.text).toBe("先补单元测试");
+    (popInput.props!.onKeyDown as (e: unknown) => void)({ key: "Enter", isComposing: true, preventDefault: () => undefined });
+    expect(internals.store.get().cursorPop).not.toBeNull();
+
+    // 5. 51-beam-pulses.js: bidirectional outbound & inbound energy projectiles on Star-Map & Neural Links
+    internals.openPanel("activity-stream", { pinned: true });
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "remote.updated", actor: "human", summary: "急单：加急处理" }),
+    });
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({ event: "mobile.updated", direction: "outbound", actor: "qa.blackbox", summary: "验收完成" }),
+    });
+    const pulseTree = tree();
+    expect(find(pulseTree, (n) => n.props?.["data-beam-pulse"] === "remote.updated" && n.props?.["data-pulse-direction"] === "inbound")).toBeDefined();
+    expect(find(pulseTree, (n) => n.props?.["data-beam-pulse"] === "mobile.updated" && n.props?.["data-pulse-direction"] === "outbound")).toBeDefined();
+    expect(collect(pulseTree, (n) => typeof n.props?.["data-neural-pulse"] === "string").length).toBeGreaterThanOrEqual(2);
+
+    // 6. 36-ticket-mini.js: pointercancel & blur clean up resizing + maximize preserves/restores size
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0001", tab: "ticket", loading: false, data: {}, error: null,
+        prefix: "用户追加", customPrefix: "", note: "", sending: false,
+        pos: { x: 200, y: 120 }, size: { w: 640, h: 500 }, maximized: false, resizing: false,
+      },
+    });
+    const miniResize = find(tree(), (n) => n.props?.["data-mini-resize"] === "true")!;
+    (miniResize.props!.onPointerDown as (e: unknown) => void)({ clientX: 840, clientY: 620, button: 0, stopPropagation: () => {}, preventDefault: () => {} });
+    expect(internals.store.get().miniTicket?.resizing).toBe(true);
+    listeners.pointercancel.forEach((fn) => fn({}));
+    expect(internals.store.get().miniTicket?.resizing).toBe(false);
+
+    const maxBtn = find(tree(), (n) => n.props?.["data-mini-maximize"] === "true")!;
+    (maxBtn.props!.onClick as () => void)();
+    expect(internals.store.get().miniTicket?.maximized).toBe(true);
+    (find(tree(), (n) => n.props?.["data-mini-maximize"] === "true")!.props!.onClick as () => void)();
+    expect(internals.store.get().miniTicket?.maximized).toBe(false);
+    expect(internals.store.get().miniTicket?.size).toEqual({ w: 640, h: 500 });
+
+    // 7. 38-remote-commander.js: clearing remoteWebhookDraft back to "" does not snap back to old webhookUrl
+    internals.openPanel("remote-commander", { pinned: true });
+    internals.store.set({ remoteDevOpen: true, remoteCommander: { enabled: true, webhookUrl: "https://old.example/hook" } });
+    const whInput = find(tree(), (n) => n.props?.["data-remote-webhook-input"] === "true")!;
+    (whInput.props!.onChange as (e: unknown) => void)({ target: { value: "" } });
+    expect(internals.store.get().remoteWebhookDraft).toBe("");
+    expect(find(tree(), (n) => n.props?.["data-remote-webhook-input"] === "true")?.props?.value).toBe("");
+    (find(tree(), (n) => n.props?.["data-remote-webhook-save"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(internals.store.get().remoteCommander?.webhookUrl).toBe("");
+    expect(find(tree(), (n) => n.props?.["data-remote-webhook-input"] === "true")?.props?.value).toBe("");
+
+    // 8. 60-overlay.js + 15-api.js: disposeRuntime unsubscribes sessions listener so old bundle never ghost-subscribes
+    internals.subscribeSessions({
+      get(key: string) {
+        return key === "sessions" ? { activeSessionId: "sess-1", subscribe(cb: (v: unknown) => void) { subCb = cb; } } : null;
+      },
+    });
+    expect(internals.store.get().sessionId).toBe("sess-1");
+    internals.disposeRuntime();
+    subCb!({ activeSessionId: "sess-ghost" });
+    expect(internals.store.get().sessionId).toBe("sess-1");
   });
 });

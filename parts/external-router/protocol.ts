@@ -37,6 +37,7 @@ export interface DshStreamChunk {
 }
 
 const HUMAN_SOURCE_KINDS = new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal"]);
+const SYNTHETIC_TEXT_RE = /^(?:\s*Time sampled while preparing turn\b|\s*<(?:dsh-time-context|system-reminder)\b)/i;
 
 export function contentToText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -72,6 +73,14 @@ export function isRealHumanUserMessage(m: DshMessageLike | undefined | null): bo
   return Boolean(contentToText(m.content) || hasImageBlock(m.content));
 }
 
+function isSyntheticDshInjection(m: DshMessageLike | undefined | null): boolean {
+  if (!m || m.role !== "user") return false;
+  const kind = typeof m.source?.kind === "string" ? m.source.kind : "";
+  if (kind) return !HUMAN_SOURCE_KINDS.has(kind);
+  if (m.id) return false;
+  return SYNTHETIC_TEXT_RE.test(contentToText(m.content));
+}
+
 /** Extract both text and image blocks from the latest real human turn(s). */
 export function extractLatestUserTurn(messages: DshMessageLike[] = []): {
   text: string;
@@ -101,7 +110,7 @@ export function extractLatestUserTurn(messages: DshMessageLike[] = []): {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m?.role === "assistant" && contentToText(m.content)) break;
-      if (m?.role === "user" && (contentToText(m.content) || hasImageBlock(m.content))) {
+      if (m?.role === "user" && !isSyntheticDshInjection(m) && (contentToText(m.content) || hasImageBlock(m.content))) {
         collectFrom(m);
         break;
       }
@@ -114,7 +123,7 @@ export function extractLatestUserTurn(messages: DshMessageLike[] = []): {
 export function extractConversationKey(messages: DshMessageLike[] = []): string {
   const firstUser =
     messages.find((m) => isRealHumanUserMessage(m)) ??
-    messages.find((m) => m?.role === "user" && Boolean(contentToText(m.content) || hasImageBlock(m.content)));
+    messages.find((m) => m?.role === "user" && !isSyntheticDshInjection(m) && Boolean(contentToText(m.content) || hasImageBlock(m.content)));
   if (firstUser && typeof firstUser.id === "string" && firstUser.id.trim()) {
     return firstUser.id.trim();
   }
@@ -137,7 +146,7 @@ export function extractLatestUserText(messages: DshMessageLike[] = []): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
     if (m?.role === "assistant" && contentToText(m.content)) break;
-    if (m?.role === "user") {
+    if (m?.role === "user" && !isSyntheticDshInjection(m)) {
       const txt = contentToText(m.content);
       if (txt) return txt;
     }

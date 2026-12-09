@@ -8,6 +8,13 @@
 
 > **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
 
+### ✅ 蓝图全量补齐与设计哲学全面审计收官
+
+- **双账本 `wb_vault` + `mtime` 增量索引 + KV Cache 首轮零锁死**：`parts/knowledge-vault/` 新增短期项目便签账本（`ttlHours` / `scope:"transient"`，自动过期不污染冻结 `USER.md`）、`mtime` 增量 FTS5 自动重建与按工作区隔离的 `qa.reviewed` 教训；`loader/index.js` 修复首轮记忆预热竞态不再永久冻结 `""` 空串，保护 Prompt KV Cache 前缀命中。
+- **跨端多工作区闭环（`:8952` 多租户 Hub + `wb_mobile` 全面开放 + 实拍直达沙盘）**：`examples/parts/mobile-companion.mjs` 升级为多工作区共享 `:8952` 多租户网关（`HUB_KEY` 无缝移交、`GET /remote/ping` 暴露 `workspaceCount`），`wb_mobile` 对 `coordinator` / `worker` / `qa` 全开放并支持 `registerPreview`；新增 `POST /remote/mobile/artifact` 将手机实拍/截图直接送入同源原型沙盘并唤醒工单；`remote-commander` 补齐 `急单：xxx`（豁免峰谷限流）、`草稿：xxx`（直落蓝图草稿本）与 `GET /remote/state?sinceSeq=` 增量事件流，放开局域网 Webhook 并移除冗余拦路门禁。
+- **真同源 `/preview` 沙盘 + 光标微漂移与双向能量脉冲 + 慢模型无限制通道**：`/preview` 原生支持 ES Modules、`localStorage`、`.mp4` `206` Range 流式拖动与 iframe 内虚拟光标落点；全息光标叠加 `Micro-drift` 微漂移与双向能量光束脉冲；`session-orchestrator` 默认 `maxConcurrentWorkers: 4`，`turnTimeoutMs` 与 `spawnTimeoutMs`（15s）解耦并打通 ACP `driver.stop()` 与全宿主多工作区空闲静默重启；`errand.ts` 抽象复用为通用 `fast-track.ts`。
+- **架构与隐私门禁全绿**：16 个核心零件零横向引用、非测试源码 `≤ 350` 行、前端 ES5 纯净零 `setInterval(` 且 `≤ 335` 行（`34-role-chat.js ≤ 280` 行）、零个人隐私路径/IP 泄漏。
+
 ### 🧭 非监工式透明动作表盘 + 确定性终态回执 + 单槽位保留 Worktree 重拉
 
 - **透明动作表盘（`SessionLiveActivity` + `session.activity` SSE）**：`core/session-activity.ts` 结合宿主 `getHostSessionTurnState` 与工具起止遥测实时投影 `/state.sessionActivity`，编队星图与角色气泡顶部直显 **`🛠️ activeTool · elapsed`** 与 **`⏸️ 已停轮次·未交单`**（`idle_unsubmitted`），并在 [`docs/demo/index.html`](docs/demo/index.html) 同步上线演练；绝不设任意超时断头台误杀慢任务。

@@ -79,6 +79,7 @@ export async function safeMergeWorktree(
   if (addRes.code !== 0) {
     return { ok: false, merged: false, branch, workDir, detail: addRes.stderr.trim() || addRes.stdout.trim() };
   }
+  await runGit(workDir, ["reset", "-q", "HEAD", "--", ".workbench", ".worktrees"]).catch(() => {});
   const staged = await runGit(workDir, ["diff", "--cached", "--quiet"]);
   if (staged.code === 1) {
     const commitRes = await runGit(workDir, [
@@ -99,6 +100,9 @@ export async function safeMergeWorktree(
     return { ok: false, merged: false, conflict: true, branch, workDir, detail };
   }
 
+  // Never commit .workbench/ temp QA artifacts or .worktrees/ into main branch merges.
+  await runGit(workspaceDir, ["reset", "-q", "HEAD", "--", ".workbench", ".worktrees"]).catch(() => {});
+
   // Check if MERGE_HEAD exists (already up-to-date won't have MERGE_HEAD).
   const mergeHead = await runGit(workspaceDir, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]);
   if (mergeHead.code === 0) {
@@ -114,6 +118,7 @@ export async function safeMergeWorktree(
   }
 
   await driver.cleanup(workDir).catch(() => {});
+  await runGit(workspaceDir, ["worktree", "prune"]).catch(() => {});
   if (branch.startsWith("worktree/")) {
     await runGit(workspaceDir, ["branch", "-D", branch]).catch(() => {});
   }

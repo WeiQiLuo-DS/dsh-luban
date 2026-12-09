@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -612,5 +612,137 @@ setTimeout(() => {
     expect(lastDynCall).toMatchObject({ name: "wb_vault", role: "WORKER.CUSTOM", roleId: "WORKER.CUSTOM" });
     const qaTools = ((customQaRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
     expect(qaTools).toEqual(["wb_review", "wb_vault", "custom_dropin_tool", "hot_dropin_probe"]);
+  });
+
+  it("wires real driver.stop(), negotiates image=false capability, kills failed initialize, and avoids synthetic dsh-time-context fallback", async () => {
+    // 1) protocol.ts: synthetic dsh-time-context / agent-instructions only must NOT fall back to raw noise
+    const onlyNoise = [
+      { id: "sys-1", role: "user", source: { kind: "agent-instructions" }, content: "<system-reminder>sys</system-reminder>" },
+      { role: "user", content: "Time sampled while preparing turn 1, step 1: 2026-12-09 12:00" },
+    ];
+    expect(extractLatestUserTurn(onlyNoise)).toEqual({ text: "", images: [] });
+    expect(extractLatestUserText(onlyNoise)).toBe("");
+
+    // 2) ACP server returning promptCapabilities.image = false, plus real driver.stop() termination
+    const dir = makeTempDir();
+    const homeDir = makeTempDir();
+    const pidLog = join(dir, "pids.txt");
+    const hangMark = join(dir, "hung.txt");
+    const noImgAcp = join(dir, "noimg-acp.mjs");
+    writeFileSync(
+      noImgAcp,
+      `
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(pidLog)}, process.pid + "\\n");
+const rl = createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const { id, method } = msg;
+  if (method === "initialize") {
+    return send({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } } });
+  }
+  if (method === "session/new") {
+    return send({ jsonrpc: "2.0", id, result: { sessionId: "acp-noimg-1", models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "M1" }] } } });
+  }
+  if (method === "session/prompt") {
+    // Hold open until cancelled/killed if text contains HANG_TEST
+    const text = (msg.params?.prompt || []).map((b) => b.text || "").join(" ");
+    if (text.includes("HANG_TEST")) {
+      writeFileSync(${JSON.stringify(hangMark)}, "1");
+      return;
+    }
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-noimg-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + text } } } });
+    return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+    const shim = writeCliShim(dir, "noimg-acp", noImgAcp);
+    const kernel = await createKernel({
+      workspaceDir: dir,
+      homeDir,
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        externalRouters: [{ id: "external-noimg", name: "NoImg ACP", binary: shim, extraArgs: ["acp"], protocol: "acp-stdio" }],
+      },
+    });
+    const hub = getExternalRouterHub(kernel.getChassis())!;
+    const adapter = hub.getLlmAdapters()[0].adapter;
+    const driver = kernel.getChassis().getRuntimes?.().find((r) => r.id === "cli.external-noimg")!;
+    expect(driver).toBeDefined();
+
+    // Streaming only synthetic noise returns empty notice without spawning ACP
+    const noiseChunks = [];
+    for await (const c of adapter.stream({ provider: "external-noimg", model: "m1", messages: onlyNoise })) noiseChunks.push(c);
+    expect(noiseChunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("")).toContain("未收到用户输入内容");
+    expect(() => readFileSync(pidLog, "utf8")).toThrow();
+
+    // Real driver spawn -> hang on send -> driver.stop() physically aborts and spawns fresh on next turn
+    const handle = await driver.spawn({ roleId: "worker.dev", title: "W1", cwd: dir });
+    const hungSend = driver.send(handle.sessionId, "HANG_TEST");
+    await vi.waitFor(() => {
+      if (!existsSync(hangMark)) throw new Error("waiting for HANG_TEST prompt");
+    }, { timeout: 5000, interval: 25 });
+    await driver.stop(handle.sessionId);
+    await expect(hungSend).resolves.toMatchObject({ accepted: true });
+
+    // After initialize, listModels & resolveModel reflect imageSupported: false -> ["text"]
+    const models = await adapter.listModels("external-noimg");
+    expect(models[0].inputModalities).toEqual(["text"]);
+    const resolved = await adapter.resolveModel("external-noimg", "m1");
+    expect(resolved.inputModalities).toEqual(["text"]);
+
+    // Subsequent send spawns a brand new ACP process (2nd PID logged)
+    const handle2 = await driver.spawn({ roleId: "worker.dev", title: "W2", cwd: dir });
+    const res2 = await driver.send(handle2.sessionId, "hello");
+    expect(res2.reply).toContain("ok:hello");
+    const pids = readFileSync(pidLog, "utf8").trim().split(/\r?\n/);
+    expect(pids.length).toBe(2);
+
+    // 3) Failed initialize kills child process cleanly so no orphan leaks
+    const failInitAcp = join(dir, "fail-init-acp.mjs");
+    const failPidFile = join(dir, "fail-pid.txt");
+    writeFileSync(
+      failInitAcp,
+      `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(failPidFile)}, String(process.pid));
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "init boom" } }) + "\\n");
+  }
+});
+`,
+      "utf8",
+    );
+    const failShim = writeCliShim(dir, "fail-init-acp", failInitAcp);
+    const failKernel = await createKernel({
+      workspaceDir: dir,
+      homeDir: makeTempDir(),
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        externalRouters: [{ id: "external-fail-init", name: "Fail Init ACP", binary: failShim, extraArgs: ["acp"], protocol: "acp-stdio" }],
+      },
+    });
+    const failDriver = failKernel.getChassis().getRuntimes?.().find((r) => r.id === "cli.external-fail-init")!;
+    const fh = await failDriver.spawn({ roleId: "worker.dev", title: "F", cwd: dir });
+    await expect(failDriver.send(fh.sessionId, "hi")).rejects.toThrow(/init boom/);
+    await new Promise((r) => setTimeout(r, 80));
+    const failPid = Number(readFileSync(failPidFile, "utf8").trim());
+    let alive = true;
+    try { process.kill(failPid, 0); } catch { alive = false; }
+    expect(alive).toBe(false);
+    await failKernel.dispose();
+    await kernel.dispose();
   });
 });

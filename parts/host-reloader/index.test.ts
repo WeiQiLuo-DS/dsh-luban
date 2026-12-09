@@ -682,6 +682,29 @@ describe("handoff contract", () => {
     expect(isRecoverableHandoff({ ...read.data!, runId: "" } as never, now)).toMatchObject({ ok: false, reason: "no-run-id" });
     expect(isRecoverableHandoff(null, now)).toMatchObject({ ok: false, reason: "missing" });
   });
+
+  it("preserves existing coordinatorSessionId when an unattached restart snapshot passes null", () => {
+    const dir = makeTemp();
+    const file = handoffPath(dir);
+    writeRestartHandoff(file, {
+      runId: "hr-1",
+      phase: "starting",
+      workspaceDir: dir,
+      coordinatorSessionId: "sess-coord-keep",
+      enableParts: [],
+      requestedAt: new Date().toISOString(),
+    });
+    const patched = writeRestartHandoff(file, {
+      runId: "hr-2",
+      phase: "starting",
+      workspaceDir: dir,
+      coordinatorSessionId: null,
+      enableParts: ["knowledge-vault"],
+      requestedAt: new Date().toISOString(),
+    });
+    expect(patched.coordinatorSessionId).toBe("sess-coord-keep");
+    expect(readRestartHandoff(file).data?.coordinatorSessionId).toBe("sess-coord-keep");
+  });
 });
 
 describe("scripts/silent-restart.ps1", () => {

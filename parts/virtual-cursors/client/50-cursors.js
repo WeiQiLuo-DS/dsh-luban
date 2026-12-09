@@ -1,4 +1,46 @@
-/* Presence cursors: visible-target resolution, target halo, click ripple, two-line badge, inline intervention. */
+/* Presence cursors: visible-target resolution, micro-drift physics, target halo, click ripple, two-line badge, inline intervention. */
+var cursorDriftRaf = null;
+var cursorDriftLastTick = 0;
+var cursorPopIme = false;
+function stopCursorDriftLoop() {
+  if (cursorDriftRaf !== null && typeof cancelAnimationFrame === "function") {
+    try { cancelAnimationFrame(cursorDriftRaf); } catch (e) {}
+  }
+  cursorDriftRaf = null;
+}
+function scheduleCursorDriftLoop() {
+  if (cursorDriftRaf !== null || typeof requestAnimationFrame !== "function") return;
+  if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+  cursorDriftRaf = requestAnimationFrame(function () {
+    cursorDriftRaf = null;
+    if (typeof runtimeDisposed !== "undefined" && runtimeDisposed) return;
+    var now = Date.now();
+    if (now - cursorDriftLastTick >= 45) {
+      cursorDriftLastTick = now;
+      if (typeof notifyLive === "function") notifyLive();
+    } else {
+      scheduleCursorDriftLoop();
+    }
+  });
+}
+function microDriftOffset(cursor, nowMs, state) {
+  if (!cursor) return { dx: 0, dy: 0 };
+  var tNow = typeof nowMs === "number" ? nowMs : Date.now();
+  var active = !!(cursor.seenAt && (tNow - cursor.seenAt) < 18000);
+  if (!active && typeof resolveSessionActivity === "function") {
+    var act = resolveSessionActivity(state, cursor.roleId, cursor.ticketId, cursor.sessionId || "");
+    if (act && act.turnState === "running") active = true;
+  }
+  if (!active) return { dx: 0, dy: 0 };
+  var s = String(cursor.agentId || cursor.roleId || "a");
+  var seed = 0;
+  for (var i = 0; i < s.length; i += 1) seed = (seed * 31 + s.charCodeAt(i)) & 65535;
+  var phase = (seed % 360) * 0.01745;
+  var t = tNow * 0.0024 + phase;
+  var dx = Math.round((Math.sin(t) * 4.5 + Math.sin(t * 2.1 + phase) * 1.1) * 10) / 10;
+  var dy = Math.round((Math.cos(t * 1.37 + phase * 0.7) * 4.5 + Math.cos(t * 1.9) * 1.0) * 10) / 10;
+  return { dx: dx, dy: dy };
+}
 function activeCursors(state) {
   var parts = state.parts || [];
   for (var i = 0; i < parts.length; i += 1) {
@@ -73,18 +115,12 @@ function cursorBadge(c, p) {
   var hint = c.ticketId ? "工单 " + c.ticketId : c.nodeId ? "蓝图小节 " + c.nodeId : c.roleName;
   var roleLine = c.roleName + (c.ticketId ? " · " + c.ticketId : "");
   return h("div", {
-    key: "badge-" + c.agentId,
-    className: "wb-cursor",
-    "data-cursor-agent": c.agentId,
-    "data-flip": flip ? "true" : "false",
-    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color },
+    key: "badge-" + c.agentId, className: "wb-cursor", "data-cursor-agent": c.agentId, "data-flip": flip ? "true" : "false",
+    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color }
   },
   h("span", { className: "wb-cursor-tip", style: { background: c.color, boxShadow: "0 0 10px " + c.color } }),
   h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
-    h("path", {
-      d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z",
-      fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1,
-    })),
+    h("path", { d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z", fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1 })),
   h("div", {
     className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
     title: "点击开启双向对话 / 原地纠偏 · " + hint,
@@ -98,17 +134,12 @@ function cursorBadge(c, p) {
   h("span", { className: "wb-cursor-badge-top" },
     h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
     h("span", { className: "wb-cursor-role" }, roleLine),
-    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" },
-      h("i", { style: { background: c.color } }),
-      h("i", { style: { background: c.color } }),
-      h("i", { style: { background: c.color } })),
+    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" }, h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } })),
     h("button", {
-      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId,
-      title: "打开「" + hint + "」💬 双向对话",
-      onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); },
+      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId, title: "打开「" + hint + "」💬 双向对话",
+      onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); }
     }, "💬 对话")),
-  h("span", { className: "wb-cursor-badge-sub" },
-    humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
+  h("span", { className: "wb-cursor-badge-sub" }, humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
   opened ? cursorPopover(c) : null);
 }
 function cursorPopover(c) {
@@ -128,10 +159,13 @@ function cursorPopover(c) {
     h("input", {
       className: "wb-cursor-pop-input", "data-cursor-pop-input": c.agentId, type: "text",
       value: pop.text || "", placeholder: "一句话纠偏，回车直达该代理当前轮次",
+      onCompositionStart: function () { cursorPopIme = true; },
+      onCompositionEnd: function () { cursorPopIme = false; },
+      onChange: updateCursorPopText,
       onInput: updateCursorPopText,
       onKeyDown: function (ev) {
         if (!ev) return;
-        if (typeof isImeComposing === "function" && isImeComposing(ev)) return;
+        if (cursorPopIme || (typeof isImeComposing === "function" && isImeComposing(ev))) return;
         if (ev.key === "Enter") { if (ev.preventDefault) ev.preventDefault(); submitCursorPop(c); }
         else if (ev.key === "Escape") closeCursorPop();
       }
@@ -147,16 +181,11 @@ function cursorHalo(c, p) {
   return h("div", {
     key: "halo-" + c.agentId, className: "wb-cursor-halo", "data-cursor-halo": c.agentId, "aria-hidden": "true",
     style: {
-      left: (p.left - 4) + "px", top: (p.top - 4) + "px",
-      width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
-      borderColor: c.color, color: c.color,
-      boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26",
-    },
-  },
-  h("i", { className: "wb-halo-c", "data-pos": "tl" }),
-  h("i", { className: "wb-halo-c", "data-pos": "tr" }),
-  h("i", { className: "wb-halo-c", "data-pos": "bl" }),
-  h("i", { className: "wb-halo-c", "data-pos": "br" }));
+      left: (p.left - 4) + "px", top: (p.top - 4) + "px", width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
+      borderColor: c.color, color: c.color, boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26"
+    }
+  }, h("i", { className: "wb-halo-c", "data-pos": "tl" }), h("i", { className: "wb-halo-c", "data-pos": "tr" }),
+  h("i", { className: "wb-halo-c", "data-pos": "bl" }), h("i", { className: "wb-halo-c", "data-pos": "br" }));
 }
 function cursorRipple(c, p) {
   if (!c.click || !p) return null;
@@ -167,26 +196,38 @@ function cursorRipple(c, p) {
 }
 function cursorLayer(state) {
   var list = activeCursors(state);
-  if (!list.length) return null;
+  var nowMs = Date.now();
+  var pulsesNow = typeof activeBeamPulses === "function" ? activeBeamPulses(nowMs) : [];
+  if (!list.length && !pulsesNow.length) return null;
   var resolvedPairs = [];
   for (var i = 0; i < list.length; i += 1) {
     var c = list[i];
     var p = resolveCursorTarget(c);
     if (p) resolvedPairs.push({ c: c, p: p });
   }
-  if (!resolvedPairs.length) return null;
+  if (!resolvedPairs.length && !pulsesNow.length) return null;
   if (typeof applyCursorFlocking === "function") resolvedPairs = applyCursorFlocking(resolvedPairs);
+  var anyDrifting = false;
   var items = [];
   for (var j = 0; j < resolvedPairs.length; j += 1) {
     var pair = resolvedPairs[j];
-    var halo = cursorHalo(pair.c, pair.p);
+    var drift = microDriftOffset(pair.c, nowMs, state);
+    var pos = pair.p;
+    if (drift.dx !== 0 || drift.dy !== 0) {
+      anyDrifting = true;
+      pos = Object.assign({}, pos, { x: Math.round((pos.x + drift.dx) * 10) / 10, y: Math.round((pos.y + drift.dy) * 10) / 10 });
+      pair.p = pos;
+    }
+    var halo = cursorHalo(pair.c, pos);
     if (halo) items.push(halo);
-    var ripple = cursorRipple(pair.c, pair.p);
+    var ripple = cursorRipple(pair.c, pos);
     if (ripple) items.push(ripple);
-    items.push(cursorBadge(pair.c, pair.p));
+    items.push(cursorBadge(pair.c, pos));
   }
+  if (anyDrifting) scheduleCursorDriftLoop();
   if (typeof recordCursorFlight === "function") recordCursorFlight(resolvedPairs);
   var neural = typeof neuralLinksSvg === "function" ? neuralLinksSvg(state, resolvedPairs) : null;
   if (neural) items.unshift(neural);
+  if (!items.length) return null;
   return h("div", { className: "wb-cursors", "data-cursor-layer": "true" }, items);
 }

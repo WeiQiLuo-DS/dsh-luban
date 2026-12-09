@@ -66,9 +66,7 @@ function fetchJson(url, opts) {
     return r.json().then(function (data) { if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status)); return data; });
   });
 }
-function postJson(url, body) {
-  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) });
-}
+function postJson(url, body) { return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) }); }
 function postSurface(body) {
   if (typeof fetch !== "function") return Promise.resolve({ ok: false });
   var ctx = activeContext();
@@ -102,29 +100,29 @@ function unsubscribeSessions() {
 }
 function subscribeSessions(ctx) {
   unsubscribeSessions();
-  if (!ctx || typeof ctx.get !== "function") return function () {};
   var s = null;
-  try { s = ctx.get("sessions"); } catch (e) { return function () {}; }
+  try { s = ctx && typeof ctx.get === "function" ? ctx.get("sessions") : null; } catch (e) { s = null; }
   if (!s) return function () {};
+  var disposedSub = false;
   var next = function (v) {
+    if (disposedSub || (typeof runtimeDisposed !== "undefined" && runtimeDisposed)) return;
     if (v && typeof v === "object") {
       if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
       applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId);
-      return;
-    }
-    store.set({ pressure: v });
+    } else store.set({ pressure: v });
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
   applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
   var rawUnsub = null;
-  try {
-    if (typeof s.subscribe === "function") rawUnsub = s.subscribe(next);
-    else if (typeof s.on === "function") rawUnsub = s.on("contextPressure", next);
-  } catch (e) {}
+  try { rawUnsub = typeof s.subscribe === "function" ? s.subscribe(next) : (typeof s.on === "function" ? s.on("contextPressure", next) : null); } catch (e) {}
   sessionUnsub = function () {
-    if (typeof rawUnsub === "function") { try { rawUnsub(); } catch (e) {} }
-    else if (typeof s.off === "function") { try { s.off("contextPressure", next); } catch (e) {} }
-    else if (typeof s.removeListener === "function") { try { s.removeListener("contextPressure", next); } catch (e) {} }
+    disposedSub = true;
+    try {
+      if (typeof rawUnsub === "function") rawUnsub();
+      else if (typeof s.unsubscribe === "function") s.unsubscribe(next);
+      else if (typeof s.off === "function") s.off("contextPressure", next);
+      else if (typeof s.removeListener === "function") s.removeListener("contextPressure", next);
+    } catch (e) {}
     rawUnsub = null;
   };
   return unsubscribeSessions;

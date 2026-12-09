@@ -374,4 +374,38 @@ describe("worktreeIsolationPart", () => {
     expect(readFileSync(join(ws, "other.txt"), "utf8")).toBe("worker other\n");
     expect(existsSync(join(ws, ".workbench", ".shadow-baselines"))).toBe(true);
   });
+
+  it("skips directory symlinks/junctions in shadow-dir without Windows EISDIR crashes and excludes .workbench from safeMergeWorktree", async () => {
+    const ws = makeTemp("dsh-shadow-symlink-");
+    const targetDir = makeTemp("dsh-shadow-link-target-");
+    writeFileSync(join(targetDir, "ext.txt"), "external\n", "utf8");
+    writeFileSync(join(ws, "real.txt"), "hello\n", "utf8");
+    makeDirLink(targetDir, join(ws, "linked-dir"));
+
+    const driver = createShadowDirDriver();
+    const prep = await driver.prepare("T-sym", ws);
+    expect(existsSync(join(prep.workDir, "real.txt"))).toBe(true);
+    expect(existsSync(join(prep.workDir, "linked-dir"))).toBe(false);
+    writeFileSync(join(prep.workDir, "real.txt"), "updated\n", "utf8");
+    // Also place a symlink inside workDir to verify collectFiles skips it cleanly without EISDIR
+    makeDirLink(targetDir, join(prep.workDir, "worker-link"));
+    await driver.merge(prep.workDir, ws);
+    expect(readFileSync(join(ws, "real.txt"), "utf8")).toBe("updated\n");
+    await driver.cleanup(prep.workDir);
+
+    // safeMergeWorktree excludes .workbench/ QA temp artifacts and deletes worktree/<ticketId> branch
+    const repo = initRepo();
+    const gitDriver = createGitWorktreeDriver();
+    const handle = await gitDriver.prepare("T-qa-art", repo);
+    const branch = String(handle.meta.branch);
+    mkdirSync(join(handle.workDir, ".workbench", "qa-temp"), { recursive: true });
+    writeFileSync(join(handle.workDir, ".workbench", "qa-temp", "trace.log"), "temp qa\n", "utf8");
+    writeFileSync(join(handle.workDir, "code.ts"), "export const ok = true;\n", "utf8");
+
+    const res = await safeMergeWorktree(gitDriver, handle.workDir, repo);
+    expect(res).toMatchObject({ ok: true, merged: true, branch });
+    expect(readFileSync(join(repo, "code.ts"), "utf8")).toBe("export const ok = true;\n");
+    expect(git(repo, "ls-files", ".workbench").trim()).toBe("");
+    expect(git(repo, "branch", "--list", branch).trim()).toBe("");
+  }, 15_000);
 });

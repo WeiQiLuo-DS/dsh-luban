@@ -258,8 +258,10 @@ export class OffPeakGate {
       const ev = evaluateRoleGate(this.now(), effModel, this.liveCache, this.config);
       if (ev.status === "flat") continue;
       await this.deps.stopWorkerForOffPeak(w.sessionId, w.roleId, w.ticketId);
-      this.deferredIds.add(w.ticketId);
-      paused.push(w.ticketId);
+      if (locateTicketDir(this.deps.ticketsRoot, w.ticketId)?.column === "backlog") {
+        this.deferredIds.add(w.ticketId);
+        paused.push(w.ticketId);
+      }
     }
     if (paused.length) this.emitState();
     return paused;

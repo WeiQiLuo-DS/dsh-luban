@@ -7,6 +7,7 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  futimesSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -29,6 +30,29 @@ import {
 
 export { normalizeModel, toSessionRecord };
 export type { RoleModel, SessionBinding, SessionState };
+
+const activeLockTokens = new Set<string>();
+
+function isLockStale(lockPath: string): boolean {
+  const st = statSync(lockPath);
+  if (Date.now() - st.mtimeMs <= 60_000) return false;
+  try {
+    const content = readFileSync(lockPath, "utf8").trim();
+    const head = content.split(/\s+/)[0] ?? "";
+    if (activeLockTokens.has(head)) return false;
+    const pid = Number(head.split(":")[0]);
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EPERM") return false;
+      }
+    }
+  } catch { /* unreadable -> treat as stale if >60s */ }
+  return true;
+}
 
 export class SessionStateStore {
   readonly path: string;
@@ -62,23 +86,23 @@ export class SessionStateStore {
     return this.load(true);
   }
 
-  /** Cross-process workspace lock; throws on timeout instead of breaking the lock. */
+  /** Cross-process workspace lock; refreshes live mtime and verifies ownership before release. */
   async withLock<T>(work: () => Promise<T>, timeoutMs = 4_000): Promise<T> {
     const lockPath = `${this.path}.lock`;
     mkdirSync(dirname(this.path), { recursive: true });
     const deadline = Date.now() + timeoutMs;
+    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
     let fd: number | undefined;
     while (fd === undefined) {
       try {
         fd = openSync(lockPath, "wx");
-        writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`, "utf8");
+        writeFileSync(fd, `${token} ${new Date().toISOString()}\n`, "utf8");
+        activeLockTokens.add(token);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
         if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw error;
         try {
-          if (Date.now() - statSync(lockPath).mtimeMs > 60_000) {
-            rmSync(lockPath, { force: true });
-          }
+          if (isLockStale(lockPath)) rmSync(lockPath, { force: true });
         } catch {
           /* retry after short sleep below */
         }
@@ -88,13 +112,27 @@ export class SessionStateStore {
         await new Promise((res) => setTimeout(res, 15 + Math.floor(Math.random() * 25)));
       }
     }
+    const heartbeat = setInterval(() => {
+      if (fd === undefined) return;
+      try {
+        const now = new Date();
+        futimesSync(fd, now, now);
+      } catch { /* ignore */ }
+    }, 15_000);
+    heartbeat.unref?.();
     try {
       this.reload();
       return await work();
     } finally {
+      clearInterval(heartbeat);
+      activeLockTokens.delete(token);
       if (fd !== undefined) {
         try { closeSync(fd); } catch { /* ignore */ }
-        try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+        try {
+          if (readFileSync(lockPath, "utf8").startsWith(`${token} `)) {
+            rmSync(lockPath, { force: true });
+          }
+        } catch { /* ignore */ }
       }
     }
   }
@@ -185,13 +223,17 @@ export class SessionStateStore {
     return undefined;
   }
 
-  findLastCompletedWorker(roleId?: string): { sessionId: string; binding: SessionBinding } | undefined {
+  findLastCompletedWorker(roleId?: string, driverId?: string): { sessionId: string; binding: SessionBinding } | undefined {
     const recency = (b: SessionBinding) => {
       const doneAt = b.lastCompletedAt ? Date.parse(b.lastCompletedAt) : NaN;
       return Number.isFinite(doneAt) ? doneAt : timeOf(b);
     };
     const candidates = this.listWorkers()
-      .filter(({ binding }) => (binding.completedTickets?.length ?? 0) > 0 && (!roleId || binding.roleId === roleId))
+      .filter(({ binding }) =>
+        (binding.completedTickets?.length ?? 0) > 0 &&
+        (!roleId || binding.roleId === roleId) &&
+        (!driverId || !binding.driverId || binding.driverId === driverId),
+      )
       .sort((a, b) => {
         if (a.binding.status === "idle" && b.binding.status !== "idle") return -1;
         if (a.binding.status !== "idle" && b.binding.status === "idle") return 1;

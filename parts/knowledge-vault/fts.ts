@@ -91,7 +91,7 @@ export function multiTermLikeSearch(db: DatabaseSync, term: string, topK: number
   }));
 }
 
-function walkStat(dir: string, filterExt: RegExp | null, acc: { count: number; maxMtime: number }): void {
+function walkStat(dir: string, filterExt: RegExp | null, acc: { count: number; maxMtime: number; totalBytes: number }): void {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
@@ -99,24 +99,39 @@ function walkStat(dir: string, filterExt: RegExp | null, acc: { count: number; m
       else if (entry.isFile() && (!filterExt || filterExt.test(entry.name))) {
         const st = statSync(full);
         acc.count += 1;
+        acc.totalBytes += st.size;
         if (st.mtimeMs > acc.maxMtime) acc.maxMtime = st.mtimeMs;
       }
     }
   } catch { /* ignore */ }
 }
 
-export function computeCorpusFingerprint(memoryDir: string, corpusDirs: readonly CorpusDirRef[]): string {
-  const acc = { count: 0, maxMtime: 0 };
-  for (const fixed of [join(memoryDir, "USER.md"), join(memoryDir, "journal.jsonl")]) {
+export interface CorpusStats {
+  count: number;
+  maxMtimeMs: number;
+  totalBytes: number;
+  fingerprint: string;
+}
+
+export function computeCorpusStats(memoryDir: string, corpusDirs: readonly CorpusDirRef[]): CorpusStats {
+  const acc = { count: 0, maxMtime: 0, totalBytes: 0 };
+  for (const fixed of [join(memoryDir, "USER.md"), join(memoryDir, "journal.jsonl"), join(memoryDir, "lessons.jsonl")]) {
     if (existsSync(fixed)) {
       try {
         const st = statSync(fixed);
         acc.count += 1;
+        acc.totalBytes += st.size;
         if (st.mtimeMs > acc.maxMtime) acc.maxMtime = st.mtimeMs;
       } catch { /* ignore */ }
     }
   }
   walkStat(join(memoryDir, "wiki"), /\.md$/i, acc);
+  walkStat(join(memoryDir, "lessons"), /\.(md|txt|jsonl)$/i, acc);
   for (const c of corpusDirs) walkStat(c.dir, /\.(md|txt)$/i, acc);
-  return `${acc.count}:${Math.round(acc.maxMtime)}`;
+  const fingerprint = `${acc.count}:${Math.round(acc.maxMtime)}:${acc.totalBytes}`;
+  return { count: acc.count, maxMtimeMs: acc.maxMtime, totalBytes: acc.totalBytes, fingerprint };
+}
+
+export function computeCorpusFingerprint(memoryDir: string, corpusDirs: readonly CorpusDirRef[]): string {
+  return computeCorpusStats(memoryDir, corpusDirs).fingerprint;
 }

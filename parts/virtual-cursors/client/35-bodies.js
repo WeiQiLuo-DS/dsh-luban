@@ -1,24 +1,16 @@
 /* Panel bodies: preview, blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
   return h("div", { className: "wb-empty" },
-    h("span", { className: "wb-empty-icon" }, icon),
-    h("span", { className: "wb-empty-title" }, title),
-    h("span", { className: "wb-muted" }, desc));
+    h("span", { className: "wb-empty-icon" }, icon), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
 }
 function tabBtn(label, active, onClick) {
   return h("button", { type: "button", className: "wb-tab", "data-active": active ? "true" : "false", onClick: onClick }, label);
 }
-
-function isImagePath(p) {
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
-}
-
+function isImagePath(p) { return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || "")); }
 function safeLinkHref(raw) {
   var s = String(raw || "").trim();
   if (!s) return "#";
-  var cleaned = s.replace(/[\u0000-\u0020]+/g, "");
-  if (/^(?:javascript|data|vbscript):/i.test(cleaned)) return "#";
-  return s;
+  return /^(?:javascript|data|vbscript):/i.test(s.replace(/[\u0000-\u0020]+/g, "")) ? "#" : s;
 }
 function renderMarkdownLinks(text) {
   var s = String(text || "");
@@ -51,16 +43,31 @@ function humanizeEventText(ev) {
   if (!rawSummary || rawSummary === rawKind) return label || rawKind || "系统事件";
   return label && rawSummary.indexOf(label) < 0 ? ("[" + label + "] " + rawSummary) : rawSummary;
 }
+function safeFrameUrl(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  var c = s.replace(/[\u0000-\u0020]+/g, "");
+  if (/^https?:\/\//i.test(c) || /^\/(?!\/)/.test(c) || /^\.\.?\//.test(c)) return s;
+  if (/^[a-z0-9+.-]+:/i.test(c) || /^\/\//.test(c)) return "";
+  return s;
+}
 function previewSrcFor(v) {
-  return /^https?:\/\//i.test(String(v.filePath || ""))
-    ? v.filePath
-    : withContextQuery(URLS.preview + "/" + encodeURIComponent(v.versionId) + "/");
+  var u = v && v.url ? String(v.url).trim() : "";
+  if (u) return safeFrameUrl(u) || "about:blank";
+  var fp = v && v.filePath ? String(v.filePath) : "";
+  if (/^https?:\/\//i.test(fp)) return safeFrameUrl(fp) || "about:blank";
+  if (/^[a-z0-9+.-]+:/i.test(fp.replace(/[\u0000-\u0020]+/g, ""))) return "about:blank";
+  return withContextQuery(URLS.preview + "/" + encodeURIComponent((v && v.versionId) || "") + "/");
 }
 function previewBox(v, frameCls) {
   var src = previewSrcFor(v);
-  return isImagePath(v.filePath)
+  var rawRef = String((v && (v.url || v.filePath)) || "");
+  if (/\.(mp4|webm)(\?|#|$)/i.test(rawRef)) {
+    return h("video", { src: src, controls: true, playsInline: true, style: { width: "100%", height: "100%", background: "#000" } });
+  }
+  return isImagePath(v.filePath || v.url)
     ? h("img", { src: src, alt: v.label || v.versionId, className: "wb-preview-img" })
-    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms" });
+    : h("iframe", { src: src, title: v.label || v.versionId, className: frameCls || "wb-preview-frame", sandbox: "allow-scripts allow-forms allow-same-origin allow-modals allow-popups" });
 }
 function previewBody(state) {
   var pv = state.previews || { versions: [], currentVersionId: null, approvedVersionId: null };
@@ -299,9 +306,13 @@ function settingsBody(state) {
 function pluginPanelBody(id) {
   var spec = panelSpec(id);
   var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
-  if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
-    var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
-    return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms" });
+  if (rawUrl) {
+    var fullUrl = /^\/(?!\/)/.test(rawUrl)
+      ? withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl))
+      : safeFrameUrl(rawUrl);
+    if (fullUrl) {
+      return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms allow-same-origin allow-popups" });
+    }
   }
   var view = spec && spec.view;
   if (view && typeof view.html === "string" && view.html.trim()) {

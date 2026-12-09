@@ -49,16 +49,19 @@ function dockTabCount(state, id) {
   return "";
 }
 function dockTabBar(state, currentId, dockedList) {
-  if (!dockedList || dockedList.length < 2 || state.dockSplit) return null;
-  return h("nav", { className: "wb-dock-bar", "data-dsh-dock-bar": "true", role: "tablist" }, dockedList.map(function (tid) {
+  var show = typeof showDockTabBar === "function" ? showDockTabBar(state, currentId, dockedList) : (!state.dockSplit && dockedList && dockedList.length >= 2);
+  if (!show) return null;
+  var vis = state.dockSplit ? visibleDockMap(state) : null;
+  return h("nav", { className: "wb-dock-bar", "data-dsh-dock-bar": "true", "data-split": state.dockSplit ? "true" : "false", role: "tablist" }, dockedList.map(function (tid) {
     var tspec = panelSpec(tid);
     if (!tspec) return null;
     var active = tid === currentId;
+    var inSplit = !!(vis && vis[tid]);
     var dot = panelCursorColor(state, tid);
     var cnt = dockTabCount(state, tid);
     return h("button", {
       key: tid, type: "button", className: "wb-dock-tab", "data-dock-tab": tid,
-      "data-active": active ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false",
+      "data-active": active ? "true" : "false", "data-split-visible": inSplit ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false",
       title: tspec.title,
       onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); selectDockTab(tid); },
     },

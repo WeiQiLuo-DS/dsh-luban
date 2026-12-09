@@ -5,6 +5,7 @@ import { AcpSessionPool, type ApprovalHandler } from "./acp-client.ts";
 import {
   discoverLocalCliProfiles,
   discoverProfileModels,
+  getCachedImageSupport,
   initModelCache,
   refreshProfileModels,
   type CliModelEntry,
@@ -156,7 +157,7 @@ function buildDshAdapter(
   isCoordinatorBound: (workspaceDir: string) => boolean,
   getCoordinatorPrompt?: (workspaceDir: string) => Promise<string> | string,
 ): DshLlmAdapter {
-  const modalities = ["text", "image"];
+  const getModalities = (): string[] => (getCachedImageSupport(profile, homeDir) === false ? ["text"] : ["text", "image"]);
   const resolveEntry = async (modelId: string): Promise<CliModelEntry> => {
     const catalog = await discoverProfileModels(profile, homeDir);
     const found = catalog.find((m) => m.id === modelId);
@@ -178,6 +179,7 @@ function buildDshAdapter(
     },
     async listModels(provider) {
       const catalog = await discoverProfileModels(profile, homeDir);
+      const modalities = getModalities();
       return catalog.map((m) => ({
         provider,
         id: m.id,
@@ -195,7 +197,7 @@ function buildDshAdapter(
         id: model,
         name: entry.name || model,
         ...(entry.description ? { description: entry.description } : {}),
-        inputModalities: [...modalities],
+        inputModalities: getModalities(),
         context: { contextWindow: entry.contextWindow ?? defaultCtx },
         defaultMaxTokens: entry.maxTokens ?? 16_384,
       };
@@ -265,7 +267,7 @@ function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool):
     },
     async stop(sessionId) {
       handles.delete(sessionId);
-      acpPool.closeSession(`${profile.id}:${sessionId}`);
+      await acpPool.stopSession(`${profile.id}:${sessionId}`);
     },
   };
 }

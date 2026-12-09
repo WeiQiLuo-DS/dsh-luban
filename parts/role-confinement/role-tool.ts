@@ -49,8 +49,16 @@ function buildRole(args: Record<string, unknown>, existing: RoleProvider[]): Rol
   }
   const category = requested as Category;
 
-  const allow = uniq(list(args.allowTools ?? fullTools.allow));
+  const explicitAllow = uniq(list(args.allowTools ?? fullTools.allow));
+  const addAllow = uniq(list(args.addAllowTools ?? fullTools.addAllow));
+  const allow = explicitAllow.length > 0
+    ? uniq([...explicitAllow, ...addAllow])
+    : (addAllow.length > 0 && parent?.tools.allow !== undefined ? addAllow : []);
   let deny = uniq(list(args.denyTools ?? fullTools.deny));
+  if (addAllow.length > 0 && explicitAllow.length === 0 && parent?.tools.allow === undefined) {
+    const addSet = new Set(addAllow);
+    deny = deny.filter((d) => !addSet.has(d));
+  }
   if (category === "worker" || category === "qa") deny = uniq([...deny, ...NO_ASK_GUARD]);
 
   const tools: RoleProvider["tools"] = {};
@@ -86,6 +94,9 @@ function buildRole(args: Record<string, unknown>, existing: RoleProvider[]): Rol
   if (mounts.length) role.knowledgeMounts = mounts;
   const steps = list(args.workflowSteps).length ? list(args.workflowSteps) : list(full.workflowSteps);
   if (steps.length) role.workflowSteps = steps;
+  if (role.extends) {
+    resolveRole(role.id, [...existing.filter((item) => item.id !== role.id), role]);
+  }
   return role;
 }
 
@@ -121,7 +132,8 @@ export function mountRoleTool(chassis: WorkbenchChassis, env: PartEnv): void {
       category: { type: "string", description: "角色类别 coordinator | worker | qa（save 可选，默认继承父类）" },
       icon: { type: "string", description: "图标（可选）" },
       color: { type: "string", description: "主题色（可选）" },
-      allowTools: { type: "array", description: "额外工具白名单（可选）", items: { type: "string" } },
+      allowTools: { type: "array", description: "工具白名单（可选；设置后仅允许所列工具）", items: { type: "string" } },
+      addAllowTools: { type: "array", description: "在继承父类工具集基础上额外追加的允许工具（开放父类保持全量开放，封闭白名单父类追加进白名单）", items: { type: "string" } },
       denyTools: { type: "array", description: "额外禁用工具黑名单（可选）", items: { type: "string" } },
       isolation: { type: "string", description: "隔离模式：git-worktree | shadow-dir | none（可选）" },
       preset: { type: "string", description: "运行时预设名称（可选）" },

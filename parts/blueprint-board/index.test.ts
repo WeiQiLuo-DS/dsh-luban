@@ -931,4 +931,98 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
     const afterResolve = readJson<Array<{ questionId: string }>>(join(dir, ".workbench", "questions.json"));
     expect(afterResolve.some((q) => q.questionId === autoQid)).toBe(false);
   });
+
+  it("supports .mp4/.webm Range 206 streaming in /preview and enforces dependsOn guard on wb_ticket(start)", async () => {
+    const dir = makeTemp();
+    mkdirSync(join(dir, ".workbench", "preview", "vid"), { recursive: true });
+    const videoBytes = Buffer.from("0123456789ABCDEFGHIJ", "utf8");
+    writeFileSync(join(dir, ".workbench", "preview", "vid", "demo.mp4"), videoBytes);
+    writeFileSync(join(dir, ".workbench", "preview", "vid", "clip.webm"), "webmdata", "utf8");
+
+    const kernel = await makeKernel(dir);
+    await kernel.handleTool(
+      "wb_plan",
+      { action: "preview", op: "register", versionId: "vid", entryFile: ".workbench/preview/vid/demo.mp4", label: "Demo Video" },
+      { actor: "coordinator" },
+    );
+
+    const previewRoute = kernel.getChassis().getRoutes!().find((r) => r.suffix === "/preview")!;
+    const hitRange = async (rawUrl: string, range?: string) => {
+      const chunks: Buffer[] = [];
+      const headers: Record<string, string> = {};
+      const res = {
+        statusCode: 0,
+        setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = v; },
+        end: (b?: Buffer | string) => { if (b !== undefined) chunks.push(Buffer.isBuffer(b) ? b : Buffer.from(b)); },
+      };
+      await previewRoute.handler({
+        req: { method: "GET", url: rawUrl, headers: range ? { range } : {} },
+        res,
+        url: new URL(`http://127.0.0.1${rawUrl}`),
+      });
+      return { status: res.statusCode, headers, body: Buffer.concat(chunks).toString("utf8") };
+    };
+
+    const fullMp4 = await hitRange("/api/workbench-v2/preview?versionId=vid");
+    expect(fullMp4.status).toBe(200);
+    expect(fullMp4.headers["content-type"]).toBe("video/mp4");
+    expect(fullMp4.headers["accept-ranges"]).toBe("bytes");
+    expect(fullMp4.body).toBe("0123456789ABCDEFGHIJ");
+
+    const rangeMp4 = await hitRange("/api/workbench-v2/preview?versionId=vid", "bytes=4-9");
+    expect(rangeMp4.status).toBe(206);
+    expect(rangeMp4.headers["content-type"]).toBe("video/mp4");
+    expect(rangeMp4.headers["content-range"]).toBe("bytes 4-9/20");
+    expect(rangeMp4.headers["content-length"]).toBe("6");
+    expect(rangeMp4.body).toBe("456789");
+
+    const suffixWebm = await hitRange("/api/workbench-v2/preview/vid/clip.webm", "bytes=-4");
+    expect(suffixWebm.status).toBe(206);
+    expect(suffixWebm.headers["content-type"]).toBe("video/webm");
+    expect(suffixWebm.headers["content-range"]).toBe("bytes 4-7/8");
+    expect(suffixWebm.body).toBe("data");
+
+    const badRange = await hitRange("/api/workbench-v2/preview?versionId=vid", "bytes=99-120");
+    expect(badRange.status).toBe(416);
+    expect(badRange.headers["content-range"]).toBe("bytes */20");
+
+    // wb_ticket(start) dependency guard + ticket.started emission
+    const startedEvents: Array<Record<string, unknown>> = [];
+    kernel.getChassis().on("ticket.started", (p) => startedEvents.push(p as Record<string, unknown>));
+
+    const depA = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "Step A", goal: "Do A first" },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    const depB = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "Step B", goal: "Wait for A", hold: true, dependsOn: [depA.ticketId] },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+
+    await expect(
+      kernel.handleTool("wb_ticket", { action: "start", ticketId: depB.ticketId }, { actor: "worker.dev" }),
+    ).rejects.toThrow(/前置依赖尚未完成/);
+    expect(existsSync(join(dir, ".workbench", "tickets", "backlog", depB.ticketId))).toBe(true);
+    expect(existsSync(join(dir, ".workbench", "tickets", "in-progress", depB.ticketId))).toBe(false);
+    expect(startedEvents).toHaveLength(0);
+
+    // Move depA to done/ and start depB
+    await kernel.handleTool("wb_ticket", { action: "start", ticketId: depA.ticketId }, { actor: "worker.dev" });
+    await kernel.handleTool("wb_submit", { ticketId: depA.ticketId, usageGuide: "Done A" }, { actor: "worker.dev" });
+    mkdirSync(join(dir, ".workbench", "tickets", "done"), { recursive: true });
+    renameSync(
+      join(dir, ".workbench", "tickets", "in-review", depA.ticketId),
+      join(dir, ".workbench", "tickets", "done", depA.ticketId),
+    );
+
+    const startedB = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "start", ticketId: depB.ticketId },
+      { actor: "worker.dev" },
+    )) as { column: string; ticketId: string };
+    expect(startedB.column).toBe("in-progress");
+    expect(startedEvents.some((e) => e.ticketId === depB.ticketId)).toBe(true);
+  });
 });
