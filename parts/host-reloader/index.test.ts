@@ -109,9 +109,9 @@ function makeController(overrides: {
 }
 
 describe("host-reloader · tier split", () => {
-  it("auto on a clean shell performs the in-place hot swap and never arms a restart", () => {
+  it("auto on a clean shell performs the in-place hot swap and never arms a restart", async () => {
     const t = makeController({ shellDirty: false });
-    const result = t.controller.handle({ mode: "auto" }) as Record<string, unknown>;
+    const result = (await t.controller.handle({ mode: "auto" })) as Record<string, unknown>;
     expect(result).toMatchObject({ ok: true, tier: "hot" });
     expect(t.controller.phase).toBe("idle");
     expect(t.spawns).toHaveLength(0);
@@ -119,7 +119,7 @@ describe("host-reloader · tier split", () => {
     expect(t.emitted.some((e) => e.event === "client.reload")).toBe(true);
   });
 
-  it("hot reports an honest failure when no bundle was built", () => {
+  it("hot reports an honest failure when no bundle was built", async () => {
     const t = makeController({ shellDirty: false });
     const homeDir = t.homeDir;
     const emptyPkg = makeTemp();
@@ -132,14 +132,14 @@ describe("host-reloader · tier split", () => {
         throw new Error("must not spawn");
       },
     });
-    const result = controller.handle({ mode: "hot" }) as Record<string, unknown>;
+    const result = (await controller.handle({ mode: "hot" })) as Record<string, unknown>;
     expect(result.ok).toBe(false);
     expect(String(result.error)).toContain("npm run build");
   });
 
-  it("auto on a dirty shell arms only after the launch plan validates", () => {
+  it("auto on a dirty shell arms only after the launch plan validates", async () => {
     const t = makeController({ shellDirty: true });
-    const result = t.controller.handle({ mode: "auto", quietWindowSec: 0, countdownSec: 2 }) as Record<string, unknown>;
+    const result = (await t.controller.handle({ mode: "auto", quietWindowSec: 0, countdownSec: 2 })) as Record<string, unknown>;
     expect(result).toMatchObject({ ok: true, tier: "restart", phase: "armed" });
     expect(existsSync(launchPlanPath(t.homeDir))).toBe(true);
     const plan = JSON.parse(readFileSync(launchPlanPath(t.homeDir), "utf8")) as Record<string, unknown>;
@@ -148,7 +148,7 @@ describe("host-reloader · tier split", () => {
     expect(t.spawns).toHaveLength(0);
   });
 
-  it("refuses an invalid desktop plan instead of killing anything", () => {
+  it("refuses an invalid desktop plan instead of killing anything", async () => {
     const homeDir = makeTemp();
     const controller = new HostReloader({
       workspaceDir: makeTemp(),
@@ -167,7 +167,7 @@ describe("host-reloader · tier split", () => {
         throw new Error("must not spawn");
       },
     });
-    const result = controller.handle({ mode: "restart" }) as Record<string, unknown>;
+    const result = (await controller.handle({ mode: "restart" })) as Record<string, unknown>;
     expect(result).toMatchObject({ ok: false, error: "unsupported-host" });
     expect(controller.phase).toBe("idle");
     expect(existsSync(handoffPath(homeDir))).toBe(false);
@@ -318,9 +318,9 @@ describe("host shapes: official desktop GUI vs CLI-inside-Electron (rework 2)", 
 });
 
 describe("host-reloader · double idle and handoff", () => {
-  it("waits for all sessions to be idle + the quiet window, counts down, then hands off", () => {
+  it("waits for all sessions to be idle + the quiet window, counts down, then hands off", async () => {
     const t = makeController({ shellDirty: true, busy: { sessionsBusy: 1, jobsBusy: 0 } });
-    t.controller.handle({ mode: "restart", quietWindowSec: 1, countdownSec: 2, enableParts: ["python-runtime"] });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 1, countdownSec: 2, enableParts: ["python-runtime"] });
 
     const waiting = t.controller.tick(t.now()) as Record<string, unknown>;
     expect(waiting.action).toBeUndefined();
@@ -363,9 +363,9 @@ describe("host-reloader · double idle and handoff", () => {
     expect(bytes[0]).toBe(0x7b);
   });
 
-  it("an in-progress ticket blocks the countdown and yanks it back to armed", () => {
+  it("an in-progress ticket blocks the countdown and yanks it back to armed", async () => {
     const t = makeController({ shellDirty: true });
-    t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 3 });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 3 });
     t.controller.tick(t.now());
     expect(t.controller.phase).toBe("counting");
     mkdirSync(join(t.workspaceDir, ".workbench", "tickets", "in-review", "T-9"), { recursive: true });
@@ -376,9 +376,9 @@ describe("host-reloader · double idle and handoff", () => {
     expect(t.spawns).toHaveLength(0);
   });
 
-  it("local activity pushes the countdown out instead of letting it fire", () => {
+  it("local activity pushes the countdown out instead of letting it fire", async () => {
     const t = makeController({ shellDirty: true });
-    t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 5 });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 5 });
     t.controller.tick(t.now());
     const firstDeadline = t.controller.status().countingUntil;
     t.advance(2000);
@@ -390,21 +390,21 @@ describe("host-reloader · double idle and handoff", () => {
     expect(t.spawns).toHaveLength(0);
   });
 
-  it("re-arming with countdown 0 (the UI [立即]) fires on the next beat", () => {
+  it("re-arming with countdown 0 (the UI [立即]) fires on the next beat", async () => {
     const t = makeController({ shellDirty: true });
-    t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 5 });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 5 });
     t.controller.tick(t.now());
     expect(t.controller.phase).toBe("counting");
-    const updated = t.controller.handle({ mode: "restart", countdownSec: 0 }) as Record<string, unknown>;
+    const updated = (await t.controller.handle({ mode: "restart", countdownSec: 0 })) as Record<string, unknown>;
     expect(updated).toMatchObject({ phase: "counting", action: "updated" });
     const fired = t.controller.tick(t.now()) as Record<string, unknown>;
     expect(fired).toMatchObject({ ok: true, phase: "restarting" });
     expect(t.spawns).toHaveLength(1);
   });
 
-  it("cancel stops the timer and no later tick can spawn", () => {
+  it("cancel stops the timer and no later tick can spawn", async () => {
     const t = makeController({ shellDirty: true });
-    t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 2 });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 2 });
     t.controller.tick(t.now());
     const cancelled = t.controller.cancel() as Record<string, unknown>;
     expect(cancelled).toMatchObject({ ok: true, phase: "idle" });
@@ -413,9 +413,9 @@ describe("host-reloader · double idle and handoff", () => {
     expect(t.spawns).toHaveLength(0);
   });
 
-  it("dryRun validates, writes a preview, and never spawns or touches the real handoff", () => {
+  it("dryRun validates, writes a preview, and never spawns or touches the real handoff", async () => {
     const t = makeController({ shellDirty: true });
-    const result = t.controller.handle({ mode: "restart", dryRun: true, enableParts: ["knowledge-vault"] }) as Record<string, unknown>;
+    const result = (await t.controller.handle({ mode: "restart", dryRun: true, enableParts: ["knowledge-vault"] })) as Record<string, unknown>;
     expect(result).toMatchObject({ ok: true, dryRun: true, phase: "dry-run" });
     expect(existsSync(dryRunPath(t.homeDir))).toBe(true);
     expect(existsSync(handoffPath(t.homeDir))).toBe(false);
@@ -426,12 +426,12 @@ describe("host-reloader · double idle and handoff", () => {
     expect(preview.wouldKillPid).toBe(4321);
   });
 
-  it("refuses a second arm while the external script is already in charge", () => {
+  it("refuses a second arm while the external script is already in charge", async () => {
     const t = makeController({ shellDirty: true });
-    t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 0 });
+    await t.controller.handle({ mode: "restart", quietWindowSec: 0, countdownSec: 0 });
     t.controller.tick(t.now());
     expect(t.controller.phase).toBe("restarting");
-    const again = t.controller.handle({ mode: "restart" }) as Record<string, unknown>;
+    const again = (await t.controller.handle({ mode: "restart" })) as Record<string, unknown>;
     expect(again.ok).toBe(false);
     expect(t.spawns).toHaveLength(1);
   });

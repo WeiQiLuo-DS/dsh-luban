@@ -103,7 +103,7 @@ node scripts/curate-showcase.mjs             # 本机绝对路径 → <workspace
 - **右侧不遮挡停靠坞（Right-Side Studio Dock）**：多个工作台面板打开时自动合流进右侧边栏标签页（`🏔 沙盘` / `📐 蓝图` / `📋 看板` / `⚡ 动态`），切换标签保持后台 iframe 与输入草稿不丢失，绝不遮挡左侧主对话流；支持 `⊟` 上下双栏同屏、`⇥` 贴边收起为 `38px` 指示窄条、`⧉` 或拖拽拆出独立浮窗与一键归位；窄栏看板自动折叠 `0` 工单空列并全宽展示在场工单。
 - **第 1 层 · `🕸️ 编队星图`**：实时事件流内置 1:1 像素级自适应深空星图，直观呈现「人类/远控 → 主控编排 → 执行/科研 → 黑盒 QA → 沙盘/合入」全链路状态，支持 **`✨ 演练流转`** 零 Token 走位预演，看板顶部同步附带紧凑迷你星图条。
 - **第 2 层 · 跨面板神经关联光束**：蓝图章节与看板工单、主控与执行代理之间实时绘制贝塞尔能量连线与脉冲粒子。
-- **第 3 层 · 全息战术光标 2.0**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，点击铭牌即可**原地插话**给正在干活的代理，任务停止后光标自动淡出退场。
+- **第 3 层 · 全息战术光标 2.0**：带四角锁定框、卡片右下角避让锚点（不遮挡标题）与双行律动意图铭牌，点击铭牌即可**原地插话**给正在干活的代理，任务停止后光标自动淡出退场；多光标聚集（`< 28px`）时由 `applyCursorFlocking` 自动按半圆扇形防叠展开；内置 **2.3 方案 B 沙盘探针**（`/preview` 强制注入 `CSP: sandbox` + 只读 `__wbCursorQuery` `postMessage` 坐标探针并 `403` 拦截 `.env`/`.git`/`.workbench` 敏感路径），实现跨沙箱零越权精准打点。
 
 ## 二、在 DSH 里上手：日常快单、蓝图拆单与主控转生
 
@@ -137,8 +137,8 @@ wb_ticket  action: "quick"
 
 ### 4. 专职子角色与单文件零编译扩展
 
-- **角色工坊 / 一句话派生**：`wb_role(action:"save", id:"worker.lit", extends:"worker.dev", promptInjection:"...")` 或在面板可视化增删，继承父角色边界与隔离驱动；文本规则严格上限 8 条。
-- **单文件零编译热扩展**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放入 `.mjs` / `.ts` 或带 3 行 `# @wb-part` 头部的 `.py` 文件，无需编译即可成为原生工具并出现在设置页开关里。
+- **专职子角色与 `skipQa` 免审直结**：`wb_role(action:"save", id:"worker.lit", extends:"worker.dev", skipQa:true, promptInjection:"...")` 或在面板可视化增删，继承父角色边界与隔离驱动（`RoleProvider.skipQa` 角色经 `wb_submit` 直接合入 `done/` 并触发 `ticket.completed`）；文本规则严格上限 8 条。
+- **单文件零编译热扩展与动态 MCP 发现**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放入 `.mjs` / `.ts` 或带 3 行 `# @wb-part` 头部的 `.py` 文件，无需编译即可成为原生工具并出现在设置页开关里；`scripts/mcp-bridge.mjs` 自动从 `/state` 动态读取 `state.tools` 与 `state.roles` 暴露给外部客户端。
 
 ## 三、跨端与远程互联：自由跨模型配队
 
@@ -164,10 +164,10 @@ node scripts/wb.mjs status                       # 四列看板 + 待裁决问�
 node scripts/wb.mjs doctor                       # 宿主 7 大焊点体检
 ```
 
-### ③ 手机远程遥控（通用插座 + 无人自动开局）
+### ③ 手机远程遥控（通用 `Joint Contract v2` 无线网关 + 无人自动开局）
 
-- **通用一进一出插座 + 免插件手机网页**：`POST /api/workbench-v2/remote/command` + `remote.notify`（SSE / 可选 HMAC Webhook），并内置免插件网页 `GET /api/workbench-v2/remote/ui`；也可通过 `wb_remote(action:"guide")` 让 AI 引导对接常用聊天工具或本机 `dsh-im`。
-- **无人值守远程自动开局**：对着尚未绑定过主控的新工程发远程需求时，系统自动按配置好的主控模型在 DSH 内拉起主控会话并转达需求。
+- **开源通用移动伴侣协议 `Joint Contract v2`**：协议与内核保持完全厂商中立、全仓零硬编码，任何遵循该协议的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可即插即用接入；内置可配置独立无线网关（默认 `:8952`，支持 `lanPort` / `errandRoleId` 自定义与私有网段防火墙、`loopbackOnly` 配置保护及私网 Webhook SSRF 拦截），提供 `GET /remote/ping`、`GET /remote/state?sinceSeq=`、L0–L3 分级派单与 `contextMode: "engineering"` 禁降级、`stripL1DraftAdvice` 双轨防锚定账本，以及 `/remote/mobile/{poll,result}` + `wb_mobile`（含收银台 `payment_blocked` 物理冻结与只读 `readOnly` 采集）。
+- **免插件手机网页与多渠道**：同时保留 `POST /api/workbench-v2/remote/command` + `remote.notify`（SSE / 可选 HMAC Webhook）、免插件网页 `GET /api/workbench-v2/remote/ui`，以及 `wb_remote(action:"guide")` 引导对接 `dsh-im`；对着未绑定主控的新工程发远程需求时自动拉起主控会话并转达。
 
 ## 四、16 个零耦合零件
 
@@ -220,7 +220,7 @@ dsh-luban/                       # 内部包名 / DSH 插件 ID：dsh-workbench-
 ```bash
 cd dsh-luban
 npm install
-npm run verify     # 类型检查 + 16 零件零耦合/350行门禁 + 25套/326个单测 + 打包
+npm run verify     # 类型检查 + 16 零件零耦合/350行门禁 + 26套/335个单测 + 打包
 ```
 
 ## 七、DSH 版本升级与 Agent 自愈排障

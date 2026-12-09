@@ -11,30 +11,15 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "47c94b84a08d";
+      var CLIENT_BUNDLE_HASH = "7930d6941752";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
-  events: API + "/events",
-  state: API + "/state",
-  parts: API + "/parts",
-  toggle: API + "/parts/toggle",
-  config: API + "/config",
-  refreshModels: API + "/refresh-models",
-  bind: API + "/bind",
-  surface: API + "/surface",
-  tool: API + "/tool",
-  ticket: API + "/ticket",
-  preview: API + "/preview",
-  jumpCoordinator: API + "/jump-coordinator",
-  manual: API + "/manual",
-  cursor: API + "/cursor",
-  clientBundle: API + "/client-bundle.js",
-  remote: API + "/remote",
-  reload: API + "/reload",
-  reloadState: API + "/reload/state",
-  reloadCancel: API + "/reload/cancel",
-  reloadActivity: API + "/reload/activity",
+  events: API + "/events", state: API + "/state", parts: API + "/parts", toggle: API + "/parts/toggle",
+  config: API + "/config", refreshModels: API + "/refresh-models", bind: API + "/bind", surface: API + "/surface",
+  tool: API + "/tool", ticket: API + "/ticket", preview: API + "/preview", jumpCoordinator: API + "/jump-coordinator",
+  manual: API + "/manual", cursor: API + "/cursor", clientBundle: API + "/client-bundle.js", remote: API + "/remote",
+  reload: API + "/reload", reloadState: API + "/reload/state", reloadCancel: API + "/reload/cancel", reloadActivity: API + "/reload/activity"
 };
 var CURSOR_TTL_MS = 15000;
 var STORAGE_KEY = "dsh-workbench-v2.layout.v1";
@@ -127,8 +112,9 @@ var ROLE_THEME = {
   coordinator: "#3370ff",
   "worker.dev": "#7b61ff",
   "worker.research": "#14c9c9",
+  "worker.errand": "#0ea5e9",
   qa: "#ff7d00",
-  "qa.blackbox": "#ff7d00",
+  "qa.blackbox": "#ff7d00"
 };
 var PHASE_HUMAN = { presence: "在场", intent: "准备", execution: "执行中", review: "验收中" };
 /* Client-side fallback translator: a raw tool name must never reach a badge. */
@@ -140,18 +126,32 @@ var INTENT_TABLE = {
   wb_role: "正在调整角色分工与工作流",
   wb_bridge: "正在探测外部客户端的可用能力",
   wb_remote: "正在配置手机遥控与通知",
+  wb_mobile: "操控移动副屏",
   wb_surface: "正在把面板摆到桌面上",
   wb_sync: "正在向主控同步进展",
   write: "正在改开工单对应的文件",
-  edit: "正在修订工单对应的文件",
+  edit: "正在修订工单对应的文件"
 };
 function roleThemeColor(roleId, roleName) {
   var id = String(roleId || "").toLowerCase();
   var name = String(roleName || "").toLowerCase();
+  if (typeof store !== "undefined" && store && typeof store.get === "function") {
+    var roles = store.get().roles;
+    if (Array.isArray(roles)) {
+      for (var r = 0; r < roles.length; r += 1) {
+        var role = roles[r];
+        if (!role || !role.color) continue;
+        var rid = String(role.id || "").toLowerCase();
+        var rname = String(role.name || "").toLowerCase();
+        if ((id && rid === id) || (name && rname === name)) return role.color;
+      }
+    }
+  }
   if (id && ROLE_THEME[id]) return ROLE_THEME[id];
   var keys = Object.keys(ROLE_THEME);
   for (var i = 0; i < keys.length; i += 1) if (id.indexOf(keys[i]) === 0) return ROLE_THEME[keys[i]];
   if (/qa|review|验收/.test(id) || /qa|review|验收/.test(name)) return ROLE_THEME.qa;
+  if (/errand|外勤/.test(id) || /errand|外勤/.test(name)) return ROLE_THEME["worker.errand"];
   if (/research|科研/.test(id) || /research|科研/.test(name)) return ROLE_THEME["worker.research"];
   if (/coordinator|lead|main|主控/.test(id) || /coordinator|lead|main|主控/.test(name)) return ROLE_THEME.coordinator;
   if (/worker|dev|执行/.test(id) || /worker|dev|执行/.test(name)) return ROLE_THEME["worker.dev"];
@@ -174,25 +174,11 @@ function cursorAnchorId(c) {
 function escapeCursorAttr(value) {
   return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
-/** Main document plus same-origin preview iframes (their rects are offset to the parent screen). */
+/** Main document root; cross-origin preview iframes are probed safely via postMessage in 02-cursor-iframe.js. */
 function cursorRoots() {
   var roots = [];
   if (typeof document === "undefined" || !document) return roots;
   roots.push({ doc: document, x: 0, y: 0 });
-  var frames = null;
-  try {
-    frames = typeof document.querySelectorAll === "function"
-      ? document.querySelectorAll(".wb-preview-frame, .wb-bp-inline-frame, .wb-plugin-frame")
-      : null;
-  } catch (e) { frames = null; }
-  for (var i = 0; frames && i < frames.length; i += 1) {
-    var frame = frames[i];
-    var sub = null;
-    try { sub = frame && frame.contentDocument; } catch (e2) { sub = null; }
-    if (!sub) continue;
-    var fr = typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
-    roots.push({ doc: sub, x: fr && isFinite(fr.left) ? fr.left : 0, y: fr && isFinite(fr.top) ? fr.top : 0 });
-  }
   return roots;
 }
 function cursorRect(node) {
@@ -254,7 +240,16 @@ function resolveCursorTarget(c) {
   if (typeof document === "undefined" || !document) return null;
   var selector = typeof c.selector === "string" ? c.selector.trim() : "";
   var anchor = cursorAnchorId(c);
-  var hit = findCursorNode(selector, anchor);
+  var hit = selector ? findCursorNode(selector, "") : null;
+  var hitSource = "selector";
+  if (!hit && selector && typeof resolveIframeCursorTarget === "function") {
+    var iframeHit = resolveIframeCursorTarget(c);
+    if (iframeHit) return iframeHit;
+  }
+  if (!hit && anchor) {
+    hit = findCursorNode("", anchor);
+    hitSource = "anchor";
+  }
   if (!hit) return null;
   var left = hit.rect.left + hit.x;
   var top = hit.rect.top + hit.y;
@@ -262,12 +257,8 @@ function resolveCursorTarget(c) {
   return {
     x: left + (isCard ? Math.max(12, hit.rect.width - 24) : Math.min(10, hit.rect.width / 2)),
     y: top + (isCard ? Math.max(12, hit.rect.height - 10) : Math.min(10, hit.rect.height / 2)),
-    left: left,
-    top: top,
-    w: hit.rect.width,
-    h: hit.rect.height,
-    node: hit.node,
-    source: selector ? "selector" : "anchor",
+    left: left, top: top, w: hit.rect.width, h: hit.rect.height,
+    node: hit.node, source: hitSource
   };
 }
 /**
@@ -284,10 +275,7 @@ function anchorPoint(id) {
 
 function clampCapsulePos(pos) {
   var vp = viewport();
-  return {
-    x: clamp(Math.round(pos.x), 8, Math.max(8, vp.w - 108)),
-    y: clamp(Math.round(pos.y), TOP_SAFE_Y, Math.max(TOP_SAFE_Y, vp.h - 40)),
-  };
+  return { x: clamp(Math.round(pos.x), 8, Math.max(8, vp.w - 108)), y: clamp(Math.round(pos.y), TOP_SAFE_Y, Math.max(TOP_SAFE_Y, vp.h - 40)) };
 }
 /** Nearest-edge anchor: dx/dy are the distances kept when the viewport is resized. */
 function anchorCapsulePos(pos) {
@@ -296,14 +284,8 @@ function anchorCapsulePos(pos) {
   var toRight = p.x + 54 > vp.w / 2;
   var toBottom = p.y + 18 > vp.h / 2;
   return {
-    x: p.x,
-    y: p.y,
-    anchorX: toRight ? "right" : "left",
-    dx: toRight ? Math.max(0, vp.w - p.x) : p.x,
-    anchorY: toBottom ? "bottom" : "top",
-    dy: toBottom ? Math.max(0, vp.h - p.y) : p.y,
-    vw: vp.w,
-    vh: vp.h,
+    x: p.x, y: p.y, anchorX: toRight ? "right" : "left", dx: toRight ? Math.max(0, vp.w - p.x) : p.x,
+    anchorY: toBottom ? "bottom" : "top", dy: toBottom ? Math.max(0, vp.h - p.y) : p.y, vw: vp.w, vh: vp.h
   };
 }
 /** Re-derive the capsule rect from its stored edge anchor (falls back to a plain clamp). */
@@ -311,10 +293,7 @@ function resolveCapsulePos(pos) {
   if (!pos) return null;
   if ((pos.anchorX !== "left" && pos.anchorX !== "right") || typeof pos.dx !== "number") return clampCapsulePos(pos);
   var vp = viewport();
-  return clampCapsulePos({
-    x: pos.anchorX === "right" ? vp.w - pos.dx : pos.dx,
-    y: pos.anchorY === "bottom" ? vp.h - pos.dy : pos.dy,
-  });
+  return clampCapsulePos({ x: pos.anchorX === "right" ? vp.w - pos.dx : pos.dx, y: pos.anchorY === "bottom" ? vp.h - pos.dy : pos.dy });
 }
 function loadCapsulePos() {
   if (typeof localStorage === "undefined") return null;
@@ -325,12 +304,9 @@ function loadCapsulePos() {
     if (p && typeof p.x === "number" && typeof p.y === "number") {
       var pos = clampCapsulePos(p);
       if (p.anchorX === "left" || p.anchorX === "right") {
-        pos.anchorX = p.anchorX;
-        pos.anchorY = p.anchorY === "bottom" ? "bottom" : "top";
-        pos.dx = typeof p.dx === "number" ? p.dx : pos.x;
-        pos.dy = typeof p.dy === "number" ? p.dy : pos.y;
-        pos.vw = typeof p.vw === "number" ? p.vw : viewport().w;
-        pos.vh = typeof p.vh === "number" ? p.vh : viewport().h;
+        pos.anchorX = p.anchorX; pos.anchorY = p.anchorY === "bottom" ? "bottom" : "top";
+        pos.dx = typeof p.dx === "number" ? p.dx : pos.x; pos.dy = typeof p.dy === "number" ? p.dy : pos.y;
+        pos.vw = typeof p.vw === "number" ? p.vw : viewport().w; pos.vh = typeof p.vh === "number" ? p.vh : viewport().h;
       }
       return pos;
     }
@@ -453,6 +429,216 @@ function setLoadedHash(hash) {
   var rt = currentRuntime();
   if (rt) rt.loadedHash = h;
   return h;
+}
+
+/* Cross-origin sandbox iframe postMessage cursor probe (2.3 Option B) + semicircle cursor flocking. ES5 only. */
+var IFRAME_PROBE_THROTTLE_MS = 400;
+var IFRAME_PROBE_TTL_MS = 1500;
+var IFRAME_PROBE_PENDING_MS = 5000;
+var iframeCursorCache = {};
+var iframeProbeSentAt = {};
+var iframeProbePending = {};
+var iframeProbeSeq = 0;
+var iframeMsgAttached = false;
+
+function visiblePreviewFrames() {
+  var out = [];
+  if (typeof document === "undefined" || !document || typeof document.querySelectorAll !== "function") return out;
+  var list = null;
+  try {
+    list = document.querySelectorAll('iframe.wb-preview-frame, iframe.wb-bp-inline-frame, [data-preview-frame="true"]');
+  } catch (e) { list = null; }
+  if (!list || !list.length) return out;
+  for (var i = 0; i < list.length; i += 1) {
+    var fr = list[i];
+    if (!fr || !fr.contentWindow || typeof fr.contentWindow.postMessage !== "function") continue;
+    if (typeof fr.getBoundingClientRect !== "function") continue;
+    var rect = fr.getBoundingClientRect();
+    if (!rect || !isFinite(rect.left) || !isFinite(rect.top) || !(rect.width > 0) || !(rect.height > 0)) continue;
+    out.push(fr);
+  }
+  return out;
+}
+
+function pruneIframePending(now) {
+  var keys = Object.keys(iframeProbePending);
+  for (var i = 0; i < keys.length; i += 1) {
+    var k = keys[i];
+    if (!iframeProbePending[k] || now - iframeProbePending[k].at > IFRAME_PROBE_PENDING_MS) {
+      delete iframeProbePending[k];
+    }
+  }
+}
+
+function onIframeCursorMsg(ev) {
+  if (!ev || !ev.data || ev.data.__wbCursorRect !== 1) return;
+  var d = ev.data;
+  var frames = visiblePreviewFrames();
+  var matchedFrame = null;
+  for (var i = 0; i < frames.length; i += 1) {
+    if (frames[i].contentWindow === ev.source) {
+      matchedFrame = frames[i];
+      break;
+    }
+  }
+  if (!matchedFrame) return;
+
+  var reqId = typeof d.reqId === "string" ? d.reqId : "";
+  var pending = reqId && iframeProbePending[reqId] ? iframeProbePending[reqId] : null;
+  if (reqId) delete iframeProbePending[reqId];
+  if (pending && pending.frame !== matchedFrame) return;
+
+  var selector = pending ? pending.selector : (typeof d.selector === "string" ? d.selector.trim() : "");
+  if (!selector) return;
+
+  var rawX = Number(d.x);
+  var rawY = Number(d.y);
+  var rawW = Number(d.w);
+  var rawH = Number(d.h);
+  if (!isFinite(rawX) || !isFinite(rawY)) return;
+  if (!isFinite(rawW) || rawW < 0) rawW = 0;
+  if (!isFinite(rawH) || rawH < 0) rawH = 0;
+
+  var fr = matchedFrame.getBoundingClientRect();
+  var right = typeof fr.right === "number" && isFinite(fr.right) ? fr.right : (fr.left + fr.width);
+  var bottom = typeof fr.bottom === "number" && isFinite(fr.bottom) ? fr.bottom : (fr.top + fr.height);
+  var minX = fr.left + 8;
+  var maxX = Math.max(minX, right - 8);
+  var minY = fr.top + 8;
+  var maxY = Math.max(minY, bottom - 8);
+
+  var rawLeft = fr.left + rawX;
+  var rawTop = fr.top + rawY;
+  var isCard = rawW >= 160 && rawH >= 44;
+  var ptX = rawLeft + (isCard ? Math.max(12, rawW - 24) : Math.min(10, rawW / 2));
+  var ptY = rawTop + (isCard ? Math.max(12, rawH - 10) : Math.min(10, rawH / 2));
+
+  var cLeft = clamp(rawLeft, fr.left, right);
+  var cTop = clamp(rawTop, fr.top, bottom);
+  var cW = rawW > 0 ? clamp(rawW, 0, Math.max(0, right - cLeft)) : 0;
+  var cH = rawH > 0 ? clamp(rawH, 0, Math.max(0, bottom - cTop)) : 0;
+
+  iframeCursorCache[selector] = {
+    at: Date.now(),
+    target: {
+      x: clamp(ptX, minX, maxX),
+      y: clamp(ptY, minY, maxY),
+      left: cLeft,
+      top: cTop,
+      w: cW,
+      h: cH,
+      node: null,
+      source: "selector"
+    }
+  };
+  if (typeof store !== "undefined" && store && typeof store.set === "function") {
+    store.set({ cursorTick: Date.now() });
+  }
+}
+
+function ensureIframeCursorBridge() {
+  if (iframeMsgAttached || typeof window === "undefined" || !window || typeof window.addEventListener !== "function") return;
+  try {
+    window.addEventListener("message", onIframeCursorMsg);
+    iframeMsgAttached = true;
+  } catch (e) {}
+}
+
+function disposeIframeCursorBridge() {
+  if (iframeMsgAttached && typeof window !== "undefined" && window && typeof window.removeEventListener === "function") {
+    try { window.removeEventListener("message", onIframeCursorMsg); } catch (e) {}
+  }
+  iframeMsgAttached = false;
+  iframeCursorCache = {};
+  iframeProbeSentAt = {};
+  iframeProbePending = {};
+}
+
+function resolveIframeCursorTarget(c) {
+  ensureIframeCursorBridge();
+  var selector = c && typeof c.selector === "string" ? c.selector.trim() : "";
+  if (!selector) return null;
+  var frames = visiblePreviewFrames();
+  if (!frames.length) return null;
+  var now = Date.now();
+  var lastSent = iframeProbeSentAt[selector] || 0;
+  if (now - lastSent >= IFRAME_PROBE_THROTTLE_MS) {
+    iframeProbeSentAt[selector] = now;
+    pruneIframePending(now);
+    for (var i = 0; i < frames.length; i += 1) {
+      iframeProbeSeq += 1;
+      var reqId = "wbcp-" + now + "-" + iframeProbeSeq;
+      iframeProbePending[reqId] = { frame: frames[i], selector: selector, at: now };
+      try {
+        frames[i].contentWindow.postMessage({ __wbCursorQuery: 1, reqId: reqId, selector: selector }, "*");
+      } catch (e) {}
+    }
+  }
+  var cached = iframeCursorCache[selector];
+  if (cached && now - cached.at <= IFRAME_PROBE_TTL_MS) {
+    return Object.assign({}, cached.target);
+  }
+  return null;
+}
+
+/** Fan out overlapping cursors (< 28px apart) in a semicircle while preserving original halo bounds. */
+function applyCursorFlocking(pairs) {
+  if (!Array.isArray(pairs) || pairs.length < 2) return pairs;
+  var n = pairs.length;
+  var visited = [];
+  var i, j;
+  for (i = 0; i < n; i += 1) visited.push(false);
+  var vp = viewport();
+  var maxVx = Math.max(24, vp.w - 24);
+  var maxVy = Math.max(TOP_SAFE_Y, vp.h - 24);
+
+  for (i = 0; i < n; i += 1) {
+    if (visited[i]) continue;
+    var queue = [i];
+    var cluster = [];
+    visited[i] = true;
+    while (queue.length > 0) {
+      var idx = queue.shift();
+      cluster.push(pairs[idx]);
+      var pA = pairs[idx].p;
+      for (j = 0; j < n; j += 1) {
+        if (visited[j]) continue;
+        var pB = pairs[j].p;
+        var dx = pA.x - pB.x;
+        var dy = pA.y - pB.y;
+        if (Math.sqrt(dx * dx + dy * dy) < 28) {
+          visited[j] = true;
+          queue.push(j);
+        }
+      }
+    }
+    if (cluster.length < 2) continue;
+    var sumX = 0;
+    var sumY = 0;
+    for (j = 0; j < cluster.length; j += 1) {
+      sumX += cluster[j].p.x;
+      sumY += cluster[j].p.y;
+    }
+    var cx = sumX / cluster.length;
+    var cy = sumY / cluster.length;
+    cluster.sort(function (a, b) {
+      var idA = String((a.c && a.c.agentId) || "");
+      var idB = String((b.c && b.c.agentId) || "");
+      if (idA < idB) return -1;
+      if (idA > idB) return 1;
+      return 0;
+    });
+    var count = cluster.length;
+    var radius = Math.min(22 + count * 6, 68);
+    for (j = 0; j < count; j += 1) {
+      var deg = count === 2 ? (j === 0 ? -55 : 55) : (-135 + (270 * j) / (count - 1));
+      var rad = (deg * Math.PI) / 180;
+      var nx = clamp(Math.round(cx + Math.cos(rad) * radius), 12, maxVx);
+      var ny = clamp(Math.round(cy + Math.sin(rad) * radius), TOP_SAFE_Y, maxVy);
+      cluster[j].p = Object.assign({}, cluster[j].p, { x: nx, y: ny });
+    }
+  }
+  return pairs;
 }
 
 /* Injected stylesheet: glass panels, 300px drawer, cursors, toast. Inline <style> only (no eval). */
@@ -975,7 +1161,8 @@ var store = (function () {
     remoteBusy: "",
     remoteDevOpen: false,
     remoteCardOpen: false,
-    remoteWebhookDraft: "",
+    remoteWebhookDraft: undefined,
+    remoteLanPortDraft: undefined,
     remoteRevealedToken: "",
     coordinatorSessionId: "",
     /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
@@ -1162,19 +1349,19 @@ function setHostContext(ctx) {
   if (ctx && typeof ctx.get === "function") hostCtx = ctx;
 }
 var SSE_EVENT_NAMES = [
-  "agent.cursor", "ticket.draft.field", "surface.changed", "surface.cursor", "surface.draft",
+  "agent.cursor", "surface.changed", "surface.cursor", "surface.draft",
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
-  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
+  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
-  "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
-  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
+  "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated", "remote.updated", "offpeak.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "mobile.updated", "offpeak.updated"
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -1216,7 +1403,9 @@ function withContextQuery(baseUrl) {
 
 function fetchJson(url, opts) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
-  return fetch(url, opts).then(function (r) {
+  var base = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+  base.headers = Object.assign({ "x-workbench-client": "1" }, base.headers || {});
+  return fetch(url, base).then(function (r) {
     return r.json().then(function (data) {
       if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status));
       return data;
@@ -1224,7 +1413,7 @@ function fetchJson(url, opts) {
   });
 }
 function postJson(url, body) {
-  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) });
 }
 function postSurface(body) {
   if (typeof fetch !== "function") return Promise.resolve({ ok: false });
@@ -1252,11 +1441,17 @@ function applyHostSession(sid) {
   if (hadPrev) { connectEvents(); loadState(); loadParts(); }
 }
 
+var sessionUnsub = null;
+function unsubscribeSessions() {
+  if (typeof sessionUnsub === "function") { try { sessionUnsub(); } catch (e) {} }
+  sessionUnsub = null;
+}
 function subscribeSessions(ctx) {
-  if (!ctx || typeof ctx.get !== "function") return;
+  unsubscribeSessions();
+  if (!ctx || typeof ctx.get !== "function") return function () {};
   var s = null;
-  try { s = ctx.get("sessions"); } catch (e) { return; }
-  if (!s) return;
+  try { s = ctx.get("sessions"); } catch (e) { return function () {}; }
+  if (!s) return function () {};
   var next = function (v) {
     if (v && typeof v === "object") {
       if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
@@ -1267,23 +1462,26 @@ function subscribeSessions(ctx) {
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
   applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
+  var rawUnsub = null;
   try {
-    if (typeof s.subscribe === "function") s.subscribe(next);
-    else if (typeof s.on === "function") s.on("contextPressure", next);
+    if (typeof s.subscribe === "function") rawUnsub = s.subscribe(next);
+    else if (typeof s.on === "function") rawUnsub = s.on("contextPressure", next);
   } catch (e) {}
+  sessionUnsub = function () {
+    if (typeof rawUnsub === "function") { try { rawUnsub(); } catch (e) {} }
+    else if (typeof s.off === "function") { try { s.off("contextPressure", next); } catch (e) {} }
+    else if (typeof s.removeListener === "function") { try { s.removeListener("contextPressure", next); } catch (e) {} }
+    rawUnsub = null;
+  };
+  return unsubscribeSessions;
 }
-
 function hydrateTimeline(tail) {
   if (!Array.isArray(tail)) return [];
   return tail.slice().reverse().map(function (ev, idx) {
     return {
-      id: ev.id || ("tl-" + String(ev.seq || idx)),
-      event: ev.kind || "system",
-      kind: ev.kind || "system",
-      topic: ev.topic || "",
-      actor: ev.actor || "系统",
-      summary: ev.summary || ev.topic || ev.kind || "系统事件",
-      at: ev.recordedAt || ev.validFrom || new Date().toISOString(),
+      id: ev.id || ("tl-" + String(ev.seq || idx)), event: ev.kind || "system", kind: ev.kind || "system",
+      topic: ev.topic || "", actor: ev.actor || "系统", summary: ev.summary || ev.topic || ev.kind || "系统事件",
+      at: ev.recordedAt || ev.validFrom || new Date().toISOString()
     };
   });
 }
@@ -1314,31 +1512,26 @@ function loadState() {
     } else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
     else if (fullSnap) { patch.tickets = []; patch.ticketsSnapshot = EMPTY_SNAP; }
     if (b.blueprint && typeof b.blueprint === "object") {
+      var bp = b.blueprint;
       patch.blueprint = {
-        version: b.blueprint.version || 1, updatedAt: b.blueprint.updatedAt || "",
-        title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
-        overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
-        principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
-        previewVersionId: typeof b.blueprint.previewVersionId === "string" ? b.blueprint.previewVersionId : "",
-        nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
-        scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
+        version: bp.version || 1, updatedAt: bp.updatedAt || "",
+        title: typeof bp.title === "string" ? bp.title : "", overview: typeof bp.overview === "string" ? bp.overview : "",
+        principles: Array.isArray(bp.principles) ? bp.principles : [], previewVersionId: typeof bp.previewVersionId === "string" ? bp.previewVersionId : "",
+        nodes: Array.isArray(bp.nodes) ? bp.nodes : [], scratchpad: Array.isArray(bp.scratchpad) ? bp.scratchpad : []
       };
     } else if (fullSnap) patch.blueprint = EMPTY_BP;
     if (b.previews && typeof b.previews === "object") {
       patch.previews = {
         currentVersionId: b.previews.currentVersionId || null,
         approvedVersionId: b.previews.approvedVersionId || null,
-        versions: Array.isArray(b.previews.versions) ? b.previews.versions : [],
+        versions: Array.isArray(b.previews.versions) ? b.previews.versions : []
       };
       var newest = patch.previews.currentVersionId;
       var prevNewest = cur.previews ? cur.previews.currentVersionId : null;
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
-    } else if (fullSnap) {
-      patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] };
-      patch.selectedPreviewId = null;
-    }
+    } else if (fullSnap) { patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] }; patch.selectedPreviewId = null; }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
     else if (fullSnap) patch.questions = [];
@@ -1351,18 +1544,14 @@ function loadState() {
       patch.panels = keptPanels;
     }
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
-    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
-      patch.coordinatorSessionId = b.coordinatorSessionId || "";
-    }
+    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) patch.coordinatorSessionId = b.coordinatorSessionId || "";
     if (b.clientBridge && typeof b.clientBridge === "object") {
       patch.clientBridge = {
         targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
-        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
+        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : ""
       };
     }
-    if (b.remoteCommander && typeof b.remoteCommander === "object") {
-      patch.remoteCommander = b.remoteCommander;
-    }
+    if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
@@ -1382,11 +1571,7 @@ function loadParts() {
   }).catch(function () { store.set({ partsLoaded: true }); });
   fetchJson(withContextQuery(URLS.config)).then(function (c) {
     if (!c || typeof c !== "object") return;
-    var patch = {
-      workspaceDir: c.workspaceDir || store.get().workspaceDir,
-      roleModels: c.roleModels || {},
-      availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [],
-    };
+    var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {}, availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [] };
     if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
     store.set(patch);
   }).catch(function () {});
@@ -1394,11 +1579,7 @@ function loadParts() {
 function togglePart(partId, enabled) {
   store.set({ busyId: partId, notice: "" });
   postJson(withContextQuery(URLS.toggle), { partId: partId, enabled: enabled }).then(function (res) {
-    store.set({
-      busyId: null,
-      parts: res && Array.isArray(res.parts) ? res.parts : store.get().parts,
-      notice: (enabled ? "已启用零件：" : "已停用零件并同步注销工具：") + partId,
-    });
+    store.set({ busyId: null, parts: res && Array.isArray(res.parts) ? res.parts : store.get().parts, notice: (enabled ? "已启用零件：" : "已停用零件并同步注销工具：") + partId });
   }).catch(function (err) { store.set({ busyId: null, notice: "切换失败：" + String((err && err.message) || err) }); });
 }
 function bindCurrentProject(force) {
@@ -1412,10 +1593,8 @@ function bindCurrentProject(force) {
     var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
     var confTip = res && res.confined && res.confined.applied ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）") : "";
     store.set({
-      busyId: null,
-      sessionId: (res && res.sessionId) || store.get().sessionId,
-      workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
-      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常",
+      busyId: null, sessionId: (res && res.sessionId) || store.get().sessionId, workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
+      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常"
     });
     if (res && res.ok) { connectEvents(); loadState(); }
   }).catch(function (err) { store.set({ busyId: null, notice: "绑定失败：" + String((err && err.message) || err) }); });
@@ -1445,13 +1624,7 @@ function refreshExternalModels() {
     loadParts();
   }).catch(function (err) { store.set({ busyId: null, notice: "刷新外部模型失败：" + String((err && err.message) || err) }); });
 }
-
-var api = {
-  postSurface: postSurface,
-  loadState: loadState,
-  loadParts: loadParts,
-  refreshExternalModels: refreshExternalModels,
-};
+var api = { postSurface: postSurface, loadState: loadState, loadParts: loadParts, refreshExternalModels: refreshExternalModels };
 var eventSource = null;
 var eventSourceUrl = "";
 var refreshTimer = null;
@@ -1748,7 +1921,7 @@ function clearTransientSurfaces() {
     else dropped += 1;
   });
   if (dropped > 0) store.set({ panels: kept });
-  api.postSurface({ action: "dismiss" }).catch(function () {});
+  api.postSurface({ action: "dismiss", force: false }).catch(function () {});
 }
 
 /** Focus the native conversation input so the human can type immediately. */
@@ -1882,18 +2055,25 @@ function reloadPhaseActive(phase) {
 }
 var reloadTickTimer = null;
 function stopReloadTicker() {
-  if (reloadTickTimer && typeof clearInterval === "function") {
-    try { clearInterval(reloadTickTimer); } catch (e) {}
+  if (reloadTickTimer !== null && typeof clearTimeout === "function") {
+    try { clearTimeout(reloadTickTimer); } catch (e) {}
   }
   reloadTickTimer = null;
 }
+function armReloadTick() {
+  if (reloadTickTimer !== null || typeof setTimeout !== "function") return;
+  reloadTickTimer = setTimeout(function () {
+    reloadTickTimer = null;
+    var rs = store.get().reloadStatus;
+    if (!rs || rs.phase !== "counting") return;
+    store.set({ reloadClock: Date.now() });
+    armReloadTick();
+  }, 1000);
+}
 function syncReloadTicker(rs) {
   var counting = !!rs && rs.phase === "counting";
-  if (counting && !reloadTickTimer && typeof setInterval === "function") {
-    reloadTickTimer = setInterval(function () { store.set({ reloadClock: Date.now() }); }, 1000);
-  } else if (!counting) {
-    stopReloadTicker();
-  }
+  if (counting) armReloadTick();
+  else stopReloadTicker();
 }
 function applyReloadStatus(raw) {
   var rs = normalizeReloadStatus(raw);
@@ -1903,7 +2083,7 @@ function applyReloadStatus(raw) {
   return rs;
 }
 function reloadHeaders() {
-  return { "content-type": "application/json", "x-workbench-reload": "1" };
+  return { "content-type": "application/json", "x-workbench-reload": "1", "x-workbench-client": "1" };
 }
 function postReload(path, body) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
@@ -2287,10 +2467,11 @@ function submitRoleForm() {
   if (String(form.promptInjection || "").trim()) args.promptInjection = String(form.promptInjection).trim();
   store.set({ busyId: "__role_save__", notice: "" });
   return callTool("wb_role", args).then(function (res) {
-    var saved = res && res.role ? res.role : null;
+    var payload = res && res.data && typeof res.data === "object" ? res.data : res;
+    var saved = payload && payload.role ? payload.role : (res && res.role ? res.role : null);
     store.set({
       busyId: null, showRoleForm: false, roleForm: roleFormDefaults(),
-      notice: "已创建角色：" + (saved && saved.name ? saved.name : name) + (saved && saved.extends ? "（继承自 " + saved.extends + "）" : ""),
+      notice: "已创建角色：" + (saved && saved.name ? saved.name : name) + (saved && saved.extends ? "（继承自 " + saved.extends + "）" : "")
     });
     flash("角色已保存并热生效");
     loadState();
@@ -2451,6 +2632,93 @@ function offpeakFleetBadge(state) {
   return offpeakStatusPill(op);
 }
 
+/* Surface focus consumer: deduplicated tab/preview switching and smooth anchor scroll + highlight. ES5 only. */
+var lastSurfaceFocusSigs = {};
+var focusFlashTimers = {};
+
+function focusSignature(focus) {
+  try { return JSON.stringify(focus); } catch (e) { return ""; }
+}
+
+function flashFocusedAnchor(anchorKey, selector) {
+  if (typeof document === "undefined" || !document || typeof document.querySelector !== "function") return;
+  var run = function () {
+    var el = null;
+    try { el = document.querySelector(selector); } catch (e) { el = null; }
+    if (!el) return;
+    if (typeof el.scrollIntoView === "function") {
+      try { el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" }); }
+      catch (e1) { try { el.scrollIntoView(); } catch (e2) {} }
+    }
+    if (el.style) {
+      var prevOutline = el.style.outline || "";
+      var prevShadow = el.style.boxShadow || "";
+      el.style.outline = "2px solid " + C.link;
+      el.style.boxShadow = "0 0 0 4px rgba(51,112,255,0.22)";
+      if (focusFlashTimers[anchorKey]) {
+        try { clearTimeout(focusFlashTimers[anchorKey]); } catch (e3) {}
+      }
+      if (typeof setTimeout === "function") {
+        focusFlashTimers[anchorKey] = setTimeout(function () {
+          delete focusFlashTimers[anchorKey];
+          if (el && el.style) {
+            el.style.outline = prevOutline;
+            el.style.boxShadow = prevShadow;
+          }
+        }, 1600);
+      }
+    }
+  };
+  if (typeof setTimeout === "function") setTimeout(run, 40);
+  else run();
+}
+
+function applyOneFocusSpec(key, focus) {
+  if (!focus || typeof focus !== "object") return;
+  var sig = focusSignature(focus);
+  if (!sig || lastSurfaceFocusSigs[key] === sig) return;
+  lastSurfaceFocusSigs[key] = sig;
+
+  var patch = {};
+  var tab = typeof focus.tab === "string" ? focus.tab.trim() : "";
+  if (tab === "compare") patch.previewMode = "compare";
+  else if (tab === "preview" || tab === "single") patch.previewMode = "single";
+  else if (tab === "graph" || tab === "log") patch.fleetView = tab;
+  else if (tab === "scratchpad") patch.openDraftPopoverId = "__ungrouped__";
+
+  if (focus.fleetView === "graph" || focus.fleetView === "log") patch.fleetView = focus.fleetView;
+  if (focus.boardGroupBy === "column" || focus.boardGroupBy === "blueprint") patch.boardGroupBy = focus.boardGroupBy;
+
+  var verId = typeof focus.previewVersionId === "string" ? focus.previewVersionId.trim()
+    : (typeof focus.versionId === "string" ? focus.versionId.trim() : "");
+  if (verId) patch.selectedPreviewId = verId;
+
+  if (Object.keys(patch).length > 0) store.set(patch);
+
+  var ticketId = typeof focus.ticketId === "string" ? focus.ticketId.trim() : "";
+  var nodeId = typeof focus.nodeId === "string" ? focus.nodeId.trim() : "";
+  var anchorId = typeof focus.anchorId === "string" ? focus.anchorId.trim() : "";
+  var targetAnchor = ticketId ? ("ticket:" + ticketId) : (nodeId ? ("node:" + nodeId) : anchorId);
+  if (targetAnchor) {
+    flashFocusedAnchor(key + "::" + targetAnchor, '[data-cursor-anchor="' + escapeCursorAttr(targetAnchor) + '"]');
+  }
+}
+
+function applySurfaceFocus(payload) {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.focus && typeof payload.focus === "object") {
+    applyOneFocusSpec(String(payload.panelId || "__root__"), payload.focus);
+  }
+  if (Array.isArray(payload.panels)) {
+    for (var i = 0; i < payload.panels.length; i += 1) {
+      var raw = payload.panels[i];
+      if (raw && raw.panelId && raw.focus && typeof raw.focus === "object") {
+        applyOneFocusSpec(String(raw.panelId), raw.focus);
+      }
+    }
+  }
+}
+
 /* Floating-panel layout engine: stagger allocation, open/close/pin/focus, drag, resize, persisted layout. */
 function allocateRect(id) {
   var spec = panelSpec(id);
@@ -2582,8 +2850,8 @@ function applySurface(payload) {
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
-      panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
-      if (prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
+      panels[raw.panelId] = Object.assign({}, prev, { pinned: Boolean(prev.pinned || raw.pinned === true) });
+      if (!nextActive && prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
     } else if (panelSpec(raw.panelId)) {
       var zAlloc = nextPanelZ(panels, zTop);
       panels = zAlloc.panels;
@@ -2596,7 +2864,7 @@ function applySurface(payload) {
         origin: "server",
         maximized: false,
         prevRect: null,
-        docked: wantDock,
+        docked: wantDock
       };
       if (wantDock) { nextActive = raw.panelId; hasNewDocked = true; }
     }
@@ -2611,6 +2879,7 @@ function applySurface(payload) {
   var patch = { panels: panels, zTop: zTop, activeDockId: nextActive || null };
   if (hasNewDocked) patch.dockCollapsed = false;
   store.set(patch);
+  if (typeof applySurfaceFocus === "function") applySurfaceFocus(payload);
 }
 
 /** Any manual drag/resize undocks and drops the maximized flag: the user is taking the rect back. */
@@ -3365,6 +3634,44 @@ function isImagePath(p) {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
 }
 
+function safeLinkHref(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "#";
+  var cleaned = s.replace(/[\u0000-\u0020]+/g, "");
+  if (/^(?:javascript|data|vbscript):/i.test(cleaned)) return "#";
+  return s;
+}
+function renderMarkdownLinks(text) {
+  var s = String(text || "");
+  var re = /\[([^\]]+)\]\(([^)]+)\)/g;
+  var out = [];
+  var last = 0;
+  var m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) out.push(s.slice(last, m.index));
+    var href = safeLinkHref(m[2]);
+    out.push(href === "#" ? m[1] : h("a", { key: "ml-" + m.index, href: href, target: "_blank", rel: "noreferrer", style: { color: C.link } }, m[1]));
+    last = re.lastIndex;
+  }
+  if (!out.length) return s;
+  if (last < s.length) out.push(s.slice(last));
+  return out;
+}
+var EVENT_ACTION_LABELS = {
+  "ticket.dispatched": "派单", "ticket.started": "开工", "ticket.released": "开闸", "ticket.submitted": "交卷",
+  "ticket.completed": "结单", "ticket.reworked": "返工", "ticket.intervene": "插话", "qa.reviewed": "验收",
+  "plan.drafted": "草稿", "blueprint.updated": "蓝图", "preview.updated": "沙盘", "preview.approved": "定稿",
+  "question.opened": "待裁决", "question.resolved": "已裁决", "worktree.merged": "合入", "worktree.conflict": "冲突",
+  "agent.sync": "同步", "mobile.updated": "移动伴侣", "dropin.changed": "热零件", "remote.updated": "远控"
+};
+function humanizeEventText(ev) {
+  if (!ev) return "系统事件";
+  var rawKind = String(ev.kind || ev.event || "").trim();
+  var rawSummary = String(ev.summary || "").trim();
+  var label = EVENT_ACTION_LABELS[rawKind] || "";
+  if (!rawSummary || rawSummary === rawKind) return label || rawKind || "系统事件";
+  return label && rawSummary.indexOf(label) < 0 ? ("[" + label + "] " + rawSummary) : rawSummary;
+}
 function previewSrcFor(v) {
   return /^https?:\/\//i.test(String(v.filePath || ""))
     ? v.filePath
@@ -3440,17 +3747,17 @@ function previewBody(state) {
         }, "发送给主控")) : null,
       !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("span", { className: "wb-muted" }, active.filePath),
-        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
+        h("a", { href: safeLinkHref(src), target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
       compareMode
         ? h("div", { className: "wb-compare-grid", "data-preview-compare": "true" },
           [
             { key: "left", ver: leftV, field: "compareLeftId" },
-            { key: "right", ver: rightV, field: "compareRightId" },
+            { key: "right", ver: rightV, field: "compareRightId" }
           ].map(function (slot) {
             return h("div", { key: slot.key, className: "wb-compare-cell" },
               h("select", {
                 className: "wb-input", value: slot.ver.versionId,
-                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
+                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); }
               }, versions.map(function (v) { return h("option", { key: v.versionId, value: v.versionId }, v.label || v.versionId); })),
               previewBox(slot.ver, "wb-preview-frame"));
           }))
@@ -3460,8 +3767,8 @@ function previewBody(state) {
   if (p && (p.url || p.path)) {
     return h("div", { className: "wb-card", "data-cursor-anchor": "preview" },
       h("h4", { className: "wb-card-title" }, "定稿原型：" + (p.label || "未命名")),
-      h("a", { href: p.url || p.path, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 12, wordBreak: "break-all" } }, p.url || p.path),
-      p.note ? h("p", { className: "wb-muted" }, String(p.note)) : null);
+      h("a", { href: safeLinkHref(p.url || p.path), target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 12, wordBreak: "break-all" } }, p.url || p.path),
+      p.note ? h("p", { className: "wb-muted" }, renderMarkdownLinks(p.note)) : null);
   }
   return h("div", { "data-cursor-anchor": "preview" },
     emptyState("🏔", "原型沙盘", "还没有定稿原型。让主控代理注册 HTML / 图片 / Markdown 后，会在这里直接交互预览。"));
@@ -3492,13 +3799,14 @@ function liveCursorForTicket(state, ticketId) {
 function renderTicketCard(state, t) {
   var cur = liveCursorForTicket(state, t.ticketId);
   var roleTag = t.roleId ? String(t.roleId).replace(/^worker\./, "") : "";
-  return h("button", {
-    key: t.ticketId, type: "button", className: "wb-ticket",
+  return h("div", {
+    key: t.ticketId, role: "button", tabIndex: 0, className: "wb-ticket",
     "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
     "data-role": t.roleId || "worker.dev",
     "data-cursor-anchor": "ticket:" + t.ticketId,
     title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
     onClick: function () { openMiniTicket(t.ticketId); },
+    onKeyDown: function (e) { if (e && (e.key === "Enter" || e.key === " ")) { if (e.preventDefault) e.preventDefault(); openMiniTicket(t.ticketId); } }
   },
   h("span", { className: "wb-ticket-id" },
     h("span", { className: "wb-row", style: { gap: 5, flexWrap: "nowrap", minWidth: 0 } },
@@ -3555,12 +3863,7 @@ function questionsBar(state) {
     }));
 }
 function boardBody(state) {
-  var cols = [
-    { key: "backlog", label: "待派" },
-    { key: "inProgress", label: "施工中" },
-    { key: "inReview", label: "待验" },
-    { key: "done", label: "已完成" },
-  ];
+  var cols = [{ key: "backlog", label: "待派" }, { key: "inProgress", label: "施工中" }, { key: "inReview", label: "待验" }, { key: "done", label: "已完成" }];
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
@@ -3568,11 +3871,7 @@ function boardBody(state) {
   var bpGroups = {};
   var bpNodesById = {};
   ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
-  tickets.forEach(function (t) {
-    var k = t.nodeId || "quick";
-    if (!bpGroups[k]) bpGroups[k] = [];
-    bpGroups[k].push(t);
-  });
+  tickets.forEach(function (t) { var k = t.nodeId || "quick"; if (!bpGroups[k]) bpGroups[k] = []; bpGroups[k].push(t); });
   return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
@@ -3580,32 +3879,21 @@ function boardBody(state) {
         tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
       h("div", { className: "wb-row" },
         typeof offpeakBoardChip === "function" ? offpeakBoardChip(state) : null,
-        questions.length > 0 ? h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); },
-        }, "🔔 待人类裁决 (" + questions.length + ")") : null,
-        heldCount > 0 ? h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true",
-          onClick: function () { releaseTickets(); },
-        }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "🔔 待人类裁决 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "▶ 全部开闸 (" + heldCount + ")") : null)),
     typeof fleetMiniBar === "function" ? fleetMiniBar(state) : null,
     questionsBar(state),
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
         var bpNode = bpNodesById[nid];
         var groupLabel = nid === "quick" ? "轻量直派 (quick)" : (bpNode ? (bpNode.title + " (" + nid + ")") : ("蓝图节点：" + nid));
-        return h("div", { key: nid, className: "wb-card" },
-          h("div", { className: "wb-col-title" }, groupLabel),
-          bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+        return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {
         var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-        return h("div", {
-          key: col.key, className: "wb-col", "data-col": col.key,
-          "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key,
-        },
-        h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.map(function (t) { return renderTicketCard(state, t); }));
+        return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
+          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
+          list.map(function (t) { return renderTicketCard(state, t); }));
       })),
     tickets.length
       ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
@@ -3618,14 +3906,13 @@ function eventsBody(state, panelRect) {
   return h("div", { style: { display: "grid", gap: 4 }, "data-cursor-anchor": "events" }, state.events.slice(0, 40).map(function (ev, i) {
     return h("div", { key: ev.id || i, className: "wb-event" },
       h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.at)),
-      h("span", null, h("b", null, ev.actor || "系统"), " · " + (ev.summary || ev.event)));
+      h("span", null, h("b", null, ev.actor || "系统"), " · " + humanizeEventText(ev)));
   }));
 }
 
 function settingsBody(state) {
   return h("div", { style: { display: "grid", gap: 10 } },
-    h("div", { className: "wb-card" },
-      h("h4", { className: "wb-card-title" }, "⚙ 设置与零件"),
+    h("div", { className: "wb-card" }, h("h4", { className: "wb-card-title" }, "⚙ 设置与零件"),
       h("p", { className: "wb-muted" }, "与 DSH 原生「设置 → 工作台」是同一套开关：停用零件会同步从原生工具表注销（0 残留）。")),
     controlsBody(state, true));
 }
@@ -3635,23 +3922,13 @@ function pluginPanelBody(id) {
   var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
   if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
     var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
-    return h("iframe", {
-      src: fullUrl, title: (spec && spec.title) || id,
-      className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id,
-      sandbox: "allow-scripts allow-forms",
-    });
+    return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms" });
   }
   var view = spec && spec.view;
   if (view && typeof view.html === "string" && view.html.trim()) {
-    return h("iframe", {
-      srcDoc: view.html, title: (spec && spec.title) || id,
-      className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id,
-      sandbox: "allow-scripts",
-    });
+    return h("iframe", { srcDoc: view.html, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id, sandbox: "allow-scripts" });
   }
-  if (view && typeof view.text === "string" && view.text.trim()) {
-    return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
-  }
+  if (view && typeof view.text === "string" && view.text.trim()) return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
 }
 
@@ -3798,7 +4075,7 @@ function ticketMiniWindow(state) {
     }
     : Object.assign(
       { left: pos.x + "px", top: pos.y + "px", zIndex: 930 },
-      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null,
+      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null
     );
 
   return h("div", {
@@ -3909,10 +4186,12 @@ function bridgeRunAction(action, targetId, opts) {
   if (opts.force === true) args.force = true;
   store.set({ bridgeBusy: targetId });
   return callTool("wb_bridge", args).then(function (res) {
+    var payload = res && res.data && typeof res.data === "object" ? res.data : res;
     store.set({ bridgeBusy: "" });
     var fallback = action === "link" ? "已发放触手" : "已收回触手";
-    flash((res && res.message) || fallback);
-    if (res && res.ok !== false && action === "link" && targetId === "custom") store.set({ customSkillDir: "" });
+    flash((payload && payload.message) || (res && res.message) || fallback);
+    var okFlag = payload && payload.ok !== undefined ? payload.ok : (res && res.ok);
+    if (okFlag !== false && action === "link" && targetId === "custom") store.set({ customSkillDir: "" });
     /* The kernel manual embeds live target statuses: refresh it rather than serve a stale snapshot. */
     if (store.get().manualOpen) bridgeLoadManual();
     else store.set({ manualData: null });
@@ -4101,14 +4380,19 @@ function remotePostJson(url, body) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
   return fetch(withContextQuery(url), {
     method: "POST",
-    headers: { "content-type": "application/json", "x-workbench-remote": "1" },
-    body: JSON.stringify(body || {}),
+    headers: { "content-type": "application/json", "x-workbench-remote": "1", "x-workbench-client": "1" },
+    body: JSON.stringify(body || {})
   }).then(function (r) {
     return r.json().then(function (d) {
       if (!r.ok) throw new Error((d && (d.message || d.error)) || ("HTTP " + r.status));
       return d;
     });
   });
+}
+function resolveRemoteEndpointUrl(raw, fallbackPath, apiOrigin) {
+  var val = String(raw || "").trim() || fallbackPath;
+  if (/^https?:\/\//i.test(val)) return val;
+  return apiOrigin ? (apiOrigin + val) : val;
 }
 function remoteLoadDiscovery() {
   if (typeof fetch !== "function") return Promise.resolve(null);
@@ -4290,6 +4574,27 @@ function remoteDshImSection(state, rc, busy) {
         }) : h("p", { className: "wb-muted" }, "在手机给这个机器人发一句「你好」，再到「设置 → IM 机器人」保存联系人目标即可勾选。"));
     }));
 }
+function remoteCompanionCard(state, rc) {
+  var mob = rc.mobileDevice || {};
+  var mobOnline = mob.online === true;
+  var mobText = mobOnline ? ("📱 移动伴侣在线 · " + (mob.deviceName || mob.deviceId || "已就绪")) : "📱 移动伴侣待连接";
+  var urls = Array.isArray(rc.candidateUrls) ? rc.candidateUrls : [];
+  var portVal = rc.lanPort != null ? rc.lanPort : 0;
+  var lanState = rc.lanListening ? ("端口 " + portVal + " 监听中") : ("端口 " + portVal + " 未监听");
+  if (rc.lanError) lanState += "（" + rc.lanError + "）";
+  return h("div", { className: "wb-card", "data-remote-companion": "true" },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣网关（Joint Contract v2）"),
+      h("span", { className: "wb-chip", style: { color: mobOnline ? C.ok : C.muted } }, mobText)),
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("span", { className: "wb-muted" }, "局域网服务：" + lanState),
+      rc.errandRoleId ? h("span", { className: "wb-muted" }, "外勤角色：" + rc.errandRoleId) : null),
+    urls.length ? h("div", { style: { display: "grid", gap: 4 } }, urls.slice(0, 4).map(function (u) {
+      return h("div", { key: u, className: "wb-row", style: { justifyContent: "space-between", background: C.bgSoft, padding: "3px 6px", borderRadius: 6 } },
+        h("code", { style: { fontSize: 11, wordBreak: "break-all" } }, u),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(u, "已复制无线接入地址"); } }, "复制"));
+    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"));
+}
 function remoteCommanderBody(state, compact) {
   var rc = remoteStateOf(state);
   var isCompact = compact === true;
@@ -4302,11 +4607,8 @@ function remoteCommanderBody(state, compact) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
           h("h4", { className: "wb-card-title" }, "📱 手机遥控与远程通知"),
-          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：让 AI 按你的习惯把微信 / QQ / 飞书 / Telegram / 推送 App 或手机网页接进来。")),
-        h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link",
-          onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); },
-        }, "打开配置向导")));
+          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持移动伴侣客户端或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); } }, "打开配置向导")));
   }
   var enabled = rc.enabled === true;
   var targets = Array.isArray(rc.targets) ? rc.targets : [];
@@ -4315,34 +4617,25 @@ function remoteCommanderBody(state, compact) {
   var deliveries = Array.isArray(rc.recentDeliveries) ? rc.recentDeliveries : [];
   var devOpen = state.remoteDevOpen === true;
   var apiOrigin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
-  var fullUiUrl = apiOrigin ? (apiOrigin + (rc.mobileUiUrl || (API + "/remote/ui"))) : (rc.mobileUiUrl || (API + "/remote/ui"));
-  var fullGuideUrl = apiOrigin ? (apiOrigin + (rc.guideEndpoint || (API + "/remote/guide")) + "?format=markdown") : ((rc.guideEndpoint || (API + "/remote/guide")) + "?format=markdown");
+  var fullUiUrl = resolveRemoteEndpointUrl(rc.mobileUiUrl, API + "/remote/ui", apiOrigin);
+  var guideBase = resolveRemoteEndpointUrl(rc.guideEndpoint, API + "/remote/guide", apiOrigin);
+  var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
+  var webhookVal = state.remoteWebhookDraft !== undefined ? state.remoteWebhookDraft : (rc.webhookUrl || "");
+  var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (rc.lanPort != null ? String(rc.lanPort) : "0");
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
       h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),
-      h("p", { className: "wb-muted" }, "微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会问你 2 个简单问题帮你全配好。"),
+      h("p", { className: "wb-muted" }, "移动伴侣客户端、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
       h("div", { className: "wb-row" },
-        h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link",
-          onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); },
-        }, "✨ 帮我选最省事的遥控方式"),
-        h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); },
-        }, "💬 接我自己的机器人 / 推送链接"),
-        h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); },
-        }, "📱 教我用手机网页 / 快捷指令"))),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "📱 教我用手机网页 / 快捷指令"))),
+    remoteCompanionCard(state, rc),
     h("div", { className: "wb-card" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("span", { className: "wb-chip", style: { color: enabled ? C.ok : C.muted } },
-          enabled ? ("● 远程提醒已开启（" + targets.length + " 个内置目标）") : "○ 远程提醒未开启"),
+        h("span", { className: "wb-chip", style: { color: enabled ? C.ok : C.muted } }, enabled ? ("● 远程提醒已开启（" + targets.length + " 个内置目标）") : "○ 远程提醒未开启"),
         h("div", { className: "wb-row" },
-          h("button", {
-            type: "button", className: "wb-btn", "data-tone": enabled ? "plain" : "link", disabled: busy,
-            onClick: function () { remoteSaveConfig({ enabled: !enabled }, enabled ? "已暂停远程提醒" : "已开启远程提醒"); },
-          }, enabled ? "暂停提醒" : "开启提醒"),
+          h("button", { type: "button", className: "wb-btn", "data-tone": enabled ? "plain" : "link", disabled: busy, onClick: function () { remoteSaveConfig({ enabled: !enabled }, enabled ? "已暂停远程提醒" : "已开启远程提醒"); } }, enabled ? "暂停提醒" : "开启提醒"),
           h("button", { type: "button", className: "wb-btn", disabled: state.remoteLoading, onClick: remoteLoadDiscovery }, state.remoteLoading ? "刷新中…" : "刷新状态"))),
       rc.paused ? h("div", { className: "wb-row", style: { justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, background: C.bgSoft } },
         h("span", { style: { fontSize: 12, color: C.warn } }, "⏸ 自动派单已暂停，新任务只排队不启动"),
@@ -4358,10 +4651,7 @@ function remoteCommanderBody(state, compact) {
           h("h4", { className: "wb-card-title" }, "🌐 自带手机网页教具（免装任何插件）"),
           h("p", { className: "wb-muted" }, "同一 Wi-Fi 或 Tailscale 下用手机浏览器直接点开；手机上也支持发「进度」「1」「新建：xxx」「暂停/继续」。")),
         h("div", { className: "wb-row" },
-          h("button", {
-            type: "button", className: "wb-btn", "data-tone": "link",
-            onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); },
-          }, "打开遥控网页"),
+          h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); } }, "打开遥控网页"),
           h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(fullUiUrl, "已复制手机网页地址"); } }, "复制地址")))),
     remoteDshImSection(state, rc, busy),
     deliveries.length ? h("div", { className: "wb-card" },
@@ -4371,10 +4661,8 @@ function remoteCommanderBody(state, compact) {
           (d.ok ? "✅ " : "⚠ ") + tsLabel(d.at) + " · " + d.summary + (d.hint ? "（" + d.hint + "）" : ""));
       })) : null,
     h("div", { className: "wb-card" },
-      h("button", {
-        type: "button", className: "wb-link", style: { textAlign: "left", padding: 0 },
-        onClick: function () { store.set({ remoteDevOpen: !devOpen }); },
-      }, (devOpen ? "▾ " : "▸ ") + "开发者 / 活接入指南 / 单文件教具样板（新手不用管）"),
+      h("button", { type: "button", className: "wb-link", style: { textAlign: "left", padding: 0 }, onClick: function () { store.set({ remoteDevOpen: !devOpen }); } },
+        (devOpen ? "▾ " : "▸ ") + "开发者 / 活接入指南 / 单文件教具样板（新手不用管）"),
       devOpen ? h("div", { style: { display: "grid", gap: 7, marginTop: 6 } },
         h("div", { className: "wb-row" },
           h("button", { type: "button", className: "wb-btn", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullGuideUrl, "_blank"); } }, "查看活接入指南 /remote/guide"),
@@ -4386,15 +4674,31 @@ function remoteCommanderBody(state, compact) {
             h("button", { type: "button", className: "wb-btn", onClick: function () { remoteRevealOrRotate("reveal"); } }, "显示并复制"),
             h("button", { type: "button", className: "wb-btn", onClick: function () { remoteRevealOrRotate("rotate"); } }, "重置密钥"))),
         h("div", { className: "wb-row" },
+          h("span", { className: "wb-muted" }, "无线伴侣端口："),
           h("input", {
-            className: "wb-input", style: { flex: 1 },
-            value: state.remoteWebhookDraft || rc.webhookUrl || "",
-            placeholder: "可选外部 Webhook 网址（如 https://...）",
-            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); },
+            type: "number", min: 0, max: 65535, className: "wb-input", style: { width: 120 }, "data-remote-lan-port": "true",
+            value: portDraftVal, placeholder: "0=自动或1024-65535",
+            onChange: function (e) { store.set({ remoteLanPortDraft: e.target.value }); }
           }),
           h("button", {
-            type: "button", className: "wb-btn",
-            onClick: function () { remoteSaveConfig({ webhookUrl: state.remoteWebhookDraft || "" }, "已更新 Webhook 地址"); },
+            type: "button", className: "wb-btn", "data-remote-lan-port-save": "true", disabled: busy,
+            onClick: function () {
+              var p = parseInt(String(portDraftVal).trim(), 10);
+              if (isNaN(p) || (p !== 0 && (p < 1024 || p > 65535))) { flash("端口需为 0（自动）或 1024..65535"); return; }
+              remoteSaveConfig({ lanPort: p }, "已更新无线伴侣端口配置").then(function (r) { if (r) store.set({ remoteLanPortDraft: undefined }); });
+            }
+          }, "保存端口")),
+        h("div", { className: "wb-row" },
+          h("input", {
+            className: "wb-input", style: { flex: 1 }, "data-remote-webhook-input": "true",
+            value: webhookVal, placeholder: "可选外部 Webhook 网址（如 https://...）",
+            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); }
+          }),
+          h("button", {
+            type: "button", className: "wb-btn", "data-remote-webhook-save": "true", disabled: busy,
+            onClick: function () {
+              remoteSaveConfig({ webhookUrl: webhookVal }, "已更新 Webhook 地址").then(function (r) { if (r) store.set({ remoteWebhookDraft: undefined }); });
+            }
           }, "保存"))) : null));
 }
 
@@ -4484,20 +4788,26 @@ function buildFleetModel(state, panelRect) {
   var doneList = tickets.filter(function (t) { return columnOf(t) === "done"; });
   var ordered = inProg.concat(inRev).concat(tickets.filter(function (t) { return columnOf(t) === "backlog"; })).concat(doneList);
 
+  var rolesById = {};
+  roles.forEach(function (r) { if (r && r.id) rolesById[r.id] = r; });
+
   var midSpecs = [];
   if (ordered.length > 0) {
-    ordered.slice(0, 3).forEach(function (t) {
+    ordered.slice(0, 5).forEach(function (t) {
       var col = columnOf(t);
+      var role = rolesById[t.roleId];
       var hasCur = !!liveCursorForTicket(state, t.ticketId);
+      var skipQa = Boolean(t.skipQa || (role && role.skipQa === true));
       midSpecs.push({
         id: "tk-" + t.ticketId,
         ticketId: t.ticketId,
-        icon: col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️",
+        icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"),
         label: t.ticketId,
         sub: trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
-        color: /qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff",
+        color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
         active: col === "inProgress" || hasCur || !!state.fleetRehearsing,
         rework: Number(t.reworkCount || 0) > 0,
+        skipQa: skipQa
       });
     });
   } else {
@@ -4506,9 +4816,10 @@ function buildFleetModel(state, panelRect) {
       workerRoles = [
         { id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" },
         { id: "worker.research", name: "科研分析", icon: "🔬", color: "#14c9c9" },
+        { id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true }
       ];
     }
-    workerRoles.slice(0, 3).forEach(function (r) {
+    workerRoles.slice(0, 5).forEach(function (r) {
       midSpecs.push({
         id: "role-" + r.id,
         icon: r.icon || "⚒️",
@@ -4517,65 +4828,79 @@ function buildFleetModel(state, panelRect) {
         color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff",
         active: !!workerCur || !!state.fleetRehearsing,
         rework: false,
+        skipQa: r.skipQa === true
       });
     });
   }
 
   var nw = wide ? clamp(Math.round(cw * 0.14), 152, 204) : clamp(Math.floor((cw - 48) / 2), 128, 166);
   var nh = wide ? 52 : 44;
-  var ch = wide ? clamp(Math.round(panelH * 0.34), 220, 276) : Math.max(204, 102 + (midSpecs.length - 1) * 62 + 34);
+  var baseWideH = clamp(Math.round(panelH * 0.34), 220, 276);
+  var ch = wide
+    ? (midSpecs.length > 3 ? Math.max(baseWideH, 54 + midSpecs.length * 56) : baseWideH)
+    : Math.max(204, 102 + (midSpecs.length - 1) * 62 + 34);
   var cy = Math.round(ch / 2);
   var padX = wide ? Math.max(18, Math.round(cw * 0.032)) : 10;
   var lx = Math.round(padX + nw / 2);
   var rx = Math.round(cw - padX - nw / 2);
 
+  var rc = state.remoteCommander || {};
+  var mob = rc.mobileDevice;
+  var humanSub = mob && mob.online
+    ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap)
+    : (rc.enabled ? "桥接在线" : "桌面指令");
   var human = {
     id: "human", x: lx, y: wide ? cy : 32, w: nw, h: nh, icon: "📱", label: "人类/远控",
-    sub: state.remoteCommander && state.remoteCommander.enabled ? "桥接在线" : "桌面指令",
-    color: "#38bdf8", active: !!state.fleetRehearsing || events.length > 0,
+    sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online))
   };
   var coord = {
     id: "coord", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : 32, w: nw, h: nh, icon: "🧭", label: "主控编排",
     sub: modelTag(roleModels.coordinator, subCap) || "Coordinator",
-    color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing),
+    color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing)
   };
   var qa = {
     id: "qa", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA",
     sub: modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票"),
-    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing),
+    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing)
   };
   var ship = {
     id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入",
     sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"),
-    color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing),
+    color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing)
   };
 
   var nodes = [human, coord, qa, ship];
   var workerNodes = [];
-  var wideYs = midSpecs.length === 1 ? [cy]
-    : midSpecs.length === 2 ? [Math.max(40, cy - 46), Math.min(ch - 40, cy + 46)]
-    : [Math.max(34, cy - 68), cy, Math.min(ch - 34, cy + 68)];
-  for (var i = 0; i < midSpecs.length; i += 1) {
+  var count = midSpecs.length;
+  var maxSpan = Math.max(0, ch - 68);
+  var span = count > 1 ? Math.min(maxSpan, (count - 1) * 68) : 0;
+  var y0 = Math.round(cy - span / 2);
+  var stepY = count > 1 ? span / (count - 1) : 0;
+  for (var i = 0; i < count; i += 1) {
     var ms = midSpecs[i];
     var wn = {
-      id: ms.id, ticketId: ms.ticketId,
+      id: ms.id, ticketId: ms.ticketId, skipQa: ms.skipQa,
       x: wide ? Math.round(cw * 0.635) : lx,
-      y: wide ? wideYs[i] : (102 + i * 62),
-      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework,
+      y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : (102 + i * 62),
+      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework
     };
     nodes.push(wn);
     workerNodes.push(wn);
   }
 
   var edges = [
-    { id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" },
+    { id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }
   ];
   for (var j = 0; j < workerNodes.length; j += 1) {
     var wnode = workerNodes[j];
     edges.push({ id: "e-cw-" + wnode.id, from: coord, to: wnode, kind: "coord-worker", color: "#3370ff", active: !!(wnode.active || coordCur), tag: wide && j === 0 ? "拆单派发" : "" });
-    edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
-    if (wnode.rework) {
-      edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
+    if (wnode.skipQa) {
+      edges.push({ id: "e-ws-" + wnode.id, from: wnode, to: ship, kind: "worker-ship", color: wnode.color, active: !!(wnode.active || ship.active), tag: wide ? "免QA直结" : "" });
+    } else {
+      edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
+      if (wnode.rework) {
+        edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
+      }
     }
   }
   edges.push({ id: "e-qs", from: qa, to: ship, kind: "qa-ship", color: "#10b981", active: !!(ship.active || qaCur), tag: wide ? "合入" : "" });
@@ -4694,7 +5019,7 @@ function fleetStreamBody(state, panelRect) {
         return h("div", { key: ev.id || i, className: "wb-event wb-signal-row" },
           h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.at)),
           h("span", { className: "wb-signal-actor" }, ev.actor || "系统"),
-          h("span", null, ev.summary || ev.event));
+          h("span", null, typeof humanizeEventText === "function" ? humanizeEventText(ev) : (ev.summary || ev.event)));
       }))
       : emptyState("⚡", "等待编队信号脉冲", "主控派单、多代理并发或点击上方「✨ 演练流转」，光流与星图会实时动起来。"));
 }
@@ -5061,9 +5386,10 @@ function cursorPopover(c) {
       onInput: updateCursorPopText,
       onKeyDown: function (ev) {
         if (!ev) return;
+        if (typeof isImeComposing === "function" && isImeComposing(ev)) return;
         if (ev.key === "Enter") { if (ev.preventDefault) ev.preventDefault(); submitCursorPop(c); }
         else if (ev.key === "Escape") closeCursorPop();
-      },
+      }
     }),
     h("button", {
       type: "button", className: "wb-cursor-pop-send", "data-cursor-pop-send": c.agentId,
@@ -5098,19 +5424,22 @@ function cursorLayer(state) {
   var list = activeCursors(state);
   if (!list.length) return null;
   var resolvedPairs = [];
-  var items = [];
   for (var i = 0; i < list.length; i += 1) {
     var c = list[i];
     var p = resolveCursorTarget(c);
-    if (!p) continue;
-    resolvedPairs.push({ c: c, p: p });
-    var halo = cursorHalo(c, p);
-    if (halo) items.push(halo);
-    var ripple = cursorRipple(c, p);
-    if (ripple) items.push(ripple);
-    items.push(cursorBadge(c, p));
+    if (p) resolvedPairs.push({ c: c, p: p });
   }
-  if (!items.length) return null;
+  if (!resolvedPairs.length) return null;
+  if (typeof applyCursorFlocking === "function") resolvedPairs = applyCursorFlocking(resolvedPairs);
+  var items = [];
+  for (var j = 0; j < resolvedPairs.length; j += 1) {
+    var pair = resolvedPairs[j];
+    var halo = cursorHalo(pair.c, pair.p);
+    if (halo) items.push(halo);
+    var ripple = cursorRipple(pair.c, pair.p);
+    if (ripple) items.push(ripple);
+    items.push(cursorBadge(pair.c, pair.p));
+  }
   if (typeof recordCursorFlight === "function") recordCursorFlight(resolvedPairs);
   var neural = typeof neuralLinksSvg === "function" ? neuralLinksSvg(state, resolvedPairs) : null;
   if (neural) items.unshift(neural);
@@ -5181,6 +5510,26 @@ function bezierLinkPath(x1, y1, x2, y2) {
   return "M " + Math.round(x1) + " " + Math.round(y1) + " Q " + Math.round(mx) + " " + Math.round(my) + " " + Math.round(x2) + " " + Math.round(y2);
 }
 
+function hitCenter(hit) {
+  if (!hit) return null;
+  if (typeof hit.left === "number" && typeof hit.top === "number" && isFinite(hit.left) && isFinite(hit.top)) {
+    var w = typeof hit.w === "number" && isFinite(hit.w) ? hit.w : 0;
+    var h = typeof hit.h === "number" && isFinite(hit.h) ? hit.h : 0;
+    return { x: Math.round(hit.left + w / 2), y: Math.round(hit.top + h / 2) };
+  }
+  if (hit.rect && typeof hit.rect.left === "number" && typeof hit.rect.top === "number" && isFinite(hit.rect.left) && isFinite(hit.rect.top)) {
+    var ox = typeof hit.x === "number" && isFinite(hit.x) ? hit.x : 0;
+    var oy = typeof hit.y === "number" && isFinite(hit.y) ? hit.y : 0;
+    var rw = typeof hit.rect.width === "number" && isFinite(hit.rect.width) ? hit.rect.width : 0;
+    var rh = typeof hit.rect.height === "number" && isFinite(hit.rect.height) ? hit.rect.height : 0;
+    return { x: Math.round(hit.rect.left + ox + rw / 2), y: Math.round(hit.rect.top + oy + rh / 2) };
+  }
+  if (typeof hit.x === "number" && typeof hit.y === "number" && isFinite(hit.x) && isFinite(hit.y)) {
+    return { x: Math.round(hit.x), y: Math.round(hit.y) };
+  }
+  return null;
+}
+
 function ticketNodeIdForCursor(state, c) {
   if (c.nodeId) return c.nodeId;
   if (!c.ticketId) return "";
@@ -5215,15 +5564,14 @@ function neuralLinksSvg(state, resolvedPairs) {
     var linkedNode = ticketNodeIdForCursor(state, pair.c);
     if (linkedNode && pair.c.ticketId) {
       var bpHit = resolveCursorTarget({ anchorId: "node:" + linkedNode });
-      if (bpHit && Math.hypot(bpHit.x - pair.p.x, bpHit.y - pair.p.y) >= 20) {
-        var bx = Math.round(bpHit.left + bpHit.w / 2);
-        var by = Math.round(bpHit.top + bpHit.h / 2);
+      var bpPt = hitCenter(bpHit);
+      if (bpPt && Math.hypot(bpHit.x - pair.p.x, bpHit.y - pair.p.y) >= 20) {
         paths.push({
           key: "bp-" + pair.c.agentId + "-" + linkedNode,
-          d: bezierLinkPath(bx, by, pair.p.x, pair.p.y),
-          x1: bx, y1: by, x2: pair.p.x, y2: pair.p.y,
+          d: bezierLinkPath(bpPt.x, bpPt.y, pair.p.x, pair.p.y),
+          x1: bpPt.x, y1: bpPt.y, x2: pair.p.x, y2: pair.p.y,
           color: pair.c.color || C.link,
-          kind: "tether",
+          kind: "tether"
         });
       }
     }
@@ -5238,16 +5586,17 @@ function neuralLinksSvg(state, resolvedPairs) {
         d: bezierLinkPath(coordPair.p.x, coordPair.p.y, sp.p.x, sp.p.y),
         x1: coordPair.p.x, y1: coordPair.p.y, x2: sp.p.x, y2: sp.p.y,
         color: sp.c.color || coordPair.c.color || C.link,
-        kind: "tether",
+        kind: "tether"
       });
     }
   }
 
   if (!paths.length) {
     var capHit = findCursorNode('[data-dsh-workbench-capsule="true"]', "");
-    if (capHit) {
-      var hx = Math.round(capHit.left + capHit.w / 2);
-      var hy = Math.round(capHit.top + capHit.h / 2);
+    var capPt = hitCenter(capHit);
+    if (capPt) {
+      var hx = capPt.x;
+      var hy = capPt.y;
       for (i = 0; i < resolvedPairs.length; i += 1) {
         var hp = resolvedPairs[i];
         if (Math.hypot(hx - hp.p.x, hy - hp.p.y) < 28) continue;
@@ -5256,7 +5605,7 @@ function neuralLinksSvg(state, resolvedPairs) {
           d: bezierLinkPath(hx, hy, hp.p.x, hp.p.y),
           x1: hx, y1: hy, x2: hp.p.x, y2: hp.p.y,
           color: hp.c.color || C.link,
-          kind: "hub",
+          kind: "hub"
         });
       }
     }
@@ -5299,13 +5648,17 @@ function useStoreTick() {
  * store is user-visible state (open windows, drafts, expanded sections, popovers) and is carried
  * over wholesale — a hand-maintained whitelist is exactly how a note draft gets dropped.
  */
-var HOT_SWAP_SKIP_KEYS = { busyId: 1, bridgeBusy: 1, manualLoading: 1, capsuleDragging: 1, dragging: 1, resizing: 1 };
+var HOT_SWAP_SKIP_KEYS = {
+  busyId: 1, bridgeBusy: 1, manualLoading: 1, remoteLoading: 1, remoteBusy: 1, fleetRehearsing: 1, capsuleDragging: 1, dragging: 1, resizing: 1
+};
 
 /** Tear this bundle instance down without touching the DOM the new instance is about to own. */
 function disposeRuntime() {
   if (runtimeDisposed) return true;
   runtimeDisposed = true;
   try { disconnectEvents(); } catch (e) {}
+  try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
+  try { if (typeof disposeIframeCursorBridge === "function") disposeIframeCursorBridge(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
   try { stopReloadTicker(); } catch (e) {}
   try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}
@@ -5613,7 +5966,7 @@ function requestHotSwap(hash) {
     hotSwapState.busy = false;
     return Promise.resolve(false);
   }
-  return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store" })
+  return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store", headers: { "x-workbench-client": "1" } })
     .then(function (res) {
       if (!res || !res.ok) throw new Error("HTTP " + (res ? res.status : "?"));
       /* The server's canonical hash wins over the constant baked into the file: a hand-edited
@@ -5733,6 +6086,9 @@ module.exports = {
     roleLabel: roleLabel, store: store, cssVars: C, endpoints: URLS,
     anchorPoint: anchorPoint, connectEvents: connectEvents, disconnectEvents: disconnectEvents, ensureStyle: ensureStyle,
     resolveCursorTarget: resolveCursorTarget, cursorPresence: cursorPresence, activeCursors: activeCursors,
+    resolveIframeCursorTarget: resolveIframeCursorTarget, disposeIframeCursorBridge: disposeIframeCursorBridge,
+    applyCursorFlocking: applyCursorFlocking, applySurfaceFocus: applySurfaceFocus,
+    unsubscribeSessions: unsubscribeSessions, safeLinkHref: safeLinkHref, humanizeEventText: humanizeEventText,
     humanizeCursorIntent: humanizeCursorIntent, humanizeCursorPhase: humanizeCursorPhase,
     roleThemeColor: roleThemeColor, normalizeCursor: normalizeCursor, cursorPoint: cursorPoint,
     toggleCursorPop: toggleCursorPop, closeCursorPop: closeCursorPop,

@@ -1,74 +1,33 @@
 /** python-runtime: persistent `wb_python`; variables/imports/cwd survive across calls, isolated per session/cwd. */
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PartDefinition, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+import {
+  detectPythonExecutable,
+  killProcessTree,
+  normalizeResponse,
+  writeFrame,
+  type PersistentPythonSessionOptions,
+  type PythonExecResult,
+  type PythonImage,
+} from "./proc.ts";
+
+export {
+  detectPythonExecutable,
+  type PersistentPythonSessionOptions,
+  type PythonExecResult,
+  type PythonImage,
+};
 
 const BOOT_SCRIPT = fileURLToPath(new URL("./boot.py", import.meta.url));
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_POOL_SIZE = 8;
 
-export interface PythonImage { mimeType: string; base64: string; }
-export interface PythonExecResult { ok: boolean; output: string; spilledPath?: string; bytes: number; images: PythonImage[]; }
-export interface PersistentPythonSessionOptions { pythonPath?: string; captureDir?: string; cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; }
 interface PendingRead { size: number; resolve: (value: Buffer) => void; reject: (error: Error) => void; }
-
-/** Locate a real Python 3 interpreter on PATH (returns an absolute path or null). */
-export function detectPythonExecutable(): string | null {
-  const candidates = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
-  for (const candidate of candidates) {
-    try {
-      const probe = spawnSync(candidate, ["-c", "import sys; assert sys.version_info[0] == 3; print(sys.executable)"], {
-        encoding: "utf8", timeout: 5000, windowsHide: true,
-      });
-      if (probe.error || probe.status !== 0) continue;
-      const executable = (probe.stdout ?? "").trim().split(/\r?\n/).pop()?.trim();
-      if (executable) return executable;
-    } catch {
-      // Candidate is missing or not executable; try the next name.
-    }
-  }
-  return null;
-}
-
-function writeFrame(child: ChildProcessWithoutNullStreams, frame: Buffer): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const onError = (error: Error) => {
-      child.stdin.off("error", onError);
-      reject(error);
-    };
-    child.stdin.once("error", onError);
-    child.stdin.write(frame, (error?: Error | null) => {
-      child.stdin.off("error", onError);
-      if (error) reject(error);
-      else resolve();
-    });
-  });
-}
-
-function normalizeResponse(raw: unknown): PythonExecResult {
-  if (!raw || typeof raw !== "object") throw new Error("Python 运行时返回了非对象响应");
-  const value = raw as Record<string, unknown>;
-  const images = Array.isArray(value.images)
-    ? value.images.flatMap((image): PythonImage[] => {
-        if (!image || typeof image !== "object") return [];
-        const record = image as Record<string, unknown>;
-        if (typeof record.mimeType !== "string" || typeof record.base64 !== "string") return [];
-        return [{ mimeType: record.mimeType, base64: record.base64 }];
-      })
-    : [];
-  const result: PythonExecResult = {
-    ok: value.ok === true,
-    output: typeof value.inlineText === "string" ? value.inlineText : "",
-    bytes: typeof value.bytes === "number" && Number.isFinite(value.bytes) ? value.bytes : 0,
-    images,
-  };
-  if (typeof value.spilledPath === "string") result.spilledPath = value.spilledPath;
-  return result;
-}
 
 /** A long-lived Python interpreter; calls are serialized through one queue. */
 export class PersistentPythonSession {
@@ -107,7 +66,7 @@ export class PersistentPythonSession {
     this.buffered = 0;
     this.failPending(new Error("PersistentPythonSession has been disposed"));
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    const force = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* exited */ } }, 1000);
+    const force = setTimeout(() => killProcessTree(child, true), 1000);
     force.unref();
     let hardStop: NodeJS.Timeout | undefined;
     const exited = new Promise<void>((resolve) => {
@@ -116,7 +75,7 @@ export class PersistentPythonSession {
       child.once("exit", resolve);
     });
     try { child.stdin.end(); } catch { /* Pipe already closed. */ }
-    try { child.kill(); } catch { /* Process already gone. */ }
+    killProcessTree(child, false);
     try {
       await exited;
     } finally {
@@ -125,8 +84,8 @@ export class PersistentPythonSession {
     }
   }
 
-  /** Terminate only the timed-out child process so the session auto-recovers on next exec(). */
-  private resetOnTimeout(error: Error): void {
+  /** Terminate only the broken/timed-out child process so the session auto-recovers on next exec(). */
+  private resetOnError(error: Error): void {
     const child = this.child;
     this.child = null;
     this.chunks = [];
@@ -135,11 +94,9 @@ export class PersistentPythonSession {
     this.deadError = null;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     try { child.stdin.end(); } catch { /* Pipe already closed. */ }
-    try { child.kill(); } catch { /* Process already gone. */ }
+    killProcessTree(child, false);
     const force = setTimeout(() => {
-      try {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      } catch { /* exited */ }
+      if (child.exitCode === null && child.signalCode === null) killProcessTree(child, true);
     }, 500);
     force.unref();
   }
@@ -154,7 +111,7 @@ export class PersistentPythonSession {
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             const error = new Error(`Python 执行超时（>${timeoutMs}ms），已重置当前子进程，下次调用将自动恢复`);
-            this.resetOnTimeout(error);
+            this.resetOnError(error);
             reject(error);
           }, timeoutMs);
         }),
@@ -173,14 +130,18 @@ export class PersistentPythonSession {
     await writeFrame(child, Buffer.concat([header, body]));
     const size = Number((await this.readExact(8)).readBigUInt64LE(0));
     if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FRAME_BYTES) {
-      throw new Error(`Python 运行时返回非法帧长度: ${size}`);
+      const err = new Error(`Python 运行时返回非法帧长度: ${size}`);
+      this.resetOnError(err);
+      throw err;
     }
     const payload = await this.readExact(size);
     let raw: unknown;
     try {
       raw = JSON.parse(payload.toString("utf8"));
     } catch {
-      throw new Error("Python 运行时返回了无法解析的 JSON");
+      const err = new Error("Python 运行时返回了无法解析的 JSON");
+      this.resetOnError(err);
+      throw err;
     }
     return normalizeResponse(raw);
   }
@@ -197,7 +158,13 @@ export class PersistentPythonSession {
     this.stderrTail = "";
     const child = spawn(pythonPath, [BOOT_SCRIPT, "--capture-dir", this.captureDir], {
       cwd: this.options.cwd,
-      env: { ...process.env, ...this.options.env, WB_PY_CAPTURE_DIR: this.captureDir },
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8",
+        ...this.options.env,
+        WB_PY_CAPTURE_DIR: this.captureDir,
+      },
       stdio: "pipe",
       windowsHide: true,
     });
@@ -205,7 +172,7 @@ export class PersistentPythonSession {
     child.unref();
     const unrefStream = (s: unknown) => (s as { unref?: () => void } | null)?.unref?.();
     unrefStream(child.stdin); unrefStream(child.stdout); unrefStream(child.stderr);
-    const killOnExit = () => { try { child.kill(); } catch { /* exited */ } };
+    const killOnExit = () => killProcessTree(child, true);
     process.once("exit", killOnExit);
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.child !== child) return;
@@ -298,6 +265,8 @@ export const pythonRuntimePart: PartDefinition = {
           const victim = pool.get(victimKey);
           pool.delete(victimKey);
           if (victim) void victim.session.dispose();
+        } else {
+          throw new Error(`Python 运行时已达最大并发槽位上限 (${MAX_POOL_SIZE})，请稍后重试。`);
         }
       }
       const created: PoolEntry = {

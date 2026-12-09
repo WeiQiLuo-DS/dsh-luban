@@ -176,7 +176,7 @@ describe("client-bridge targets", () => {
 
     const result = unlinkTarget({ workspaceDir: ws, userHomeDir: home, targetId: "claude-code" });
     expect(result.ok).toBe(true);
-    expect(result.removed).toHaveLength(2);
+    expect(result.removed).toHaveLength(3);
     expect(existsSync(skillPath(home))).toBe(false);
     expect(existsSync(join(skillDir(home), "scripts"))).toBe(false);
     expect(existsSync(skillDir(home))).toBe(false);
@@ -322,7 +322,7 @@ describe("client-bridge part", () => {
         { role: "coordinator" },
       )) as { ok: boolean; removed: string[] };
       expect(unlinked.ok).toBe(true);
-      expect(unlinked.removed).toHaveLength(2);
+      expect(unlinked.removed).toHaveLength(3);
       expect(events.at(-1)).toMatchObject({ action: "unlink", targetId: "workspace-agents" });
 
       await expect(kernel.handleTool("wb_bridge", { action: "status" }, { role: "worker" })).rejects.toThrow(

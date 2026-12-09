@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   WORKBENCH_DIR_NAME,
@@ -9,20 +9,24 @@ import {
   type TimelineEvent,
   type TimelineReaderWriter,
 } from "../../core/contracts.ts";
+import {
+  formatReviewMarkdown,
+  parseReviewMarkdown,
+  readTicketMeta,
+  requireBlueprintCheckWhenCommitted,
+  validateVerdict,
+  type BlackboxReview,
+  type BlackboxReviewInput,
+  type Verdict,
+} from "./validator.ts";
 
-export type Verdict = "pass" | "fail" | "blocked";
-
-export interface BlackboxReviewInput {
-  verdict: Verdict;
-  missingBlocks?: string[];
-  report: string;
-  blueprintCheck?: string;
-}
-
-export type BlackboxReview = {
-  verdict: Verdict;
-  missingBlocks: string[];
-  report: string;
+export {
+  formatReviewMarkdown,
+  parseReviewMarkdown,
+  validateVerdict,
+  type BlackboxReview,
+  type BlackboxReviewInput,
+  type Verdict,
 };
 
 export interface SubmitBlackboxReviewInput extends BlackboxReviewInput {
@@ -53,91 +57,28 @@ export interface SubmitBlackboxReviewResult {
   lessonEvent?: TimelineEvent;
 }
 
-function normalizeMissingBlocks(value: unknown): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new Error("missingBlocks must be an array of strings.");
-  return value.map((entry, index) => {
-    if (typeof entry !== "string") throw new Error(`missingBlocks[${index}] must be a string.`);
-    return entry;
-  });
-}
-
-export function validateVerdict(input: BlackboxReviewInput): BlackboxReview {
-  if (!input || typeof input !== "object") throw new Error("Review input must be an object.");
-  const { verdict } = input;
-  if (verdict !== "pass" && verdict !== "fail" && verdict !== "blocked") {
-    throw new Error(`Invalid verdict ${JSON.stringify(verdict)}: expected "pass", "fail", or "blocked".`);
-  }
-  if (typeof input.report !== "string" || input.report.trim().length === 0) {
-    throw new Error("Review report must be a non-empty user-facing narrative.");
-  }
-  const missingBlocks = normalizeMissingBlocks(input.missingBlocks);
-  if (verdict === "pass" && missingBlocks.length > 0) {
-    throw new Error(
-      `Cannot mark review as "pass" when missingBlocks is non-empty (${missingBlocks.join(", ")}): ` +
-        "untested core paths must block a pass verdict.",
-    );
-  }
-  return { verdict, missingBlocks, report: input.report };
-}
-
-export function formatReviewMarkdown(
-  input: BlackboxReviewInput | Verdict,
-  missingBlocks?: string[],
-  report = "",
-): string {
-  const review = validateVerdict(
-    typeof input === "string" ? { verdict: input, missingBlocks, report } : input,
-  );
-  return `verdict: ${review.verdict}\nmissing_blocks: ${JSON.stringify(review.missingBlocks)}\n\n${review.report}`;
-}
-
-const REVIEW_RE =
-  /^(?:\uFEFF)?verdict:[ \t]*(pass|fail|blocked)[ \t]*\r?\nmissing_blocks:[ \t]*([^\r\n]*)\r?\n\r?\n([\s\S]*)$/;
-
-export function parseReviewMarkdown(content: string): BlackboxReview {
-  if (typeof content !== "string") throw new Error("review.md content must be a string.");
-  const match = REVIEW_RE.exec(content);
-  if (!match) {
-    throw new Error(
-      'Invalid review.md: expected "verdict: ..." and "missing_blocks: ..." lines, a blank line, then the full report.',
-    );
-  }
-  let missingBlocks: unknown;
-  try {
-    missingBlocks = JSON.parse(match[2]);
-  } catch {
-    throw new Error(`Invalid missing_blocks JSON in review.md: ${match[2]}`);
-  }
-  return validateVerdict({
-    verdict: match[1] as Verdict,
-    missingBlocks: missingBlocks as string[],
-    report: match[3],
-  });
-}
-
-function readTicketMeta(ticketDir: string): Record<string, unknown> | undefined {
-  const metaPath = join(ticketDir, "meta.json");
-  if (!existsSync(metaPath)) return undefined;
-  try {
-    const parsed = JSON.parse(readFileSync(metaPath, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
+function renameWithRetry(src: string, dest: string): void {
+  for (let i = 0; i < 6; i += 1) {
+    try {
+      renameSync(src, dest);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && i < 5) {
+        const end = Date.now() + 25;
+        while (Date.now() < end) { /* short backoff */ }
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
 export async function submitBlackboxReview(
   input: SubmitBlackboxReviewInput,
 ): Promise<SubmitBlackboxReviewResult> {
-  if (!input || typeof input !== "object") {
-    throw new Error("submitBlackboxReview requires an input object.");
-  }
-  if (!input.timeline || typeof input.timeline.append !== "function") {
-    throw new Error("timeline must provide append().");
-  }
+  if (!input || typeof input !== "object") throw new Error("submitBlackboxReview requires an input object.");
+  if (!input.timeline || typeof input.timeline.append !== "function") throw new Error("timeline must provide append().");
   if (typeof input.emit !== "function") throw new Error("emit must be a function.");
   if (typeof input.ticketsRoot !== "string" || input.ticketsRoot.trim().length === 0) {
     throw new Error("ticketsRoot must be a non-empty path.");
@@ -167,24 +108,31 @@ export async function submitBlackboxReview(
     throw new Error(`Cannot move ticket "${ticketId}" to ${doneRoot}: destination already exists.`);
   }
 
+  const ticketsParent = resolve(ticketsRoot, "..");
+  const inferredWorkspace = basename(ticketsParent) === WORKBENCH_DIR_NAME
+    ? resolve(ticketsParent, "..")
+    : ticketsParent;
+  const workspaceDir = input.workspaceDir ? resolve(input.workspaceDir) : inferredWorkspace;
+  const meta = readTicketMeta(sourceDir);
+  requireBlueprintCheckWhenCommitted(workspaceDir, meta, review.verdict, blueprintCheck);
+
   const actor = typeof input.actor === "string" && input.actor.trim() ? input.actor.trim() : "qa";
   let merged = false;
   let mergeDetail: string | undefined;
 
   if (shouldMove && Array.isArray(input.finalizeHooks) && input.finalizeHooks.length > 0) {
-    const ticketsParent = resolve(ticketsRoot, "..");
-    const inferredWorkspace = basename(ticketsParent) === WORKBENCH_DIR_NAME
-      ? resolve(ticketsParent, "..")
-      : ticketsParent;
-    const workspaceDir = input.workspaceDir ? resolve(input.workspaceDir) : inferredWorkspace;
-    const meta = readTicketMeta(sourceDir);
     for (const hook of input.finalizeHooks) {
       const hookRes = await hook({ ticketId, workspaceDir, ticketDir: sourceDir, meta });
       if (!hookRes) continue;
       if (!hookRes.ok) {
         const conflictNote = `\n\n## 结单合入阻断说明\n\n${hookRes.detail || "主仓合入失败，工单暂留待验区。"}`;
         const blockedReport = `${review.report}${conflictNote}`;
-        const blockedMarkdown = formatReviewMarkdown({ ...review, report: blockedReport });
+        const blockedReview: BlackboxReview = {
+          verdict: "blocked",
+          missingBlocks: review.missingBlocks,
+          report: blockedReport,
+        };
+        const blockedMarkdown = formatReviewMarkdown(blockedReview);
         const reviewPath = join(sourceDir, "review.md");
         writeFileSync(reviewPath, blockedMarkdown, "utf8");
         const ticketEvent = input.timeline.append({
@@ -194,7 +142,8 @@ export async function submitBlackboxReview(
           summary: `QA pass blocked on merge: ${ticketId} kept in in-review`,
           data: {
             ticketId,
-            verdict: review.verdict,
+            verdict: "blocked",
+            requestedVerdict: review.verdict,
             missingBlocks: review.missingBlocks,
             moved: false,
             merged: false,
@@ -202,6 +151,33 @@ export async function submitBlackboxReview(
             mergeDetail: hookRes.detail,
             reviewPath,
           },
+        });
+        const lesson = input.lesson?.trim();
+        let lessonEvent: TimelineEvent | undefined;
+        if (lesson) {
+          lessonEvent = input.timeline.append({
+            kind: "lesson",
+            topic: ticketId,
+            actor,
+            summary: lesson,
+            data: { ticketId, verdict: "blocked", source: "blackbox-qa" },
+          });
+        }
+        input.emit("qa.reviewed", {
+          ...ticketEvent,
+          ticketId,
+          verdict: "blocked",
+          requestedVerdict: review.verdict,
+          missingBlocks: review.missingBlocks,
+          report: blockedReport,
+          ...(blueprintCheck ? { blueprintCheck } : {}),
+          moved: false,
+          merged: false,
+          conflict: Boolean(hookRes.conflict),
+          mergeDetail: hookRes.detail,
+          reviewPath,
+          event: ticketEvent,
+          ...(lessonEvent ? { lessonEvent } : {}),
         });
         return {
           ticketId,
@@ -216,6 +192,7 @@ export async function submitBlackboxReview(
           mergeDetail: hookRes.detail,
           ticketDir: sourceDir,
           ticketEvent,
+          ...(lessonEvent ? { lessonEvent } : {}),
           ...(blueprintCheck ? { blueprintCheck } : {}),
         };
       }
@@ -229,7 +206,7 @@ export async function submitBlackboxReview(
   let ticketDir = sourceDir;
   if (shouldMove) {
     mkdirSync(doneRoot, { recursive: true });
-    renameSync(sourceDir, doneDir);
+    renameWithRetry(sourceDir, doneDir);
     ticketDir = doneDir;
   }
   const reviewPath = join(ticketDir, "review.md");

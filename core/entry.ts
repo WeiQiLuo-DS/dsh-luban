@@ -64,6 +64,7 @@ const BRIDGE_EVENTS = [
   "ticket.dispatched",
   "ticket.released",
   "ticket.submitted",
+  "ticket.completed",
   "ticket.reworked",
   "ticket.intervene",
   "question.opened",
@@ -81,12 +82,14 @@ const BRIDGE_EVENTS = [
   "session.failed",
   "dropin.changed",
   "bridge.updated",
+  "offpeak.updated",
   "role.updated",
   "client.reload",
   "reload.status",
   "reload.recovered",
   "remote.updated",
   "remote.notify",
+  "mobile.updated",
   "coordinator.reincarnated",
 ];
 
@@ -244,6 +247,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         workflowSteps: r.workflowSteps ?? [],
         knowledgeMounts: r.knowledgeMounts ?? [],
         qaHint: r.qaHint,
+        skipQa: Boolean(r.skipQa),
         builtin: BUILTIN_ROLES.some((builtin) => builtin.id === r.id),
       })),
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
@@ -311,6 +315,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         listParts: extra.listParts ?? listAllParts,
         onClientsChanged: extra.onClientsChanged ?? ((count) => setActiveSurfaceClients(chassis, count)),
         onEvent: extra.onEvent ?? subscribeBridgeEvents,
+        resolveWorkspaceKey: extra.resolveWorkspaceKey,
         extraRoutes: extra.extraRoutes ?? getRoutes,
         signal: extra.signal ?? chassis.signal,
         invokeTool: extra.invokeTool ?? (async (body) => {
@@ -323,6 +328,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         togglePart: extra.togglePart,
         getConfig: extra.getConfig,
         updateConfig: extra.updateConfig,
+        refreshModels: extra.refreshModels,
         bindProject: extra.bindProject,
         emitEvent: extra.emitEvent ?? ((event, payload) => chassis.emit(event, payload)),
         // Disk truth by default: `/client-bundle.js` + `/state.clientBundleHash` follow the built
@@ -334,7 +340,10 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     },
     confineAgent(agent, roleId) {
       const resolved = resolveRole(roleId, chassis.getRoles());
-      return applyRoleConfinement(agent, resolved);
+      const extraAllowedTools = resolved.id === "coordinator"
+        ? chassis.getTools().filter((t) => t.roles.includes("coordinator")).map((t) => t.name)
+        : undefined;
+      return applyRoleConfinement(agent, resolved, extraAllowedTools ? { extraAllowedTools } : undefined);
     },
     resolveRoleForSession(sid) {
       const binding = orchestrator?.snapshot().sessions[sid];

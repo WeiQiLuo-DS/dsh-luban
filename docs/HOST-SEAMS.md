@@ -15,7 +15,7 @@
 | 1 | `tools/post-execute` 尾部注入 | `loader/index.js`（`parts/temporal-pulse/`） | 注入消息须带合法 `source`：`kind` 为非空字符串且 `!== "plugin"`，即 `{ kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" }` | `SessionFormatError`、`Cannot read properties of undefined (reading 'kind')` | `node scripts/wb.mjs doctor \| grep loader-sync-pulse` |
 | 2 | 会话创建 / 投递 / 取消 | `loader/host-config.js`（`createDshSessionRuntime`） | `ctx.inject(["sessionController"])` 提供 `create`、`selectModel`、`prompt({ requestId, sessionId, mode: "steer"\|"queue", content, clientTimeZone })`、`cancel` | `sessionControllerReady=false`、派单后无会话、`prompt is not a function` | `node scripts/wb.mjs doctor \| grep session-controller` |
 | 3 | 角色物理权限封闭 | `loader/host-bridge.js` + `parts/role-confinement/index.ts` | `ctx.on("agent/created")` 拿得到 live agent；`agent.tools.view()` / `agent.tools.restrict(...)` 可正向白名单 | 执行/QA 代理仍能弹窗提问、`tools.restrict is not a function`、越权工具未注销 | `node scripts/wb.mjs doctor \| grep role-confinement` |
-| 4 | HTTP 路由与端口广播 | `loader/index.js` + `loader/web-handlers.js` + `parts/overlay-drawer/bridge.ts` | `ctx.inject(["webServer"])` 可挂 `/api/workbench-v2/*`；启动时把 `apiBase` 写进 `~/.dsh/workbench-v2/runtime-endpoint.json` | 面板全白、`/state` 404、外部 CLI 报「未检测到运行中的工作台服务端点」 | `node scripts/wb.mjs doctor \| grep -E "endpoint-file\|http-"` |
+| 4 | HTTP 路由与端口广播 | `loader/index.js` + `loader/web-handlers.js` + `parts/overlay-drawer/bridge.ts` + `parts/remote-commander/lan-server.ts` | `ctx.inject(["webServer"])` 可挂 `/api/workbench-v2/*`；启动时把 `apiBase` 写进 `~/.dsh/workbench-v2/runtime-endpoint.json`；`/preview` 附带 `CSP: sandbox` 与 `__wbCursorQuery` 探针并拦截敏感路径；`remote-commander` 另起可配置端口（默认 `:8952`）`Joint Contract v2` 无线网关（仅开放 `/remote/*`） | 面板全白、`/state` 404、外部 CLI 报「未检测到运行中的工作台服务端点」、无线伴侣 `/remote/ping` 不可达 | `node scripts/wb.mjs doctor \| grep -E "endpoint-file\|http-"` |
 | 5 | 外部模型桥与审批透传 | `loader/host-bridge.js` + `parts/external-router/` | `ctx.inject(["llm"])` 的 `llm.registerAdapter` 可注册 ACP 适配器；宿主审批请求可转发成原生审批卡片 | 模型下拉框无外部条目、`llmReady=false`、审批卡片不出现 | `node scripts/wb.mjs doctor \| grep llm-adapter` |
 | 6 | 角色提示词冻结注入 | `loader/index.js` | `ctx.inject(["systemPrompt"])` 的 `systemPrompt.section({ name, order, text })` 在会话首次装配时注入且此后不变 | 角色提示词丢失、每轮前缀抖动导致 KV Cache 全 miss | `node scripts/wb.mjs doctor \| grep loader-system-prompt` |
 | 7 | 前端叠层与设置页 | `client/index.js`（经 `scripts/build.mjs` 打包，源在 `parts/virtual-cursors/`） | `shell.overlay` 挂右下角胶囊浮窗；`settings.section` 挂人类可点的零件开关 | 右下角无胶囊、设置页「工作台」分区消失、`client/index.js` 未重建 | `node scripts/wb.mjs doctor \| grep -E "client-overlay\|active-kernel"` |
@@ -23,7 +23,8 @@
 **静态外壳 vs 热更内核**（焊点 4 的附带纪律，最容易被误解）：
 
 - 改 `loader/*`（以及宿主声明 `package.json` / `cordis.patch.yml`）：属于**静态外壳**，必须**重启一次 DSH** 才生效；
-- 改 `parts/*`、`core/*` 或前端叠层（`parts/virtual-cursors/client/*` 构建出的 `client/index.js`）：属于**热更内核与热更前端包**，构建后通过 `POST /config` / `client.reload` 在原地原子换新，工具句柄与页面草稿不断链。
+- 改 `parts/*`、`core/*` 或前端叠层（`parts/virtual-cursors/client/*` 构建出的 `client/index.js`）：属于**热更内核与热更前端包**，构建后通过 `POST /config` / `client.reload` 在原地原子换新（已正式移除 `candidate-<id>` 双内核共驻机制与 `ticket.draft.field` 假打字动画），工具句柄与页面草稿不断链。
+- 外部 MCP 与角色权限发现：`scripts/mcp-bridge.mjs` 通过 `/state` 动态读取 `state.tools` 与 `state.roles`（含自定义 `extends` 与 `.workbench/parts/*` 热插拔工具），无需硬编码或修改宿主静态清单；`RoleProvider.skipQa` 支持数据驱动免 QA 快速结单。
 - 需要重启时**不要手工强杀进程**：`parts/host-reloader` 会在全宿主双空闲且用户静默后拉起独立脚本静默自启（保留前台窗口与最小化状态、不抢焦点），新进程就绪后自动恢复零件开关、重绑工程与主控。诊断入口是 `doctor` 的 `shell-freshness` 检查。
 
 ## 三步自愈 SOP

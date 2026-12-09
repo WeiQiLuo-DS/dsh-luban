@@ -33,7 +33,7 @@
     {
       "id": "knowledge-vault",
       "name": "纯文本知识库",
-      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引与原生 wb_vault 工具。",
+      "summary": "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 trigram 全文索引与原生 wb_vault 工具。",
       "requires": [],
       "provides": [
         "tool:wb_vault",
@@ -208,11 +208,13 @@
     {
       "id": "remote-commander",
       "name": "手机遥控与远程通知",
-      "summary": "零配置对接本机 dsh-im 微信/QQ/飞书九渠道与标准 /remote/* 远程接口，提供 4 类防刷屏关键节点通知、纯中文+数字快捷拍板、轻量手机遥控页与小白友好配置面板。",
+      "summary": "全无线移动伴侣网关与 Joint Contract v2 协同总线（L0-L3 四级分级、双轨防锚定账本、wb_mobile 外勤副屏）+ dsh-im 渠道桥。",
       "requires": [],
       "provides": [
         "tool:wb_remote",
+        "tool:wb_mobile",
         "panel:remote-commander",
+        "route:/remote/ping",
         "route:/remote/state",
         "route:/remote/config",
         "route:/remote/discover",
@@ -220,10 +222,13 @@
         "route:/remote/bind",
         "route:/remote/command",
         "route:/remote/token",
+        "route:/remote/mobile/poll",
+        "route:/remote/mobile/result",
         "route:/remote/ui",
         "route:/remote/guide",
         "route:/remote/seed-adapter",
-        "event:remote.notify"
+        "event:remote.notify",
+        "event:mobile.updated"
       ],
       "standalone": true,
       "path": "parts/remote-commander"
@@ -354,6 +359,26 @@
         "allowTools": {
           "type": "array",
           "description": "额外工具白名单（可选）"
+        },
+        "denyTools": {
+          "type": "array",
+          "description": "额外禁用工具黑名单（可选）"
+        },
+        "isolation": {
+          "type": "string",
+          "description": "隔离模式：git-worktree | shadow-dir | none（可选）"
+        },
+        "preset": {
+          "type": "string",
+          "description": "运行时预设名称（可选）"
+        },
+        "preCheck": {
+          "type": "array",
+          "description": "交付前检查命令列表（可选）"
+        },
+        "knowledgeMounts": {
+          "type": "array",
+          "description": "挂载的知识源 ID 列表（可选）"
         },
         "workflowSteps": {
           "type": "array",
@@ -520,6 +545,14 @@
         "urgent": {
           "type": "boolean",
           "description": "可选：设为 true 时标记为⚡急单，豁免峰谷限流立即派发。"
+        },
+        "skipQa": {
+          "type": "boolean",
+          "description": "可选：设为 true 时免除黑盒 QA 验收，调 wb_submit 直接进入 done（worker.errand 默认 true）。"
+        },
+        "tier": {
+          "type": "string",
+          "description": "可选分层等级：standard | errand_no_qa（外勤轻骑直结层）。"
         },
         "dependsOn": {
           "type": "array",
@@ -712,19 +745,27 @@
     {
       "name": "wb_remote",
       "partId": "remote-commander",
-      "description": "工作台通用远程指挥插座（不绑定特定软件）：用户想用任何工具远程看进度/收提醒时，请先调 guide 获取本机探测与小白 2 问引导剧本，再按需配 Webhook、可选 dsh-im 示范教具，或调 seed_adapter 往全局槽生成单文件适配器。",
+      "description": "工作台通用远程指挥插座（支持全无线移动伴侣配对、dsh-im、Webhook 与脚本适配器）。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：guide（优先调用：读取本机探测与小白引导剧本）| seed_adapter（生成单文件教具样板到全局槽）| status（查配置与状态）| discover（查可选 dsh-im 机器人）| configure（开启/暂停或勾选目标/Webhook）| test（发测试消息）| bind_chat（绑定聊天到主控）| pause | resume | command | reincarnate（主控转生换新会话）| rotate_token",
+          "description": "操作类型：guide | seed_adapter | status | discover | configure | test | bind_chat | pause | resume | command | reincarnate | rotate_token",
           "required": true
         },
         "enabled": {
           "type": "boolean",
-          "description": "开启或关闭手机消息提醒（configure 时使用）"
+          "description": "开启或关闭手机遥控与无线伴侣网关（configure 时使用）"
+        },
+        "lanPort": {
+          "type": "number",
+          "description": "可选：无线伴侣网关端口（0 为系统随机分配，或 1024..65535；configure 时使用）"
+        },
+        "errandRoleId": {
+          "type": "string",
+          "description": "可选：外勤直派默认角色 ID（默认 worker.errand；configure 时使用）"
         },
         "targets": {
           "type": "array",
@@ -760,11 +801,54 @@
         },
         "scope": {
           "type": "string",
-          "description": "生成位置 global（默认，全局跨项目槽）| workspace（seed_adapter 时使用）"
+          "description": "生成位置 global | workspace（seed_adapter 时使用）"
         },
         "force": {
           "type": "boolean",
           "description": "是否覆盖已有样板文件（seed_adapter 时使用）"
+        }
+      }
+    },
+    {
+      "name": "wb_mobile",
+      "partId": "remote-commander",
+      "description": "外勤轻骑（worker.errand）专用手机副屏操纵工具，经无线伴侣网关驱动移动设备离屏副屏执行多步跑腿与比价。",
+      "roles": [
+        "worker"
+      ],
+      "parameters": {
+        "op": {
+          "type": "string",
+          "description": "外勤操作：bg_open | bg_snapshot | bg_act_batch | bg_recipe | bg_handoff_human | bg_close",
+          "required": true
+        },
+        "packageName": {
+          "type": "string",
+          "description": "目标 Android 包名（bg_open 时使用）"
+        },
+        "steps": {
+          "type": "array",
+          "description": "批量 UI 操作步骤数组（bg_act_batch 时使用）"
+        },
+        "recipeId": {
+          "type": "string",
+          "description": "本地经验配方 ID（bg_recipe 时使用）"
+        },
+        "reason": {
+          "type": "string",
+          "description": "请求机主接管的原因说明（bg_handoff_human 时使用）"
+        },
+        "ticketId": {
+          "type": "string",
+          "description": "关联工单号（可选）"
+        },
+        "readOnly": {
+          "type": "boolean",
+          "description": "可选：标记自定义操作为只读，在 payment_blocked 状态下仍允许安全采集"
+        },
+        "timeoutMs": {
+          "type": "number",
+          "description": "等待手机回传超时毫秒（默认 25000，上限 45000）"
         }
       }
     }

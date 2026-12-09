@@ -74,8 +74,8 @@ export async function safeMergeWorktree(
     return { ok: false, merged: false, workDir, detail: "Cannot merge detached worktree HEAD" };
   }
 
-  // Commit any uncommitted worker edits inside the worktree first.
-  const addRes = await runGit(workDir, ["add", "-A"]);
+  // Commit any uncommitted worker edits inside the worktree first (excluding .workbench & .worktrees).
+  const addRes = await runGit(workDir, ["add", "-A", "--", ".", ":!.workbench", ":!.worktrees"]);
   if (addRes.code !== 0) {
     return { ok: false, merged: false, branch, workDir, detail: addRes.stderr.trim() || addRes.stdout.trim() };
   }
@@ -114,5 +114,8 @@ export async function safeMergeWorktree(
   }
 
   await driver.cleanup(workDir).catch(() => {});
+  if (branch.startsWith("worktree/")) {
+    await runGit(workspaceDir, ["branch", "-D", branch]).catch(() => {});
+  }
   return { ok: true, merged: true, branch, workDir };
 }

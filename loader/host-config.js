@@ -63,7 +63,7 @@ export function toDshParameters(params = {}) {
   for (const [key, spec] of Object.entries(params)) {
     const entry = { type: spec.type, description: spec.description };
     if (spec.required === true) entry.required = true;
-    if (spec.type === "array") entry.items = { type: "string" };
+    if (spec.type === "array") entry.items = spec.items && typeof spec.items === "object" ? spec.items : {};
     if (spec.type === "object") entry.additionalProperties = true;
     out[key] = entry;
   }
@@ -94,6 +94,8 @@ export function readUserConfig(configPath) {
       roleModels: raw.roleModels && typeof raw.roleModels === "object" && !Array.isArray(raw.roleModels) ? raw.roleModels : {},
       ...(maxWorkers !== undefined ? { maxConcurrentWorkers: maxWorkers } : {}),
       externalRouters: Array.isArray(raw.externalRouters) ? raw.externalRouters : undefined,
+      corpusDirs: Array.isArray(raw.corpusDirs) ? raw.corpusDirs.filter((x) => typeof x === "string" && x.trim()) : undefined,
+      memoryDir: typeof raw.memoryDir === "string" && raw.memoryDir.trim() ? raw.memoryDir.trim() : undefined,
       workspaceDir: typeof raw.workspaceDir === "string" && raw.workspaceDir.trim() ? raw.workspaceDir.trim() : undefined,
     };
   } catch { return { disabledParts: [], roleModels: {} }; }
@@ -128,10 +130,19 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
     name: "DSH 原生会话",
     isAvailable: () => true,
     async spawn(opts) {
-      if (typeof onBeforeCreate === "function") onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd });
-      const created = await sc.create({ cwd: opts.cwd, title: opts.title });
+      const undoPending = typeof onBeforeCreate === "function" ? onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd }) : null;
+      let created;
+      try {
+        created = await sc.create({ cwd: opts.cwd, title: opts.title });
+      } catch (err) {
+        if (typeof undoPending === "function") undoPending();
+        throw err;
+      }
       const sessionId = created?.sessionId ?? created?.id ?? created?.session?.id ?? "";
-      if (!sessionId) throw new Error("DSH sessionController.create returned no sessionId");
+      if (!sessionId) {
+        if (typeof undoPending === "function") undoPending();
+        throw new Error("DSH sessionController.create returned no sessionId");
+      }
       if (opts.model?.model && typeof sc.selectModel === "function") {
         try {
           await sc.selectModel({

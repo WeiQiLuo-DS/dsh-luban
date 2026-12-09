@@ -145,15 +145,26 @@ export function createHostBridge({
     return list[list.length - 1] ?? null;
   }
 
-  function applyConfinementOnce(kernel, agent, roleId) {
+  function applyConfinementOnce(kernel, agent, roleId, forceReapply = false) {
     if (!kernel || typeof kernel.confineAgent !== "function" || !agent || !roleId) {
       return { applied: false, alreadyConfined: false, denied: [], skipped: [] };
     }
     const prev = confinedAgentRoles.get(agent);
-    if (prev && prev.roleId === roleId) return { applied: true, alreadyConfined: true, denied: prev.denied, skipped: [] };
+    if (!forceReapply && prev && prev.roleId === roleId) {
+      return { applied: true, alreadyConfined: true, denied: prev.denied, skipped: [] };
+    }
     try {
+      if (prev && typeof prev.dispose === "function") {
+        try { prev.dispose(); } catch { /* ignore */ }
+      }
       const res = kernel.confineAgent(agent, roleId);
-      if (res?.applied) confinedAgentRoles.set(agent, { roleId, denied: res.denied ?? [] });
+      if (res?.applied) {
+        confinedAgentRoles.set(agent, {
+          roleId,
+          denied: res.denied ?? [],
+          dispose: typeof res.dispose === "function" ? res.dispose : undefined,
+        });
+      }
       return { ...(res ?? { applied: false, denied: [], skipped: [] }), alreadyConfined: false };
     } catch {
       return { applied: false, alreadyConfined: false, denied: [], skipped: [] };
@@ -274,7 +285,16 @@ export function createHostBridge({
   }
 
   function registerOneHostTool(tool) {
-    if (!defineToolFn || !toolsSvc || typeof toolsSvc.register !== "function" || toolStore.has(tool.name)) return;
+    if (!defineToolFn || !toolsSvc || typeof toolsSvc.register !== "function") return;
+    const paramSig = JSON.stringify({ description: tool.description, parameters: tool.parameters });
+    const existing = toolStore.get(tool.name);
+    if (existing) {
+      existing.tool = tool;
+      if (existing.paramSig === paramSig) return;
+      try { existing.dispose?.(); } catch { /* ignore */ }
+      toolStore.delete(tool.name);
+    }
+    const slot = { tool, paramSig, def: null, dispose: undefined };
     const def = defineToolFn({
       name: tool.name,
       description: tool.description,
@@ -293,20 +313,38 @@ export function createHostBridge({
         },
       },
       async execute(args, execCtx) {
-        const sid = execCtx?.sessionId;
-        if (typeof sid === "string" && sid.trim()) setLastHostSessionId(sid.trim());
-        const cwd = execCtx?.agent?.session?.cwd ?? execCtx?.cwd;
+        const sidRaw = execCtx?.agent?.session?.id ?? execCtx?.sessionId;
+        const sid = typeof sidRaw === "string" && sidRaw.trim() ? sidRaw.trim() : undefined;
+        const cwd =
+          execCtx?.agent?.session?.cwd ??
+          execCtx?.agent?.session?.header?.cwd ??
+          execCtx?.cwd;
         const pool = getPool();
         const entry = pool.resolveEntry({
           sessionId: sid,
           ...(!pool.hasSessionBinding?.(sid) && typeof cwd === "string" && cwd.trim() ? { workspaceDir: cwd.trim() } : {}),
         });
         const k = entry.loader.getKernel();
-        const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid)?.category : undefined;
-        const rawData = await entry.loader.callTool(tool.name, args ?? {}, {
+        const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid) : undefined;
+        const cachedRoleId = !boundRole && sid ? sessionRoleCache.get(sid) : undefined;
+        const preset =
+          execCtx?.agent?.session?.header?.agentPreset ??
+          execCtx?.agent?.session?.header?.preset ??
+          execCtx?.agentPreset;
+        if (sid && (!boundRole || boundRole.category === "coordinator") && !cachedRoleId) {
+          setLastHostSessionId(sid);
+        }
+        const validPreset =
+          typeof preset === "string" && /^(coordinator|worker|qa)(\.[a-z0-9_-]+)?$/i.test(preset.trim())
+            ? preset.trim()
+            : undefined;
+        const effectiveRole = boundRole?.category ?? cachedRoleId ?? validPreset ?? "coordinator";
+        const effectiveRoleId = boundRole?.id ?? cachedRoleId;
+        const rawData = await entry.loader.callTool(slot.tool.name, args ?? {}, {
           actor: sid ?? "dsh",
-          role: boundRole ?? execCtx?.agentPreset,
-          ...(typeof sid === "string" && sid.trim() ? { sessionId: sid.trim() } : {}),
+          role: effectiveRole,
+          ...(effectiveRoleId ? { roleId: effectiveRoleId } : {}),
+          ...(sid ? { sessionId: sid } : {}),
           ...(typeof cwd === "string" && cwd.trim() ? { cwd: cwd.trim() } : {}),
         });
         const { cleanData, validImages } = sanitizeImageOutput(rawData);
@@ -330,7 +368,9 @@ export function createHostBridge({
       },
     });
     const dispose = toolsSvc.register(def);
-    toolStore.set(tool.name, { def, dispose: typeof dispose === "function" ? dispose : undefined });
+    slot.def = def;
+    slot.dispose = typeof dispose === "function" ? dispose : undefined;
+    toolStore.set(tool.name, slot);
   }
 
   function syncHostTools(kernel) {

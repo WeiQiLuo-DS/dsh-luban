@@ -150,7 +150,8 @@ var store = (function () {
     remoteBusy: "",
     remoteDevOpen: false,
     remoteCardOpen: false,
-    remoteWebhookDraft: "",
+    remoteWebhookDraft: undefined,
+    remoteLanPortDraft: undefined,
     remoteRevealedToken: "",
     coordinatorSessionId: "",
     /* host-reloader: armed/counting/restarting status for the capsule side-strip. */

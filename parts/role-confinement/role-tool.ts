@@ -122,6 +122,11 @@ export function mountRoleTool(chassis: WorkbenchChassis, env: PartEnv): void {
       icon: { type: "string", description: "图标（可选）" },
       color: { type: "string", description: "主题色（可选）" },
       allowTools: { type: "array", description: "额外工具白名单（可选）" },
+      denyTools: { type: "array", description: "额外禁用工具黑名单（可选）" },
+      isolation: { type: "string", description: "隔离模式：git-worktree | shadow-dir | none（可选）" },
+      preset: { type: "string", description: "运行时预设名称（可选）" },
+      preCheck: { type: "array", description: "交付前检查命令列表（可选）" },
+      knowledgeMounts: { type: "array", description: "挂载的知识源 ID 列表（可选）" },
       workflowSteps: { type: "array", description: "固定工作流步骤，或用 -> 分隔的字符串（可选，硬性上限 8 条，超出自动截断）" },
       rules: { type: "array", description: "文本规则（可选，硬性上限 8 条，超出自动截断）" },
       promptInjection: { type: "string", description: "职责提示（可选，硬性上限 8 行，超出自动截断）" },
@@ -144,9 +149,9 @@ export function mountRoleTool(chassis: WorkbenchChassis, env: PartEnv): void {
 
       if (action === "save") {
         const { role, truncated } = clampRoleLimits(buildRole(args, chassis.getRoles()));
+        resolveRole(role.id, [...chassis.getRoles().filter((item) => item.id !== role.id), role]);
         const dir = roleDirOf(scope, env);
         const path = saveCustomRole(dir, role);
-        resolveRole(role.id, [...chassis.getRoles().filter((item) => item.id !== role.id), role]);
         chassis.registerRole(role);
         chassis.emit("role.updated", { action: "save", roleId: role.id, scope, path });
         return { ok: true, action: "save", scope, path, role: serialise(role), truncated };

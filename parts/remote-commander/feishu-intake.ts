@@ -19,6 +19,7 @@ export class FeishuIntakeManager {
   async sync(opts: {
     enabled: boolean;
     targets: RemoteTargetBinding[];
+    allowedSenders?: string[];
     getDshIm: () => DshImLike | null | undefined;
     signal?: AbortSignal;
     onCommand: (text: string, senderId: string, idKey: string) => Promise<string>;
@@ -28,6 +29,9 @@ export class FeishuIntakeManager {
     const im = opts.getDshIm?.();
     if (!im || typeof im.consumeInbound !== "function" || typeof im.describeBot !== "function") return;
     const botIds = [...new Set(opts.targets.filter((t) => t.feishuIntake === true).map((t) => t.botId))];
+    const allowSet = Array.isArray(opts.allowedSenders) && opts.allowedSenders.length > 0
+      ? new Set(opts.allowedSenders.map((s) => s.trim()).filter(Boolean))
+      : null;
 
     for (const botId of botIds) {
       try {
@@ -47,6 +51,7 @@ export class FeishuIntakeManager {
             }
             const text = String(ev?.text ?? "").trim();
             const senderId = String(ev?.senderId || ev?.actorId || "feishu-user");
+            if (allowSet && !allowSet.has(senderId)) return { accepted: true };
             if (!text) return { accepted: true };
             const reply = await opts.onCommand(text, senderId, msgId ? `feishu:${msgId}` : "");
             if (reply && typeof im.replyChecked === "function" && ev?.reply !== undefined) {

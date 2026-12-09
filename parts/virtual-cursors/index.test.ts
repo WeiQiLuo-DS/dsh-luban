@@ -221,6 +221,7 @@ type Internals = {
       }>;
       cursorPop?: { agentId: string; ticketId?: string; nodeId?: string; text?: string } | null;
       selectedPreviewId?: string | null;
+      previewMode?: string;
       previews?: { currentVersionId: string | null; approvedVersionId?: string | null; versions?: Array<{ versionId: string }> };
       capsulePos?: { x: number; y: number; anchorX?: string; anchorY?: string; dx?: number; dy?: number; vw?: number; vh?: number } | null;
       miniTicket?: { maximized?: boolean; resizing?: boolean; pos?: { x: number; y: number }; size?: { w: number; h: number } } | null;
@@ -285,6 +286,12 @@ type Internals = {
   resolveCursorTarget: (cursor: Record<string, unknown>) => {
     x: number; y: number; left: number; top: number; w: number; h: number; source: string;
   } | null;
+  applyCursorFlocking: (pairs: Array<{ c: Record<string, unknown>; p: Record<string, unknown> }>) => Array<{ c: Record<string, unknown>; p: Record<string, unknown> }>;
+  applySurface: (payload: Record<string, unknown>) => void;
+  applySurfaceFocus: (payload: Record<string, unknown>) => void;
+  disposeIframeCursorBridge: () => void;
+  safeLinkHref: (raw: string) => string;
+  humanizeEventText: (ev: Record<string, unknown>) => string;
   cursorPresence: (state: Record<string, unknown>) => { total: number; rendered: number; hidden: number; colors: string[] };
   cursorLayer: (state: Record<string, unknown>) => VNode | null;
   capsulePresence: (state: Record<string, unknown>) => VNode | null;
@@ -2197,24 +2204,50 @@ describe("presence cursors: ghost-free targets, halo/ripple/badge, inline interv
     expect(textOf(find(next, (node) => node.props?.["data-cursor-badge"] === "qa-2"))).toContain("#01");
   });
 
-  it("maps the legacy board alias and resolves same-origin iframe content coordinates", () => {
+  it("maps the legacy board alias and resolves sandboxed iframe coordinates via postMessage probe", () => {
     const loaded = mountWithAnchors(["panel:task-board"]);
     expect(loaded.internals.resolveCursorTarget({ anchorId: "board" })).toMatchObject({ left: 400, top: 300 });
 
-    // Selector wins over anchor and an iframe hit adds the frame's own screen offset.
-    const inner = nodeAt(20, 30, 100, 50);
-    const frame = { contentDocument: { querySelector: (s: string) => (s === ".wb-btn" ? inner : null) } };
+    const sent: Array<Record<string, unknown>> = [];
+    const fakeWin = { postMessage: (msg: Record<string, unknown>) => { sent.push(msg); } };
+    const frame = {
+      contentWindow: fakeWin,
+      getBoundingClientRect: () => ({ left: 500, top: 200, width: 400, height: 300, right: 900, bottom: 500 }),
+    };
     const iframeLoaded = mountOverlay({
       dom: {
         querySelector: () => null,
-        querySelectorAll: () => [frame],
-        // getBoundingClientRect on the frame itself
+        querySelectorAll: (sel: string) => (sel.includes("wb-preview-frame") ? [frame] : []),
       },
     });
-    // The sandbox iframe is a bare object; give it a rect via Object.assign before resolving.
-    Object.assign(frame, { getBoundingClientRect: () => ({ left: 500, top: 200, width: 400, height: 300 }) });
+    expect(iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" })).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ __wbCursorQuery: 1, selector: ".wb-btn" });
+
+    // Untrusted source must be ignored; matching source updates clamped cache and repaints.
+    const msgListeners = iframeLoaded.listeners.message ?? [];
+    msgListeners.forEach((fn) => fn({
+      source: { other: true },
+      data: { __wbCursorRect: 1, reqId: sent[0].reqId, x: 20, y: 30, w: 100, h: 50 },
+    }));
+    expect(iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" })).toBeNull();
+
+    msgListeners.forEach((fn) => fn({
+      source: fakeWin,
+      data: { __wbCursorRect: 1, reqId: sent[0].reqId, x: 20, y: 30, w: 100, h: 50 },
+    }));
     const hit = iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-btn" });
     expect(hit).toMatchObject({ left: 520, top: 230, w: 100, h: 50, source: "selector" });
+
+    // Spoofed out-of-bounds iframe coords must be clamped strictly within [frameRect + 8, frameRect - 8].
+    msgListeners.forEach((fn) => fn({
+      source: fakeWin,
+      data: { __wbCursorRect: 1, selector: ".wb-spoof", x: 9999, y: -500, w: 40, h: 20 },
+    }));
+    const clampedHit = iframeLoaded.internals.resolveCursorTarget({ selector: ".wb-spoof" });
+    expect(clampedHit).not.toBeNull();
+    expect(clampedHit!.x).toBeLessThanOrEqual(892);
+    expect(clampedHit!.y).toBeGreaterThanOrEqual(208);
 
     // Matched but zero-size (closed/collapsed panel) is a strict miss, not a corner fallback.
     const hidden = mountOverlay({
@@ -2915,6 +2948,103 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(find(boardTree, (n) => n.props?.["data-offpeak-board-chip"] === "true")).toBeDefined();
     expect(find(boardTree, (n) => n.props?.["data-urgent-exempt"] === "T-0099")).toBeDefined();
     expect(textOf(boardTree)).toContain("等谷价×1");
+    expect(setIntervalCalls).toEqual([]);
+  });
+
+  it("fans out clustered cursors in a semicircle, handles surface focus, errand skipQa, and safe links", () => {
+    const scrolled: unknown[] = [];
+    const anchors: Record<string, { left: number; top: number; width: number; height: number }> = {
+      '[data-cursor-anchor="ticket:T-0001"]': { left: 600, top: 400, width: 200, height: 60 },
+    };
+    const mounted = mountOverlay({
+      timers: {
+        setTimeout: (fn: () => void) => { fn(); return 1; },
+        clearTimeout: () => undefined,
+      },
+      dom: {
+        querySelector: (sel: string) => (anchors[sel]
+          ? {
+            getBoundingClientRect: () => anchors[sel],
+            scrollIntoView: (opts: unknown) => scrolled.push(opts),
+            style: {},
+          }
+          : null),
+        querySelectorAll: () => [],
+      },
+    });
+    const { internals, tree, setIntervalCalls } = mounted;
+
+    // 3 cursors on the same target fan out while keeping original halo box
+    const clustered = internals.applyCursorFlocking([
+      { c: { agentId: "worker.errand" }, p: { x: 700, y: 450, left: 600, top: 400, w: 200, h: 60 } },
+      { c: { agentId: "coordinator" }, p: { x: 700, y: 450, left: 600, top: 400, w: 200, h: 60 } },
+      { c: { agentId: "worker.dev" }, p: { x: 700, y: 450, left: 600, top: 400, w: 200, h: 60 } },
+    ]);
+    const coords = clustered.map((item) => `${item.p.x},${item.p.y}`);
+    expect(new Set(coords).size).toBe(3);
+    expect(clustered[0].p).toMatchObject({ left: 600, top: 400, w: 200, h: 60 });
+
+    // Surface focus applies preview version + fleetView + dedups repeat focus
+    internals.applySurface({
+      panels: [{ panelId: "prototype-preview", focus: { tab: "compare", previewVersionId: "v2", ticketId: "T-0001" } }],
+    });
+    expect(internals.store.get().previewMode).toBe("compare");
+    expect(internals.store.get().selectedPreviewId).toBe("v2");
+    expect(scrolled).toHaveLength(1);
+    internals.applySurface({
+      panels: [{ panelId: "prototype-preview", focus: { tab: "compare", previewVersionId: "v2", ticketId: "T-0001" } }],
+    });
+    expect(scrolled).toHaveLength(1);
+
+    // Fleet model supports worker.errand skipQa direct edge & mobileDevice name
+    const fleet = internals.buildFleetModel({
+      roles: [
+        { id: "worker.dev", name: "开发执行", category: "worker", color: "#7b61ff" },
+        { id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true },
+      ],
+      tickets: [{ ticketId: "T-0004", title: "外勤比价", roleId: "worker.errand", column: "inProgress", skipQa: true }],
+      events: [],
+      blueprint: { nodes: [] },
+      previews: { versions: [] },
+      remoteCommander: { enabled: true, mobileDevice: { online: true, deviceName: "Pocket Companion" } },
+    }, { w: 1200, h: 700 }) as {
+      nodes: Array<{ id: string; sub: string }>;
+      edges: Array<{ id: string; tag?: string }>;
+    };
+    expect(fleet.nodes.find((n) => n.id === "human")?.sub).toContain("Pocket Companion");
+    expect(fleet.edges.some((e) => e.id === "e-ws-tk-T-0004" && e.tag === "免QA直结")).toBe(true);
+
+    // Remote companion card + safe links + pure ES5 check on new fragments
+    internals.store.set({
+      catalog: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }],
+      remoteCommander: {
+        enabled: true,
+        lanPort: 18920,
+        lanListening: true,
+        candidateUrls: ["http://192.168.1.5:18920"],
+        mobileDevice: { online: true, deviceName: "Companion-01" },
+        mobileUiUrl: "http://127.0.0.1:18920/ui",
+        guideEndpoint: "http://127.0.0.1:18920/guide",
+      },
+    });
+    internals.openPanel("remote-commander", { pinned: true });
+    const rcText = textOf(tree());
+    expect(rcText).toContain("无线移动伴侣网关");
+    expect(rcText).toContain("Companion-01");
+    expect(rcText).toContain("192.168.1.5:18920");
+
+    expect(internals.safeLinkHref("javascript:alert(1)")).toBe("#");
+    expect(internals.safeLinkHref("data:text/html,<script>")).toBe("#");
+    expect(internals.safeLinkHref("https://example.com")).toBe("https://example.com");
+
+    for (const fileName of ["02-cursor-iframe.js", "24-surface-focus.js", "38-remote-commander.js", "36-ticket-mini.js"]) {
+      const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
+      expect(fragment).not.toMatch(/=>/);
+      expect(fragment).not.toMatch(/\bconst\b/);
+      expect(fragment).not.toMatch(/\blet\b/);
+      expect(fragment).not.toContain("`");
+      expect(fragment).not.toContain("setInterval(");
+    }
     expect(setIntervalCalls).toEqual([]);
   });
 });

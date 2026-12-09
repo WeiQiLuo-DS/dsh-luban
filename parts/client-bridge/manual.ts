@@ -125,7 +125,7 @@ function buildSections(ctx: {
       steps: [
         `先查现状：GET ${ctx.apiBase}/config 读取 \`availableModelGroups\` 与 \`hostLlmProviders\`，看清 DSH 当前已就绪的渠道与模型下拉清单。`,
         "再做开放式本机探测（铁律：绝不读取、打印或上传密钥明文）：在 PATH 与常见软件目录排查支持 ACP stdio 的本地 CLI（看 `--help` 是否含 `acp` / `--stdio`），同时只盘点外部模型 API Key 环境变量名（如 `*_API_KEY`、`*_TOKEN`）。",
-        `把新发现接入下拉选项：经人类同意后，将支持 ACP 的命令行按通用合同写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（\`{ id, name, binary, extraArgs: ["acp", "--stdio"] }\`，或 POST ${ctx.apiBase}/config），再调 POST ${ctx.apiBase}/models/refresh 刷新；检测到外部 API Key 则引导用户在 DSH 原生模型设置中启用对应渠道。`,
+        `把新发现接入下拉选项：经人类同意后，将支持 ACP 的命令行按通用合同写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（\`{ id, name, binary, extraArgs: ["acp", "--stdio"] }\`，或 POST ${ctx.apiBase}/config），再调 POST ${ctx.apiBase}/refresh-models 刷新；检测到外部 API Key 则引导用户在 DSH 原生模型设置中启用对应渠道。`,
         "最后配角色分工：让用户在「设置 → 工作台 → 角色模型分工」全部用下拉勾选（或写入 `roleModels` 的 `{ provider, model }`），建议强思考模型当主控、便宜快速模型跑开发/科研与黑盒 QA；配置失效时派单会自动回退默认模型。",
       ],
     },

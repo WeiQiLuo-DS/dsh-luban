@@ -95,7 +95,7 @@ export function listExtras(skillDir: string): string[] {
     }
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name;
-      if (rel === "SKILL.md" || rel === "scripts/wb.mjs") continue;
+      if (rel === "SKILL.md" || rel === "scripts/wb.mjs" || rel === "scripts/doctor.mjs") continue;
       const full = join(dir, name);
       let isDir = false;
       try {

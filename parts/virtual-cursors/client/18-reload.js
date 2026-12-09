@@ -17,18 +17,25 @@ function reloadPhaseActive(phase) {
 }
 var reloadTickTimer = null;
 function stopReloadTicker() {
-  if (reloadTickTimer && typeof clearInterval === "function") {
-    try { clearInterval(reloadTickTimer); } catch (e) {}
+  if (reloadTickTimer !== null && typeof clearTimeout === "function") {
+    try { clearTimeout(reloadTickTimer); } catch (e) {}
   }
   reloadTickTimer = null;
 }
+function armReloadTick() {
+  if (reloadTickTimer !== null || typeof setTimeout !== "function") return;
+  reloadTickTimer = setTimeout(function () {
+    reloadTickTimer = null;
+    var rs = store.get().reloadStatus;
+    if (!rs || rs.phase !== "counting") return;
+    store.set({ reloadClock: Date.now() });
+    armReloadTick();
+  }, 1000);
+}
 function syncReloadTicker(rs) {
   var counting = !!rs && rs.phase === "counting";
-  if (counting && !reloadTickTimer && typeof setInterval === "function") {
-    reloadTickTimer = setInterval(function () { store.set({ reloadClock: Date.now() }); }, 1000);
-  } else if (!counting) {
-    stopReloadTicker();
-  }
+  if (counting) armReloadTick();
+  else stopReloadTicker();
 }
 function applyReloadStatus(raw) {
   var rs = normalizeReloadStatus(raw);
@@ -38,7 +45,7 @@ function applyReloadStatus(raw) {
   return rs;
 }
 function reloadHeaders() {
-  return { "content-type": "application/json", "x-workbench-reload": "1" };
+  return { "content-type": "application/json", "x-workbench-reload": "1", "x-workbench-client": "1" };
 }
 function postReload(path, body) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));

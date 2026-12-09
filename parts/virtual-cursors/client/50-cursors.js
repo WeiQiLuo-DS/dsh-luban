@@ -111,9 +111,10 @@ function cursorPopover(c) {
       onInput: updateCursorPopText,
       onKeyDown: function (ev) {
         if (!ev) return;
+        if (typeof isImeComposing === "function" && isImeComposing(ev)) return;
         if (ev.key === "Enter") { if (ev.preventDefault) ev.preventDefault(); submitCursorPop(c); }
         else if (ev.key === "Escape") closeCursorPop();
-      },
+      }
     }),
     h("button", {
       type: "button", className: "wb-cursor-pop-send", "data-cursor-pop-send": c.agentId,
@@ -148,19 +149,22 @@ function cursorLayer(state) {
   var list = activeCursors(state);
   if (!list.length) return null;
   var resolvedPairs = [];
-  var items = [];
   for (var i = 0; i < list.length; i += 1) {
     var c = list[i];
     var p = resolveCursorTarget(c);
-    if (!p) continue;
-    resolvedPairs.push({ c: c, p: p });
-    var halo = cursorHalo(c, p);
-    if (halo) items.push(halo);
-    var ripple = cursorRipple(c, p);
-    if (ripple) items.push(ripple);
-    items.push(cursorBadge(c, p));
+    if (p) resolvedPairs.push({ c: c, p: p });
   }
-  if (!items.length) return null;
+  if (!resolvedPairs.length) return null;
+  if (typeof applyCursorFlocking === "function") resolvedPairs = applyCursorFlocking(resolvedPairs);
+  var items = [];
+  for (var j = 0; j < resolvedPairs.length; j += 1) {
+    var pair = resolvedPairs[j];
+    var halo = cursorHalo(pair.c, pair.p);
+    if (halo) items.push(halo);
+    var ripple = cursorRipple(pair.c, pair.p);
+    if (ripple) items.push(ripple);
+    items.push(cursorBadge(pair.c, pair.p));
+  }
   if (typeof recordCursorFlight === "function") recordCursorFlight(resolvedPairs);
   var neural = typeof neuralLinksSvg === "function" ? neuralLinksSvg(state, resolvedPairs) : null;
   if (neural) items.unshift(neural);

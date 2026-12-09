@@ -242,7 +242,7 @@ function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool):
     async spawn(opts) {
       const sessionId = `ext-${profile.id}-${Date.now()}`;
       const model = opts.model?.model || profile.models?.[0]?.id || "default";
-      const role = opts.roleId === "coordinator" ? "coordinator" : "worker";
+      const role = opts.roleId || "worker";
       handles.set(sessionId, { model, role, cwd: opts.cwd });
       return { sessionId, driverId: `cli.${profile.id}`, roleId: opts.roleId };
     },
@@ -265,6 +265,7 @@ function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool):
     },
     async stop(sessionId) {
       handles.delete(sessionId);
+      acpPool.closeSession(`${profile.id}:${sessionId}`);
     },
   };
 }

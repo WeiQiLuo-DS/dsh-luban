@@ -1,36 +1,16 @@
 /** IM channel discovery, outbound delivery with anti-spam deduplication, and Feishu intake. */
 import { createHmac } from "node:crypto";
+import { validateWebhookUrl } from "./auth.ts";
 import { formatFriendlyError } from "./formatter.ts";
 import type { RemoteConfigStore } from "./store.ts";
 import { channelLabelOf, type DshImLike, type RemoteTargetBinding } from "./types.ts";
 
-export interface DiscoveredTarget {
-  targetId: string;
-  name: string;
-  kind: string;
-  sessionSyncEnabled: boolean;
-  sessionSyncState: string;
-}
-
+export interface DiscoveredTarget { targetId: string; name: string; kind: string; sessionSyncEnabled: boolean; sessionSyncState: string; }
 export interface DiscoveredBot {
-  botId: string;
-  channel: string;
-  channelLabel: string;
-  name: string;
-  connected: boolean;
-  supportsBind: boolean;
-  supportsFeishuIntake: boolean;
-  fingerprint: string;
-  targets: DiscoveredTarget[];
+  botId: string; channel: string; channelLabel: string; name: string; connected: boolean;
+  supportsBind: boolean; supportsFeishuIntake: boolean; fingerprint: string; targets: DiscoveredTarget[];
 }
-
-export interface DiscoveryReport {
-  available: boolean;
-  stage: "no-plugin" | "no-bot" | "no-target" | "ready";
-  headline: string;
-  steps: string[];
-  bots: DiscoveredBot[];
-}
+export interface DiscoveryReport { available: boolean; stage: "no-plugin" | "no-bot" | "no-target" | "ready"; headline: string; steps: string[]; bots: DiscoveredBot[]; }
 
 export async function discoverImChannels(getDshIm: () => DshImLike | null | undefined): Promise<DiscoveryReport> {
   const im = getDshIm?.();
@@ -301,6 +281,7 @@ export class RemoteDispatcher {
 
     if (cfg.webhookUrl && typeof this.fetchImpl === "function") {
       try {
+        const safeUrl = validateWebhookUrl(cfg.webhookUrl, Boolean(cfg.allowPrivateWebhook));
         const body = JSON.stringify({
           event: opts.kind,
           text: opts.text,
@@ -314,10 +295,11 @@ export class RemoteDispatcher {
         if (cfg.webhookSecret) {
           headers["x-workbench-signature"] = `sha256=${createHmac("sha256", cfg.webhookSecret).update(body, "utf8").digest("hex")}`;
         }
-        const res = await this.fetchImpl(cfg.webhookUrl, {
+        const res = await this.fetchImpl(safeUrl, {
           method: "POST",
           headers,
           body,
+          redirect: "error",
           signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(8000) : undefined,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

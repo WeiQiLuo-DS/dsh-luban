@@ -42,7 +42,7 @@ export function adoptDraftIntoStore(
     if (!rawTarget) throw new Error("留作批注需要指定目标蓝图节点 nodeId");
     targetNode = store.annotateNode(rawTarget, draft.summary, actor).node;
   } else if (mode === "new") {
-    const baseSlug = (rawTarget || `sec-${Date.now().toString(36)}`).replace(/[^A-Za-z0-9._-]+/g, "-") || `sec-${Date.now().toString(36)}`;
+    const baseSlug = (rawTarget || `sec-${Date.now().toString(36)}`).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `sec-${Date.now().toString(36)}`;
     let newId = baseSlug;
     let seq = 2;
     while (cur.nodes.some((n) => n.id === newId)) { newId = `${baseSlug}-${seq}`; seq += 1; }

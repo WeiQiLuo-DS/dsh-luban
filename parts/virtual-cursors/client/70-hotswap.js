@@ -219,7 +219,7 @@ function requestHotSwap(hash) {
     hotSwapState.busy = false;
     return Promise.resolve(false);
   }
-  return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store" })
+  return fetch(URLS.clientBundle + "?v=" + encodeURIComponent(target), { cache: "no-store", headers: { "x-workbench-client": "1" } })
     .then(function (res) {
       if (!res || !res.ok) throw new Error("HTTP " + (res ? res.status : "?"));
       /* The server's canonical hash wins over the constant baked into the file: a hand-edited

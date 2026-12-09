@@ -21,11 +21,12 @@ export interface WakeContext {
   emit?: (event: string, payload: unknown) => void;
 }
 
-function clip(text: string, max: number): string {
+export function clipText(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (!flat) return "";
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
+const clip = clipText;
 
 function countBoardColumns(ticketsRoot: string): {
   backlog: number; held: number; waiting: number; inProgress: number; inReview: number; done: number;
@@ -58,9 +59,9 @@ function countBoardColumns(ticketsRoot: string): {
   };
 }
 
-async function emitAndDeliverWake(
+export async function emitAndDeliverWake(
   ctx: WakeContext,
-  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved" | "human.feedback",
+  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved" | "human.feedback" | "ticket.completed",
   urgency: WakeUrgency,
   fields: Record<string, unknown> & { summary: string },
   mode: "queue" | "steer",
@@ -108,7 +109,6 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
 
   const sessionId = ctx.store.getHostSessionId();
   if (!sessionId) return false;
-  ctx.wokenKeys.add(dedupeKey);
 
   const moved = rec.moved === true;
   const colDir = moved ? "done" : "in-review";
@@ -139,7 +139,9 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
     `请决定继续推进下一模块、调 wb_ticket(rework) 返工，或遇需人类拍板的歧义调 wb_ticket(defer) 攒入待裁决清单。`,
   ].join("\n").slice(0, 900);
 
-  return emitAndDeliverWake(ctx, "qa.reviewed", urgency, { ticketId, verdict, moved, allDone, reviewPath, boardCounts: c, summary: body }, "queue");
+  const ok = await emitAndDeliverWake(ctx, "qa.reviewed", urgency, { ticketId, verdict, moved, allDone, reviewPath, boardCounts: c, summary: body }, "queue");
+  if (ok) ctx.wokenKeys.add(dedupeKey);
+  return ok;
 }
 
 export async function wakeCoordinatorOnConflict(payload: unknown, ctx: WakeContext): Promise<boolean> {
@@ -190,15 +192,16 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
   const topic = typeof rec.topic === "string" && rec.topic.trim() ? rec.topic.trim() : "feedback";
   const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip(summary, 40)}`;
   if (ctx.wokenKeys.has(key)) return false;
-  ctx.wokenKeys.add(key);
   const msg = `[DSH 工作台 · 人类反馈 | ${topic}]\n${clip(summary, 500)}`;
-  return emitAndDeliverWake(ctx, "human.feedback", "attention", {
+  const ok = await emitAndDeliverWake(ctx, "human.feedback", "attention", {
     topic,
     actor: actorRaw || "user",
     ...(typeof rec.seq === "number" ? { seq: rec.seq } : {}),
     rawSummary: summary,
     summary: msg,
   }, "queue");
+  if (ok) ctx.wokenKeys.add(key);
+  return ok;
 }
 
 /**

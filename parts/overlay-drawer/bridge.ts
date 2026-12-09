@@ -1,4 +1,15 @@
 import type { RegisteredRoute } from "../../core/contracts.ts";
+import {
+  allowMethod as allow,
+  checkLocalBridgeAccess,
+  isRecord,
+  normalizeCursorBody,
+  parseBridgeUrl as parseUrl,
+  readBridgeJsonBody as readJsonBody,
+  safeJson as json,
+  sendError,
+  sendJson,
+} from "./access.ts";
 
 /** Browser bridge prefix shared by the overlay client and the host backend. */
 export const API_PREFIX = "/api/workbench-v2";
@@ -37,25 +48,6 @@ export type BridgeDeps = {
   extraRoutes?: () => RegisteredRoute[];
 };
 
-/** Whitelist a pointer payload so external QA scripts cannot smuggle arbitrary event fields. */
-const normalizeCursorBody = (body: Record<string, unknown>): Record<string, unknown> => {
-  const out: Record<string, unknown> = {};
-  for (const key of [
-    "agentId", "agent", "id", "roleId", "roleName", "name", "color", "badgeNo", "phase", "intent",
-    "anchorId", "anchor", "target", "action", "ticketId", "nodeId", "selector", "slotId", "at",
-  ]) {
-    if (typeof body[key] === "string" && String(body[key]).trim()) out[key] = String(body[key]).trim();
-  }
-  for (const key of ["x", "y"]) {
-    const value = body[key];
-    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
-  }
-  if (typeof body.click === "boolean") out.click = body.click;
-  if (out.click === true && !out.phase) out.phase = "execution";
-  out.at = typeof body.at === "string" && body.at.trim() ? body.at.trim() : new Date().toISOString();
-  return out;
-};
-
 const ALL_SSE_EVENTS = [
   "surface.changed",
   "surface.cursor",
@@ -70,6 +62,7 @@ const ALL_SSE_EVENTS = [
   "ticket.dispatched",
   "ticket.released",
   "ticket.submitted",
+  "ticket.completed",
   "ticket.reworked",
   "ticket.intervene",
   "question.opened",
@@ -80,52 +73,13 @@ const ALL_SSE_EVENTS = [
   "session.bound",
   "session.spawned",
   "session.failed",
+  "dropin.changed",
+  "bridge.updated",
+  "offpeak.updated",
   "role.updated",
   "client.reload",
-  "reload.status", "reload.recovered", "remote.updated", "remote.notify", "coordinator.reincarnated",
+  "reload.status", "reload.recovered", "remote.updated", "remote.notify", "mobile.updated", "coordinator.reincarnated",
 ];
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const json = (value: unknown): string => {
-  try { return JSON.stringify(value) ?? "null"; } catch { return "null"; }
-};
-
-const sendJson = (res: Res, status: number, body: unknown): void => {
-  res.statusCode = status;
-  res.setHeader?.("content-type", "application/json; charset=utf-8");
-  res.setHeader?.("cache-control", "no-store");
-  res.end?.(json(body));
-};
-
-const sendError = (res: Res, status: number, error: unknown): void =>
-  sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
-
-const allow = (req: Req, res: Res, method: string): boolean => {
-  if ((req.method ?? "GET").toUpperCase() === method) return true;
-  res.setHeader?.("allow", method);
-  sendJson(res, 405, { error: `Method ${req.method ?? ""} not allowed` });
-  return false;
-};
-
-const toText = (chunk: unknown): string =>
-  typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
-
-async function readJsonBody(req: Req): Promise<Record<string, unknown>> {
-  let text = "";
-  if (req.body !== undefined) text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-  else for await (const chunk of req as AsyncIterable<unknown>) text += toText(chunk);
-  let body: unknown = {};
-  try { body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error("Invalid JSON body"); }
-  if (!isRecord(body)) throw new Error("Request body must be a JSON object");
-  return body;
-}
-
-const parseUrl = (req: Req): URL => {
-  try { return new URL(typeof req?.url === "string" ? req.url : "/", "http://127.0.0.1"); }
-  catch { return new URL("http://127.0.0.1/"); }
-};
 
 const apiScript = (html: string): string => {
   const script = `<script>window.__DSH_WORKBENCH_V2_API__ = "${API_PREFIX}";</script>`;
@@ -143,6 +97,7 @@ export function mountWebServerBridge(
     throw new TypeError("mountWebServerBridge requires webServer.register");
   }
   const clients = new Map<Res, { wsKey: string; isCoordinator: boolean }>();
+  const lastStateByWs = new Map<string, unknown>();
   const disposers: Array<() => void> = [];
   let unsubscribe: (() => void) | void;
   let stopped = false;
@@ -166,9 +121,9 @@ export function mountWebServerBridge(
     return { coordinatorWatching: watching, coordinatorOnline: watching || hasNative };
   };
 
-  const broadcastPresence = (wsKey: string): void => {
-    const watching = isCoordinatorWatching(wsKey);
-    const frame = `event: coordinator.presence\ndata: ${json({ event: "coordinator.presence", coordinatorWatching: watching, coordinatorOnline: watching })}\n\n`;
+  const broadcastPresence = (wsKey: string, stateRaw?: unknown): void => {
+    const { coordinatorWatching, coordinatorOnline } = computeOnline(stateRaw, wsKey);
+    const frame = `event: coordinator.presence\ndata: ${json({ event: "coordinator.presence", coordinatorWatching, coordinatorOnline })}\n\n`;
     for (const [client, meta] of clients.entries()) {
       if (meta.isCoordinator) continue;
       if (wsKey && meta.wsKey && wsKey !== meta.wsKey) continue;
@@ -237,12 +192,12 @@ export function mountWebServerBridge(
     notifyCount();
     res.write?.("retry: 1000\n\n");
     ensureEvents();
-    if (isCoordinator) broadcastPresence(wsKey);
+    if (isCoordinator) broadcastPresence(wsKey, lastStateByWs.get(wsKey));
     const drop = (): void => {
       const prev = clients.get(res);
       if (!clients.delete(res)) return;
       notifyCount();
-      if (prev?.isCoordinator) broadcastPresence(prev.wsKey);
+      if (prev?.isCoordinator) broadcastPresence(prev.wsKey, lastStateByWs.get(prev.wsKey));
     };
     req.on?.("close", drop);
     res.on?.("close", drop);
@@ -267,6 +222,7 @@ export function mountWebServerBridge(
       const url = parseUrl(req);
       const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
       const raw = await deps.getState(req, url);
+      lastStateByWs.set(wsKey, raw);
       const body = isRecord(raw) ? { ...raw, ...computeOnline(raw, wsKey) } : raw;
       // Disk truth: a page whose CLIENT_BUNDLE_HASH differs from this swaps itself in place.
       const clientHash = typeof deps.getClientBundleHash === "function" ? deps.getClientBundleHash() : "";
@@ -309,7 +265,17 @@ export function mountWebServerBridge(
   for (const route of deps.extraRoutes?.() ?? []) {
     const suffix = route.suffix.startsWith("/") ? route.suffix : `/${route.suffix}`;
     const kind: "exact" | "prefix" = route.kind === "prefix" ? "prefix" : "exact";
-    const handler = (req: Req, res: Res): unknown => route.handler({ req, res, url: parseUrl(req) });
+    const handler = (req: Req, res: Res): unknown => {
+      if (!suffix.startsWith("/remote/") && suffix !== "/remote") {
+        const m = String(req?.method ?? "GET").toUpperCase();
+        const gate = checkLocalBridgeAccess(req, {
+          isWrite: m !== "GET" && m !== "HEAD",
+          allowNullOriginOnGet: suffix.startsWith("/preview") && (m === "GET" || m === "HEAD"),
+        });
+        if (!gate.ok) { sendError(res, gate.status, gate.error); return; }
+      }
+      return route.handler({ req, res, url: parseUrl(req) });
+    };
     if (reserved.has(suffix)) {
       if (!OVERRIDABLE.has(suffix)) continue;
       const index = entries.findIndex(([existing]) => existing === suffix);
@@ -322,12 +288,22 @@ export function mountWebServerBridge(
 
   for (const [suffix, handler, kind] of entries) {
     const wrapped = async (req: Req, res: Res): Promise<void> => {
-      try { await handler(req, res); } catch (error) { sendError(res, 400, error); }
+      try {
+        if (!suffix.startsWith("/remote/") && suffix !== "/remote") {
+          const m = String(req?.method ?? "GET").toUpperCase();
+          const gate = checkLocalBridgeAccess(req, { isWrite: m !== "GET" && m !== "HEAD" });
+          if (!gate.ok) { sendError(res, gate.status, gate.error); return; }
+        }
+        await handler(req, res);
+      } catch (error) { sendError(res, 400, error); }
     };
     const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, handler: wrapped });
     if (typeof result === "function") disposers.push(result as () => void);
   }
-  if (typeof webServer.tapIndex === "function") webServer.tapIndex(apiScript);
+  if (typeof webServer.tapIndex === "function") {
+    const untap = webServer.tapIndex(apiScript);
+    if (typeof untap === "function") disposers.push(untap as () => void);
+  }
 
   return {
     paths: entries.map(([suffix]) => `${API_PREFIX}${suffix}`),

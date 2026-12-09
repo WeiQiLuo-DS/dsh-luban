@@ -6,6 +6,7 @@
  * without touching the static shell. The loader keeps its own copy strictly as a fallback for
  * an older kernel that does not expose these functions yet.
  */
+import { randomUUID } from "node:crypto";
 import type { RoleProvider } from "./contracts.ts";
 
 /** Tools that only read or run commands in the background: they must never drag a visible cursor. */
@@ -159,6 +160,7 @@ export function wrapToolResultContexts(extras: string[]): { additionalContexts: 
   if (!cleaned.length) return { additionalContexts: [] };
   return {
     additionalContexts: cleaned.map((text) => ({
+      id: randomUUID(),
       role: "user",
       source: { ...SYNC_PULSE_SOURCE },
       content: [{ type: "text", text }],

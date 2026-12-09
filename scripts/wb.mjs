@@ -13,7 +13,6 @@ import http from "node:http";
 import https from "node:https";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { formatDoctorReport, runDoctor } from "./doctor.mjs";
 
 function defaultActor() {
   return process.env.WB_CLIENT_ID?.trim() || process.env.DSH_WORKBENCH_ACTOR?.trim() || "external:client";
@@ -45,7 +44,7 @@ function readEndpoint(apiOverride, endpointFile) {
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
 }
 
-const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor", "dry-run", "spawn", "no-wake"]);
+const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "help", "reset-cursor", "dry-run", "spawn", "no-wake", "hot"]);
 
 function parseCli(argv) {
   const positional = [];
@@ -80,6 +79,7 @@ function withWs(base, path, ws) {
 
 async function reqJson(apiBase, path, ws, method = "GET", body, extraHeaders) {
   const headers = {
+    "x-workbench-client": "1",
     ...(body !== undefined ? { "content-type": "application/json" } : {}),
     ...(extraHeaders && typeof extraHeaders === "object" ? extraHeaders : {}),
   };
@@ -259,7 +259,10 @@ async function fetchLatestTail(apiBase, ws) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 1500);
   try {
-    const res = await fetch(withWs(apiBase, "/state", ws), { signal: ctrl.signal });
+    const res = await fetch(withWs(apiBase, "/state", ws), {
+      headers: { "x-workbench-client": "1" },
+      signal: ctrl.signal,
+    });
     if (!res.ok) return [];
     const s = await res.json();
     return Array.isArray(s?.timelineTail) ? s.timelineTail : [];
@@ -439,6 +442,7 @@ async function main() {
 
   // doctor 必须先于端点解析：端点缺失本身就是要报告的 FAIL，不能变成一次崩溃。
   if (cmd === "doctor") {
+    const { formatDoctorReport, runDoctor } = await import("./doctor.mjs");
     const result = await runDoctor({
       workspaceDir: ws,
       ...(typeof flags.api === "string" ? { apiBase: flags.api } : {}),
@@ -482,7 +486,14 @@ async function main() {
     return;
   }
   if (cmd === "reload") {
-    const raw = typeof flags.mode === "string" && flags.mode.trim() ? flags.mode.trim().toLowerCase() : "auto";
+    const raw =
+      flags.hot === true
+        ? "hot"
+        : typeof flags.mode === "string" && flags.mode.trim()
+          ? flags.mode.trim().toLowerCase()
+          : typeof positional[1] === "string" && positional[1].trim()
+            ? positional[1].trim().toLowerCase()
+            : "auto";
     const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
     const payload = { mode };
     if (flags["dry-run"] === true) payload.dryRun = true;

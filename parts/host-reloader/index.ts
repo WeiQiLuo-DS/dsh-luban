@@ -137,7 +137,7 @@ export function createReloadRoutes(reloader: HostReloader) {
       sendJson(res, 400, { ok: false, error: "invalid-json-body" });
       return;
     }
-    sendJson(res, 200, fn(body));
+    sendJson(res, 200, await fn(body));
   };
 
   return {

@@ -73,9 +73,9 @@ afterEach(() => {
 });
 
 describe("BUILTIN_ROLES", () => {
-  it("ships the four complete base roles with their confinement surfaces", () => {
-    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox"]);
-    expect(BUILTIN_ROLES.map((role) => role.category)).toEqual(["coordinator", "worker", "worker", "qa"]);
+  it("ships the five complete base roles with their confinement surfaces", () => {
+    expect(BUILTIN_ROLES.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox"]);
+    expect(BUILTIN_ROLES.map((role) => role.category)).toEqual(["coordinator", "worker", "worker", "worker", "qa"]);
     for (const role of BUILTIN_ROLES) {
       expect(role.name).toBeTruthy();
       expect(role.promptInjection).toBeTruthy();
@@ -86,12 +86,17 @@ describe("BUILTIN_ROLES", () => {
 
     const coordinator = BUILTIN_ROLES.find((role) => role.id === "coordinator")!;
     expect(coordinator.tools.allow).toEqual(
-      expect.arrayContaining(["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault", "read", "read_file", "ask_user_question"]),
+      expect.arrayContaining([
+        "wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_vault",
+        "wb_role", "wb_bridge", "wb_reload", "wb_remote", "wb_python",
+        "read", "read_file", "ask_user_question",
+      ]),
     );
     expect(coordinator.tools.deny).toBeUndefined();
     expect(coordinator.tools.allow).not.toContain("write");
     expect(coordinator.promptInjection).toContain("quick");
     expect(coordinator.promptInjection).toContain("reuseFrom");
+    expect(coordinator.promptInjection).toContain("严禁自污主上下文");
 
     const dev = BUILTIN_ROLES.find((role) => role.id === "worker.dev")!;
     expect(dev.runtime.isolation).toBe("git-worktree");
@@ -101,6 +106,12 @@ describe("BUILTIN_ROLES", () => {
     expect(research.tools.pythonRuntime).toBe(true);
     expect(research.tools.allow).toEqual(["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"]);
     expect(research.tools.deny).toContain("ask_user_question");
+
+    const errand = BUILTIN_ROLES.find((role) => role.id === "worker.errand")!;
+    expect(errand.skipQa).toBe(true);
+    expect(errand.runtime.isolation).toBe("none");
+    expect(errand.tools.allow).toEqual(["wb_mobile", "wb_submit", "wb_sync", "wb_vault", "web_search", "web_fetch", "read_image"]);
+    expect(errand.tools.deny).toContain("ask_user_question");
 
     const qa = BUILTIN_ROLES.find((role) => role.id === "qa.blackbox")!;
     expect(qa.runtime).toEqual({ preset: "standard", isolation: "none" });
@@ -204,6 +215,14 @@ describe("resolveRole", () => {
     const orphan = makeRole("orphan", { extends: "ghost" });
     expect(() => resolveRole("orphan", [orphan])).toThrow(/Role "orphan" extends missing parent "ghost"/);
     expect(() => resolveRole("nobody", [])).toThrow(/Unknown role "nobody"/);
+  });
+
+  it("inherits skipQa through extends chain unless explicitly overridden", () => {
+    const parent = makeRole("worker.base_errand", { skipQa: true });
+    const child = makeRole("worker.sub_errand", { extends: "worker.base_errand" });
+    const override = makeRole("worker.checked_errand", { extends: "worker.base_errand", skipQa: false });
+    expect(resolveRole("worker.sub_errand", [parent, child]).skipQa).toBe(true);
+    expect(resolveRole("worker.checked_errand", [parent, override]).skipQa).toBe(false);
   });
 });
 
@@ -430,7 +449,7 @@ describe("roleConfinementPart.mount", () => {
 
     await roleConfinementPart.mount(chassisStub(registered, events), { workspaceDir: root, homeDir, config: {} });
 
-    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.nmr"]);
+    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox", "worker.nmr"]);
     expect(resolveRole("worker.nmr", registered).tools.pythonRuntime).toBe(true);
     expect(events).toEqual([]);
   });
@@ -445,7 +464,7 @@ describe("roleConfinementPart.mount", () => {
 
     await roleConfinementPart.mount(chassisStub(registered, events), { workspaceDir: root, homeDir, config: {} });
 
-    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "qa.blackbox"]);
+    expect(registered.map((role) => role.id)).toEqual(["coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox"]);
     expect(events).toHaveLength(1);
     expect((events[0] as [string])[0]).toBe("role-confinement:custom-load-error");
   });
@@ -510,7 +529,7 @@ describe("wb_role role workshop", () => {
     expect(roleConfinementPart.provides).toContain("tool:wb_role");
     expect(mounted.tool.roles).toEqual(["coordinator"]);
     expect([...mounted.roles.keys()]).toEqual([
-      "coordinator", "worker.dev", "worker.research", "qa.blackbox", "worker.global", "worker.local",
+      "coordinator", "worker.dev", "worker.research", "worker.errand", "qa.blackbox", "worker.global", "worker.local",
     ]);
 
     const listed = (await mounted.run({ action: "list" })) as {

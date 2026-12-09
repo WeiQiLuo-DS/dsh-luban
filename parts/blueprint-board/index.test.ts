@@ -199,10 +199,16 @@ describe("prototype preview and /preview route", () => {
     const htmlRes = await callRoute("/api/workbench-v2/preview?versionId=v1");
     expect(htmlRes.status).toBe(200);
     expect(htmlRes.headers["content-type"]).toContain("text/html");
+    expect(htmlRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(htmlRes.headers["content-security-policy"]).toContain("sandbox");
+    expect(htmlRes.body).toContain("__wbCursorQuery");
+    expect(htmlRes.body).toContain("__wbCursorRect");
 
     const cssViaQuery = await callRoute("/api/workbench-v2/preview?versionId=v1&asset=assets/app.css");
     expect(cssViaQuery.status).toBe(200);
     expect(cssViaQuery.headers["content-type"]).toContain("text/css");
+    expect(cssViaQuery.headers["content-security-policy"]).toBeUndefined();
+    expect(cssViaQuery.body).not.toContain("__wbCursorQuery");
     expect(cssViaQuery.body).toContain("color:#111");
 
     const cssViaPath = await callRoute("/api/workbench-v2/preview/v1/assets/app.css");
@@ -795,5 +801,82 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
       url: new URL("http://127.0.0.1/api/workbench-v2/preview/v1/escape-link/secret.txt"),
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it("honors data-driven isRoleSkipQa callback on quick dispatch and submit without hardcoding role ids", () => {
+    const dir = makeTemp();
+    const timeline = new TimelineStore(join(dir, "timeline.jsonl"));
+    const board = new TicketBoard({
+      workspaceDir: dir,
+      timeline,
+      isRoleSkipQa: (roleId) => roleId === "worker.custom_fast",
+    });
+    const meta = board.quick({ title: "快单", goal: "直接完成", roleId: "worker.custom_fast" });
+    expect(meta.skipQa).toBe(true);
+    board.start(meta.ticketId, "worker.custom_fast");
+    const submitted = board.submit(meta.ticketId, "已直接完成", "worker.custom_fast");
+    expect(submitted.column).toBe("done");
+    expect(submitted.skipQa).toBe(true);
+  });
+
+  it("bypasses QA into done/ when skipQa: true is passed to wb_ticket, and blocks .env/.git/.workbench in /preview", async () => {
+    const dir = makeTemp();
+    writeFileSync(join(dir, "index.html"), "<html><body><h1>Root</h1></body></html>", "utf8");
+    writeFileSync(join(dir, ".env"), "SECRET_KEY=topsecret", "utf8");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeFileSync(join(dir, ".git", "config"), "[core]\n", "utf8");
+    mkdirSync(join(dir, ".workbench"), { recursive: true });
+    writeFileSync(join(dir, ".workbench", "blueprint.json"), '{"nodes":[]}', "utf8");
+
+    const kernel = await makeKernel(dir);
+    const events: string[] = [];
+    kernel.getChassis().on("ticket.submitted", () => events.push("ticket.submitted"));
+    kernel.getChassis().on("ticket.completed", () => events.push("ticket.completed"));
+
+    const fast = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "免审快单", goal: "直接结单", roleId: "worker.dev", skipQa: true },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    expect(fast.skipQa).toBe(true);
+    await kernel.handleTool("wb_ticket", { action: "start", ticketId: fast.ticketId }, { actor: "worker.dev" });
+    const doneRes = (await kernel.handleTool(
+      "wb_submit",
+      { ticketId: fast.ticketId, usageGuide: "已核验结果并输出结论" },
+      { actor: "worker.dev" },
+    )) as { column: string; usageGuidePath: string; skipQa?: boolean };
+    expect(doneRes.column).toBe("done");
+    expect(doneRes.skipQa).toBe(true);
+    expect(doneRes.usageGuidePath).toBe(`.workbench/tickets/done/${fast.ticketId}/usage-guide.md`);
+    expect(existsSync(join(dir, ".workbench", "tickets", "done", fast.ticketId, "usage-guide.md"))).toBe(true);
+    expect(events).toEqual(["ticket.completed"]);
+
+    await kernel.handleTool(
+      "wb_plan",
+      { action: "preview", op: "register", versionId: "root", filePath: "index.html" },
+      { actor: "coordinator" },
+    );
+    const previewRoute = kernel.getChassis().getRoutes!().find((r) => r.suffix === "/preview")!;
+    const hitPreview = async (rawUrl: string) => {
+      const chunks: Array<Buffer | string> = [];
+      const headers: Record<string, string> = {};
+      const res = {
+        statusCode: 0,
+        setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = v; },
+        end: (b?: Buffer | string) => { if (b) chunks.push(b); },
+      };
+      await previewRoute.handler({ req: { method: "GET", url: rawUrl }, res, url: new URL(`http://127.0.0.1${rawUrl}`) });
+      return { status: res.statusCode, headers, body: Buffer.concat(chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from(c)))).toString("utf8") };
+    };
+
+    const okHtml = await hitPreview("/api/workbench-v2/preview?versionId=root");
+    expect(okHtml.status).toBe(200);
+    expect(okHtml.headers["content-security-policy"]).toContain("sandbox");
+    expect(okHtml.body).toMatch(/__wbCursorQuery.*<\/script><\/body>/);
+
+    for (const sensitive of [".env", ".git/config", ".workbench/blueprint.json"]) {
+      const blocked = await hitPreview(`/api/workbench-v2/preview?versionId=root&asset=${encodeURIComponent(sensitive)}`);
+      expect(blocked.status).toBe(403);
+    }
   });
 });

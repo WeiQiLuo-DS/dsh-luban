@@ -1,46 +1,14 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { readSessionMap, writeSessionMap, type ApprovalHandler } from "./acp-permissions.ts";
 import {
-  evaluateAcpPermission,
-  readSessionMap,
-  writeSessionMap,
-  type ApprovalHandler,
-} from "./acp-permissions.ts";
-import { resolveNodeBinary, updateCachedModels, type CliRouterProfile } from "./profiles.ts";
-import { buildChildProxyEnv, normalizeAcpUsage } from "./proxy-env.ts";
-import {
-  formatAcpToolCall,
-  formatAcpToolUpdate,
-  type AcpPromptBlock,
-  type DshStreamChunk,
-} from "./protocol.ts";
+  attachAcpStdoutReader, buildAcpMcpServers, killAcpEntry, sendAcpRpc, spawnAcpProcess, writeAcpJson,
+  type AcpSessionEntry,
+} from "./acp-proc.ts";
+import { updateCachedModels, type CliRouterProfile } from "./profiles.ts";
+import { normalizeAcpUsage } from "./proxy-env.ts";
+import { formatAcpToolCall, formatAcpToolUpdate, type AcpPromptBlock, type DshStreamChunk } from "./protocol.ts";
 
 export type { ApprovalHandler };
-
-interface PendingRpc {
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-}
-
-interface AcpSessionEntry {
-  key: string;
-  proc: ChildProcessWithoutNullStreams;
-  nextId: number;
-  pending: Map<number, PendingRpc>;
-  acpSessionId: string | null;
-  currentModel: string | null;
-  role: string;
-  cwd: string;
-  imageSupported: boolean;
-  lastUsedAt: number;
-  stderrTail: string;
-  closed: boolean;
-  busy: Promise<void>;
-  onUpdate: ((update: Record<string, unknown>) => void) | null;
-  activeSignal?: AbortSignal;
-}
 
 const IDLE_TTL_MS = 15 * 60_000;
 
@@ -50,6 +18,7 @@ const IDLE_TTL_MS = 15 * 60_000;
  */
 export class AcpSessionPool {
   private readonly sessions = new Map<string, AcpSessionEntry>();
+  private readonly inflightInit = new Map<string, Promise<AcpSessionEntry>>();
   private readonly savedIds: Record<string, string>;
   private readonly storePath: string;
   private readonly reaper: ReturnType<typeof setInterval>;
@@ -74,144 +43,79 @@ export class AcpSessionPool {
     return Boolean(entry && !entry.closed && entry.acpSessionId);
   }
 
-  private writeJson(entry: AcpSessionEntry, payload: unknown): void {
-    if (entry.closed) return;
-    try { entry.proc.stdin.write(`${JSON.stringify(payload)}\n`); } catch { /* ignore */ }
-  }
-
-  private sendRpc(entry: AcpSessionEntry, method: string, params: Record<string, unknown>): Promise<unknown> {
-    if (entry.closed) return Promise.reject(new Error(`ACP process closed before ${method}`));
-    const id = ++entry.nextId;
-    return new Promise((resolve, reject) => {
-      entry.pending.set(id, { resolve, reject });
-      try {
-        entry.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-      } catch (err) {
-        entry.pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-  }
-
-  private attachStdoutReader(entry: AcpSessionEntry): void {
-    const rl = createInterface({ input: entry.proc.stdout });
-    rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      let msg: Record<string, unknown>;
-      try { msg = JSON.parse(trimmed) as Record<string, unknown>; } catch { return; }
-      if (typeof msg.method === "string" && msg.id !== undefined) {
-        if (msg.method === "session/request_permission") {
-          const p = (msg.params as Record<string, unknown>) ?? {};
-          void evaluateAcpPermission(p, this.requestApproval, entry.activeSignal, { role: entry.role, workspaceDir: entry.cwd }).then((res) => {
-            this.writeJson(entry, { jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: res.optionId } } });
-            if (!res.allow && entry.onUpdate) {
-              const reason = res.blockedReason ? `（${res.blockedReason}）` : "";
-              entry.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n⛔ 已拦截权限请求：${res.name}${reason}\n` } });
-            }
-          });
-        } else {
-          this.writeJson(entry, { jsonrpc: "2.0", id: msg.id, result: {} });
-        }
-        return;
-      }
-      if (msg.id !== undefined && entry.pending.has(Number(msg.id))) {
-        const slot = entry.pending.get(Number(msg.id))!;
-        entry.pending.delete(Number(msg.id));
-        if (msg.error) {
-          const e = msg.error as { message?: string; code?: number };
-          slot.reject(new Error(`ACP error (${e.code ?? "?"}): ${e.message ?? JSON.stringify(msg.error)}`));
-        } else slot.resolve(msg.result);
-        return;
-      }
-      if (msg.method === "session/update") {
-        const upd = (msg.params as { update?: Record<string, unknown> } | undefined)?.update;
-        if (upd && entry.onUpdate) entry.onUpdate(upd);
-      }
-    });
-    entry.proc.stderr.on("data", (buf) => { entry.stderrTail = (entry.stderrTail + String(buf)).slice(-1500); });
-    const markClosed = () => {
-      if (entry.closed) return;
-      entry.closed = true;
-      rl.close();
-      for (const slot of entry.pending.values()) slot.reject(new Error(`ACP process exited: ${entry.stderrTail.trim() || "EOF"}`));
-      entry.pending.clear();
-    };
-    entry.proc.on("exit", markClosed);
-    entry.proc.on("error", (err) => { entry.stderrTail = (entry.stderrTail + `\n${err.message}`).slice(-1500); markClosed(); });
-  }
-
-  private buildMcpServers(profile: CliRouterProfile, cwd: string, apiBase: string | null): Array<Record<string, unknown>> {
-    if (profile.wireWorkbenchMcp === false || !this.bridgeScriptPath || !existsSync(this.bridgeScriptPath)) return [];
-    const env: Array<{ name: string; value: string }> = [
-      { name: "DSH_WORKBENCH_WORKSPACE", value: cwd },
-      { name: "DSH_WORKBENCH_HOME", value: this.homeDir },
-    ];
-    if (apiBase) env.push({ name: "DSH_WORKBENCH_API", value: apiBase });
-    return [{ name: "dsh-workbench-v2", command: resolveNodeBinary(), args: [this.bridgeScriptPath], env }];
+  closeSession(key: string): void {
+    const entry = this.sessions.get(key);
+    if (!entry) return;
+    this.sessions.delete(key);
+    killAcpEntry(entry);
   }
 
   private async ensureSession(key: string, profile: CliRouterProfile, role = "coordinator", cwdOverride?: string): Promise<AcpSessionEntry> {
+    const cwd = cwdOverride || this.getWorkspaceDir();
     const existing = this.sessions.get(key);
     if (existing && !existing.closed && existing.acpSessionId) {
-      existing.lastUsedAt = Date.now();
-      existing.role = role;
-      return existing;
+      if (existing.cwd === cwd) {
+        existing.lastUsedAt = Date.now();
+        existing.role = role;
+        return existing;
+      }
+      this.closeSession(key);
     }
 
-    const cwd = cwdOverride || this.getWorkspaceDir();
-    const apiBase = this.getApiBase();
-    const args = profile.extraArgs?.length ? [...profile.extraArgs] : ["acp", "--stdio"];
-    const extraEnv: Record<string, string> = { DSH_WORKBENCH_WORKSPACE: cwd, DSH_WORKBENCH_HOME: this.homeDir };
-    if (apiBase) extraEnv.DSH_WORKBENCH_API = apiBase;
-    const env = buildChildProxyEnv(process.env, extraEnv);
-    const proc = process.platform === "win32" && /\.(cmd|bat)$/i.test(profile.binary)
-      ? spawn("cmd.exe", ["/d", "/c", profile.binary, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
-      : spawn(profile.binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const inflight = this.inflightInit.get(key);
+    if (inflight) return inflight;
 
-    const entry: AcpSessionEntry = {
-      key, proc, nextId: 0, pending: new Map(), acpSessionId: null, currentModel: null,
-      role, cwd, imageSupported: true, lastUsedAt: Date.now(), stderrTail: "", closed: false,
-      busy: existing?.busy ?? Promise.resolve(), onUpdate: null,
-    };
-    this.attachStdoutReader(entry);
-    this.sessions.set(key, entry);
+    const initTask = (async () => {
+      const apiBase = this.getApiBase();
+      const proc = spawnAcpProcess(profile, cwd, this.homeDir, apiBase, role, key);
+      const entry: AcpSessionEntry = {
+        key, proc, nextId: 0, pending: new Map(), acpSessionId: null, currentModel: null,
+        role, cwd, imageSupported: true, lastUsedAt: Date.now(), stderrTail: "", closed: false,
+        busy: Promise.resolve(), onUpdate: null,
+      };
+      attachAcpStdoutReader(entry, this.requestApproval);
+      this.sessions.set(key, entry);
 
-    const init = (await this.sendRpc(entry, "initialize", {
-      protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "dsh-workbench-v2", version: "0.3.0" },
-    })) as Record<string, unknown> | undefined;
-    const promptCaps = ((init?.agentCapabilities as Record<string, unknown> | undefined)?.promptCapabilities ?? {}) as Record<string, unknown>;
-    if (typeof promptCaps.image === "boolean") entry.imageSupported = promptCaps.image;
+      const init = (await sendAcpRpc(entry, "initialize", {
+        protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "dsh-workbench-v2", version: "0.3.0" },
+      })) as Record<string, unknown> | undefined;
+      const agentCaps = init?.agentCapabilities as Record<string, unknown> | undefined;
+      const promptCaps = agentCaps?.promptCapabilities as Record<string, unknown> | undefined;
+      if (promptCaps !== undefined) entry.imageSupported = promptCaps.image === true;
 
-    const mcpServers = this.buildMcpServers(profile, cwd, apiBase);
-    const savedId = this.savedIds[key];
-    let created: Record<string, unknown> | undefined;
-    if (savedId) {
-      try {
-        created = (await this.sendRpc(entry, "session/load", { sessionId: savedId, cwd, mcpServers })) as Record<string, unknown>;
-        entry.acpSessionId = savedId;
-      } catch { created = undefined; }
-    }
-    if (!entry.acpSessionId) {
-      created = (await this.sendRpc(entry, "session/new", { cwd, mcpServers })) as Record<string, unknown>;
-      const sid = typeof created?.sessionId === "string" ? created.sessionId : "";
-      if (!sid) throw new Error("ACP session/new returned no sessionId");
-      entry.acpSessionId = sid;
-      this.savedIds[key] = sid;
-      writeSessionMap(this.storePath, this.savedIds);
-    }
-    const modelsInfo = created?.models as { currentModelId?: string; availableModels?: unknown[] } | undefined;
-    entry.currentModel = modelsInfo?.currentModelId ?? null;
-    if (Array.isArray(modelsInfo?.availableModels) && modelsInfo.availableModels.length > 0) {
-      updateCachedModels(this.homeDir, profile.id, profile.binary, modelsInfo.availableModels);
-    }
-    return entry;
+      const mcpServers = buildAcpMcpServers(profile, this.bridgeScriptPath, this.homeDir, cwd, apiBase, role, key);
+      const savedId = this.savedIds[key];
+      let created: Record<string, unknown> | undefined;
+      if (savedId) {
+        try {
+          created = (await sendAcpRpc(entry, "session/load", { sessionId: savedId, cwd, mcpServers })) as Record<string, unknown>;
+          entry.acpSessionId = savedId;
+        } catch { created = undefined; }
+      }
+      if (!entry.acpSessionId) {
+        created = (await sendAcpRpc(entry, "session/new", { cwd, mcpServers })) as Record<string, unknown>;
+        const sid = typeof created?.sessionId === "string" ? created.sessionId : "";
+        if (!sid) throw new Error("ACP session/new returned no sessionId");
+        entry.acpSessionId = sid;
+        this.savedIds[key] = sid;
+        writeSessionMap(this.storePath, this.savedIds);
+      }
+      const modelsInfo = created?.models as { currentModelId?: string; availableModels?: unknown[] } | undefined;
+      entry.currentModel = modelsInfo?.currentModelId ?? null;
+      if (Array.isArray(modelsInfo?.availableModels) && modelsInfo.availableModels.length > 0) {
+        updateCachedModels(this.homeDir, profile.id, profile.binary, modelsInfo.availableModels);
+      }
+      return entry;
+    })();
+
+    this.inflightInit.set(key, initTask);
+    try { return await initTask; } finally { this.inflightInit.delete(key); }
   }
 
   private async syncSessionModel(entry: AcpSessionEntry, model: string): Promise<string | null> {
     if (!model || model === "default" || !entry.acpSessionId || entry.currentModel === model) return null;
     try {
-      await this.sendRpc(entry, "session/set_model", { sessionId: entry.acpSessionId, modelId: model });
+      await sendAcpRpc(entry, "session/set_model", { sessionId: entry.acpSessionId, modelId: model });
       entry.currentModel = model;
       return null;
     } catch (err) {
@@ -258,7 +162,7 @@ export class AcpSessionPool {
       push({ type: kind === "text" ? "text-delta" : "reasoning-delta", index: active.index, text });
     };
     const onAbort = () => {
-      if (entry.acpSessionId) this.writeJson(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: entry.acpSessionId } });
+      if (entry.acpSessionId) writeAcpJson(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: entry.acpSessionId } });
     };
     signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -297,7 +201,7 @@ export class AcpSessionPool {
 
       let promptErr: Error | null = null;
       let promptResult: Record<string, unknown> | undefined;
-      const rpcPromise = this.sendRpc(live, "session/prompt", { sessionId: live.acpSessionId!, prompt: filteredPrompt })
+      const rpcPromise = sendAcpRpc(live, "session/prompt", { sessionId: live.acpSessionId!, prompt: filteredPrompt })
         .then((res) => { promptResult = res as Record<string, unknown>; })
         .catch((err) => { promptErr = err instanceof Error ? err : new Error(String(err)); })
         .finally(() => {
@@ -324,22 +228,17 @@ export class AcpSessionPool {
     }
   }
 
-  private killEntry(entry: AcpSessionEntry): void {
-    entry.closed = true;
-    try { entry.proc.stdin.end(); } catch { /* ignore */ }
-    try { entry.proc.kill(); } catch { /* ignore */ }
-  }
-
   private reapIdle(): void {
     const now = Date.now();
     for (const [key, entry] of this.sessions.entries()) {
-      if (now - entry.lastUsedAt > IDLE_TTL_MS) { this.killEntry(entry); this.sessions.delete(key); }
+      if (entry.onUpdate !== null) continue;
+      if (now - entry.lastUsedAt > IDLE_TTL_MS) { killAcpEntry(entry); this.sessions.delete(key); }
     }
   }
 
   dispose(): void {
     clearInterval(this.reaper);
-    for (const entry of this.sessions.values()) this.killEntry(entry);
+    for (const entry of this.sessions.values()) killAcpEntry(entry);
     this.sessions.clear();
   }
 }

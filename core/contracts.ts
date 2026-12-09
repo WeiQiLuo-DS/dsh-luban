@@ -30,6 +30,8 @@ export type HostApprovalHandler = (req: HostApprovalRequest) => Promise<HostAppr
 
 export interface ToolGuardContext {
   roleCategory?: "coordinator" | "worker" | "qa";
+  roleId?: string;
+  cwd?: string;
   workspaceDir?: string;
   requestApproval?: HostApprovalHandler;
   signal?: AbortSignal;
@@ -72,6 +74,7 @@ export interface RoleProvider {
   workflowSteps?: string[];
   rules: string[];
   qaHint: string;
+  skipQa?: boolean;
 }
 
 export interface AgentSessionHandle {
@@ -184,6 +187,7 @@ export interface ToolParamSpec {
   type: "string" | "number" | "boolean" | "object" | "array";
   description: string;
   required?: true;
+  items?: Record<string, unknown>;
 }
 
 export interface WorkbenchToolDef {
@@ -193,7 +197,7 @@ export interface WorkbenchToolDef {
   parameters: Record<string, ToolParamSpec>;
   execute: (
     args: Record<string, unknown>,
-    callCtx: { actor?: string; role?: string; sessionId?: string; cwd?: string; workspaceDir: string },
+    callCtx: { actor?: string; role?: string; roleId?: string; sessionId?: string; cwd?: string; workspaceDir: string },
   ) => Promise<unknown>;
 }
 
@@ -242,6 +246,7 @@ export interface ToolResultContext {
   sessionId: string;
   actor: string;
   role?: string;
+  roleId?: string;
   toolName: string;
   args?: Record<string, unknown>;
 }
@@ -295,6 +300,7 @@ export interface WorkbenchChassis {
   readonly signal: AbortSignal;
   readonly timeline: TimelineReaderWriter;
   registerPanel: (panel: PanelProvider) => void;
+  unregisterPanel?: (panelId: string) => void;
   registerRole: (role: RoleProvider) => void;
   /** Drop a hot-loaded custom role so a deleted role stops appearing in state and menus. */
   unregisterRole?: (roleId: string) => void;
@@ -304,8 +310,10 @@ export interface WorkbenchChassis {
   registerTool: (tool: WorkbenchToolDef) => void;
   unregisterTool?: (name: string) => void;
   contributeState?: (key: string, fn: () => unknown) => void;
+  uncontributeState?: (key: string) => void;
   getStateContributions?: () => Record<string, () => unknown>;
   registerRoute?: (suffix: string, handler: RouteHandler, opts?: { kind?: "exact" | "prefix" }) => void;
+  unregisterRoute?: (suffix: string) => void;
   getRoutes?: () => RegisteredRoute[];
   onToolResult?: (hook: ToolResultHook) => () => void;
   getToolResultHooks?: () => ToolResultHook[];
@@ -335,7 +343,7 @@ export interface KernelRuntime {
   handleTool: (
     name: string,
     args: Record<string, unknown>,
-    callCtx?: { actor?: string; role?: string; sessionId?: string; cwd?: string },
+    callCtx?: { actor?: string; role?: string; roleId?: string; sessionId?: string; cwd?: string },
   ) => Promise<unknown>;
   listParts: () => MountedPartReport[];
   getChassis: () => WorkbenchChassis;

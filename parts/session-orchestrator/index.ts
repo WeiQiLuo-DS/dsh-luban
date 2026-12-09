@@ -125,13 +125,16 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
   const offs = [
     chassis.on("ticket.dispatched", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.released", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.started", (payload) => { void engine.handleTicketStarted(payload).catch(() => {}); }),
     chassis.on("ticket.submitted", () => { void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.completed", (payload) => { void engine.handleTicketCompleted(payload).catch(() => {}); }),
     chassis.on("ticket.reworked", (payload) => { void engine.handleRework(payload).catch(() => {}); }),
     chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).catch(() => {}); }),
     chassis.on("worktree.conflict", (payload) => { void engine.handleWorktreeConflict(payload).catch(() => {}); }),
     chassis.on("qa.reviewed", (payload) => { void engine.handleQaReviewed(payload).catch(() => {}); }),
     chassis.on("question.resolved", (payload) => { void engine.handleQuestionResolved(payload).catch(() => {}); }),
     chassis.on("agent.sync", (payload) => { void engine.handleAgentSync(payload).catch(() => {}); }),
+    chassis.on("remote.updated", () => { void engine.sync().catch(() => {}); }),
     chassis.on("ticket.intervene", (payload) => {
       const receipt = steerTicketIntervention(payload, {
         workerRoleId,

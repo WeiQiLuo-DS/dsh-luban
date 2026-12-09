@@ -5,7 +5,7 @@ import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrep
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { normalizeModel, type RoleModel, type SessionStateStore } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
-import { moveTicketToInProgress, updateTicketMeta } from "./tickets.ts";
+import { moveTicketToBacklog, moveTicketToInProgress, updateTicketMeta } from "./tickets.ts";
 import { messageOf } from "./util.ts";
 import type { OffPeakGateHook, ReviewTicket, SessionFailure, SessionRecord, SyncResult } from "./types.ts";
 
@@ -33,12 +33,7 @@ export interface DispatchContext {
 export function notifyCoordinator(ctx: DispatchContext, ticketId: string, summary: string): void {
   try {
     ctx.timeline.append({
-      kind: "sync",
-      topic: ticketId,
-      actor: "session-orchestrator",
-      to: "coordinator",
-      summary,
-      data: { ticketId },
+      kind: "sync", topic: ticketId, actor: "session-orchestrator", to: "coordinator", summary, data: { ticketId },
     });
   } catch { /* isolated */ }
 }
@@ -46,6 +41,45 @@ export function notifyCoordinator(ctx: DispatchContext, ticketId: string, summar
 export function recordErr(ctx: DispatchContext, result: SyncResult, failure: SessionFailure): void {
   result.failed.push(failure);
   ctx.recordFailure(failure);
+}
+
+async function deliverAndRollbackOnFailure(
+  ticket: ReviewTicket,
+  driver: AgentRuntimeDriver,
+  driverId: string,
+  roleId: string,
+  sessionId: string,
+  prepared: { workDir: string; cleanup?: () => Promise<void> },
+  ctx: DispatchContext,
+  result: SyncResult,
+): Promise<boolean> {
+  const deliveredTicket: ReviewTicket = {
+    ...ticket,
+    ticketPath: relative(ctx.workspaceDir, join(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
+    workDir: prepared.workDir,
+  };
+  let notifyFailure: SessionFailure | undefined;
+  try {
+    notifyFailure = await notifyTickets(
+      driver, driverId, roleId, sessionId, [deliveredTicket], ctx.spawnTimeoutMs, "steer", "worker",
+    );
+  } catch (error) {
+    notifyFailure = { roleId, phase: "notify", driverId, sessionId, message: messageOf(error) };
+  }
+  if (!notifyFailure) return true;
+  moveTicketToBacklog(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
+  updateTicketMeta(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId, {
+    slotId: undefined,
+    workerSessionId: undefined,
+    workDir: undefined,
+    branch: undefined,
+    isolationDriver: undefined,
+  });
+  ctx.store.updateSession(sessionId, { status: "idle", activeTicketId: undefined });
+  ctx.save();
+  await prepared.cleanup?.().catch(() => {});
+  recordErr(ctx, result, { ...notifyFailure, ticketId: ticket.ticketId });
+  return false;
 }
 
 async function reuseWorkerSlot(
@@ -77,6 +111,24 @@ async function reuseWorkerSlot(
     return;
   }
 
+  if (ctx.maxConcurrentWorkers > 0 && ctx.store.busyWorkers().length >= ctx.maxConcurrentWorkers) {
+    (result.queued ??= []).push(ticket.ticketId);
+    return;
+  }
+  let available = false;
+  try {
+    available = await Promise.resolve(driver.isAvailable());
+  } catch (error) {
+    recordErr(ctx, result, { roleId: role.id, phase: "available", message: messageOf(error), driverId, ticketId: ticket.ticketId });
+    return;
+  }
+  if (!available) {
+    recordErr(ctx, result, {
+      roleId: role.id, phase: "available", message: `运行时驱动 "${driverId}" 当前不可用（角色 ${role.id}）`, driverId, ticketId: ticket.ticketId,
+    });
+    return;
+  }
+
   let prepared: { workDir: string; driverId: string; branch?: string; cleanup?: () => Promise<void> };
   try {
     prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), prior.binding.slotDir);
@@ -103,28 +155,8 @@ async function reuseWorkerSlot(
   });
   ctx.save();
 
-  const deliveredTicket: ReviewTicket = {
-    ...ticket,
-    ticketPath: relative(ctx.workspaceDir, join(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
-    workDir: prepared.workDir,
-  };
-  const failure = await notifyTickets(
-    driver,
-    driverId,
-    role.id,
-    prior.sessionId,
-    [deliveredTicket],
-    ctx.spawnTimeoutMs,
-    "steer",
-    "worker",
-  );
-  if (failure) {
-    ctx.store.updateSession(prior.sessionId, { status: "idle", activeTicketId: undefined });
-    ctx.save();
-    recordErr(ctx, result, { ...failure, ticketId: ticket.ticketId });
-    return;
-  }
-  result.notified.push(ticket.ticketId);
+  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, role.id, prior.sessionId, prepared, ctx, result);
+  if (ok) result.notified.push(ticket.ticketId);
 }
 
 export async function dispatchBacklogTicket(
@@ -132,32 +164,22 @@ export async function dispatchBacklogTicket(
   ctx: DispatchContext,
   result: SyncResult,
 ): Promise<void> {
-  if (ticket.held) {
-    (result.held ??= []).push(ticket.ticketId);
-    return;
-  }
+  if (ticket.held) { (result.held ??= []).push(ticket.ticketId); return; }
   const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync(join(ctx.ticketsRoot, "done", dep)));
-  if (unmet.length > 0) {
-    (result.waiting ??= []).push(ticket.ticketId);
-    return;
-  }
+  if (unmet.length > 0) { (result.waiting ??= []).push(ticket.ticketId); return; }
+
   const roleId = ticket.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
-  if ("failure" in target) {
-    recordErr(ctx, result, { ...target.failure, ticketId: ticket.ticketId });
-    return;
-  }
+  if ("failure" in target) { recordErr(ctx, result, { ...target.failure, ticketId: ticket.ticketId }); return; }
   const { role, driver, driverId } = target;
   const effectiveModel = normalizeModel(role.runtime.model) ?? ctx.hostModel?.();
-  const gateCheck = ctx.offpeakGate?.checkTicket(ticket, effectiveModel);
-  if (gateCheck?.deferred) {
-    (result.deferredOffpeak ??= []).push(ticket.ticketId);
-    return;
-  }
+  const gateCheck = ctx.offpeakGate?.checkTicket(ticket, effectiveModel, roleId);
+  if (gateCheck?.deferred) { (result.deferredOffpeak ??= []).push(ticket.ticketId); return; }
+
   const reuseFrom = ticket.reuseFrom?.trim();
   if (reuseFrom) {
     const prior = reuseFrom === "last"
-      ? (ctx.store.findLastCompletedWorker(roleId) ?? ctx.store.findLastCompletedWorker())
+      ? ctx.store.findLastCompletedWorker(roleId)
       : ctx.store.findWorkerByTicket(reuseFrom);
     if (!prior) {
       if (reuseFrom !== "last") {
@@ -166,6 +188,11 @@ export async function dispatchBacklogTicket(
         notifyCoordinator(ctx, ticket.ticketId, msg);
         return;
       }
+    } else if (prior.binding.roleId !== roleId) {
+      const msg = `前序工单 "${reuseFrom}" 绑定角色为 "${prior.binding.roleId}"，与 "${roleId}" 不匹配，禁止跨角色复用`;
+      recordErr(ctx, result, { roleId, phase: "bind", message: msg, ticketId: ticket.ticketId });
+      notifyCoordinator(ctx, ticket.ticketId, msg);
+      return;
     } else {
       await reuseWorkerSlot(ticket, role, driver, driverId, prior, ctx, result);
       return;
@@ -186,11 +213,7 @@ export async function dispatchBacklogTicket(
   }
   if (!available) {
     recordErr(ctx, result, {
-      roleId,
-      phase: "available",
-      message: `运行时驱动 "${driverId}" 当前不可用（角色 ${roleId}）`,
-      driverId,
-      ticketId: ticket.ticketId,
+      roleId, phase: "available", message: `运行时驱动 "${driverId}" 当前不可用（角色 ${roleId}）`, driverId, ticketId: ticket.ticketId,
     });
     return;
   }
@@ -225,10 +248,7 @@ export async function dispatchBacklogTicket(
     },
   });
   for (const failure of outcome.failures) recordErr(ctx, result, { ...failure, ticketId: ticket.ticketId });
-  if (!outcome.record) {
-    await prepared.cleanup?.().catch(() => {});
-    return;
-  }
+  if (!outcome.record) { await prepared.cleanup?.().catch(() => {}); return; }
 
   if (outcome.created) ctx.announceSpawn(outcome.record, `slot:${slotId}`);
   result.spawned.push(outcome.record);
@@ -242,26 +262,6 @@ export async function dispatchBacklogTicket(
   });
   moveTicketToInProgress(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
 
-  const deliveredTicket: ReviewTicket = {
-    ...ticket,
-    ticketPath: relative(ctx.workspaceDir, join(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
-    workDir: prepared.workDir,
-  };
-  const notifyFailure = await notifyTickets(
-    driver,
-    driverId,
-    roleId,
-    outcome.record.sessionId,
-    [deliveredTicket],
-    ctx.spawnTimeoutMs,
-    "steer",
-    "worker",
-  );
-  if (notifyFailure) {
-    ctx.store.updateSession(outcome.record.sessionId, { status: "idle", activeTicketId: undefined });
-    ctx.save();
-    recordErr(ctx, result, { ...notifyFailure, ticketId: ticket.ticketId });
-    return;
-  }
-  result.notified.push(ticket.ticketId);
+  const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, outcome.record.sessionId, prepared, ctx, result);
+  if (ok) result.notified.push(ticket.ticketId);
 }

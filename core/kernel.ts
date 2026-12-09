@@ -66,6 +66,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     signal,
     timeline,
     registerPanel: (p) => panels.set(p.id, p),
+    unregisterPanel: (panelId) => { panels.delete(panelId); },
     registerRole: (r) => roles.set(r.id, r),
     unregisterRole: (roleId) => { roles.delete(roleId); },
     registerRuntime: (d) => runtimes.set(d.id, d),
@@ -76,12 +77,17 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     contributeState: (key, fn) => {
       if (key.trim() && typeof fn === "function") stateContributors.set(key.trim(), fn);
     },
+    uncontributeState: (key) => { stateContributors.delete(key.trim()); },
     getStateContributions: () => Object.fromEntries(stateContributors.entries()),
     registerRoute: (suffix, handler, opts) => {
       const clean = suffix.startsWith("/") ? suffix : `/${suffix}`;
       if (clean.length > 1 && typeof handler === "function") {
         routes.set(clean, { handler, ...(opts?.kind ? { kind: opts.kind } : {}) });
       }
+    },
+    unregisterRoute: (suffix) => {
+      const clean = suffix.startsWith("/") ? suffix : `/${suffix}`;
+      routes.delete(clean);
     },
     getRoutes: (): RegisteredRoute[] =>
       [...routes.entries()].map(([suffix, entry]) => ({ suffix, handler: entry.handler, ...(entry.kind ? { kind: entry.kind } : {}) })),
@@ -172,19 +178,75 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     reports.push({ ...meta, status: "active" });
   }
 
+  const inferActorCategory = (actor?: string): "coordinator" | "worker" | "qa" | "" => {
+    const clean = typeof actor === "string" ? actor.trim().replace(/^@+/, "").toLowerCase() : "";
+    if (!clean) return "";
+    if (clean === "coordinator" || clean.startsWith("coordinator")) return "coordinator";
+    if (clean === "worker" || clean.startsWith("worker")) return "worker";
+    if (clean === "qa" || clean.startsWith("qa")) return "qa";
+    return "";
+  };
+
+  const resolveEffectiveRoleTools = (roleId: string): { allow?: string[]; deny?: string[] } => {
+    const chain: RoleProvider[] = [];
+    const seen = new Set<string>();
+    let cur: RoleProvider | undefined = roles.get(roleId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.extends ? roles.get(cur.extends) : undefined;
+    }
+    const allowSet = new Set<string>();
+    const denySet = new Set<string>();
+    let hasAllow = false;
+    for (const item of chain) {
+      if (item.tools?.allow) {
+        hasAllow = true;
+        for (const t of item.tools.allow) allowSet.add(t);
+      }
+      if (item.tools?.deny) {
+        for (const t of item.tools.deny) denySet.add(t);
+      }
+    }
+    return { ...(hasAllow ? { allow: [...allowSet] } : {}), ...(denySet.size > 0 ? { deny: [...denySet] } : {}) };
+  };
+
   return {
     async handleTool(name, args, callCtx) {
       const tool = tools.get(name);
       if (!tool) throw new Error(`Unknown workbench tool: ${name}`);
-      const role = callCtx?.role;
-      if (role === "coordinator" || role === "worker" || role === "qa") {
-        if (!tool.roles.includes(role)) {
-          throw new Error(`Tool "${name}" is not available to role "${role}"`);
+      const hasExplicitRole = Boolean(callCtx && (callCtx.role !== undefined || callCtx.roleId !== undefined));
+      const rawRole = typeof callCtx?.role === "string" ? callCtx.role.trim() : "";
+      const rawRoleId = typeof callCtx?.roleId === "string" ? callCtx.roleId.trim() : "";
+      const resolved = roles.get(rawRoleId || rawRole);
+      const category =
+        resolved?.category ??
+        (rawRole === "coordinator" || rawRole === "worker" || rawRole === "qa"
+          ? rawRole
+          : rawRole.startsWith("worker.")
+            ? "worker"
+            : rawRole.startsWith("qa.")
+              ? "qa"
+              : rawRole.startsWith("coordinator.")
+                ? "coordinator"
+                : !hasExplicitRole
+                  ? inferActorCategory(callCtx?.actor)
+                  : "");
+      if (hasExplicitRole) {
+        if (tool.roles.length > 0 && (!category || !tool.roles.includes(category as "coordinator" | "worker" | "qa"))) {
+          throw new Error(`Tool "${name}" is not available to role "${rawRole || rawRoleId || "unbound"}"`);
+        }
+        if (resolved) {
+          const policy = resolveEffectiveRoleTools(resolved.id);
+          if (policy.deny?.includes(name) || (policy.allow && !policy.allow.includes(name))) {
+            throw new Error(`Tool "${name}" is confined out of role "${resolved.id}"`);
+          }
         }
       }
       return tool.execute(args, {
         actor: callCtx?.actor,
-        role: callCtx?.role,
+        role: category || callCtx?.role,
+        ...(rawRoleId || resolved?.id ? { roleId: rawRoleId || resolved?.id } : {}),
         sessionId: callCtx?.sessionId,
         cwd: callCtx?.cwd,
         workspaceDir: opts.workspaceDir,
@@ -195,6 +257,14 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     async dispose() {
       if (!opts.signal && !ownController.signal.aborted) ownController.abort();
       listeners.clear();
+      tools.clear();
+      panels.clear();
+      roles.clear();
+      runtimes.clear();
+      isolations.clear();
+      knowledge.clear();
+      stateContributors.clear();
+      routes.clear();
     },
   };
 }

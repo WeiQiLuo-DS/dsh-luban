@@ -130,7 +130,7 @@ function ticketMiniWindow(state) {
     }
     : Object.assign(
       { left: pos.x + "px", top: pos.y + "px", zIndex: 930 },
-      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null,
+      mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null
     );
 
   return h("div", {

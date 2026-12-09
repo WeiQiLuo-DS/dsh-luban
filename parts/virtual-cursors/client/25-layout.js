@@ -129,8 +129,8 @@ function applySurface(payload) {
     seen[raw.panelId] = true;
     var prev = cur.panels[raw.panelId];
     if (prev) {
-      panels[raw.panelId] = Object.assign({}, prev, { pinned: raw.pinned === true });
-      if (prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
+      panels[raw.panelId] = Object.assign({}, prev, { pinned: Boolean(prev.pinned || raw.pinned === true) });
+      if (!nextActive && prev.docked !== false && !prev.maximized) nextActive = raw.panelId;
     } else if (panelSpec(raw.panelId)) {
       var zAlloc = nextPanelZ(panels, zTop);
       panels = zAlloc.panels;
@@ -143,7 +143,7 @@ function applySurface(payload) {
         origin: "server",
         maximized: false,
         prevRect: null,
-        docked: wantDock,
+        docked: wantDock
       };
       if (wantDock) { nextActive = raw.panelId; hasNewDocked = true; }
     }
@@ -158,6 +158,7 @@ function applySurface(payload) {
   var patch = { panels: panels, zTop: zTop, activeDockId: nextActive || null };
   if (hasNewDocked) patch.dockCollapsed = false;
   store.set(patch);
+  if (typeof applySurfaceFocus === "function") applySurfaceFocus(payload);
 }
 
 /** Any manual drag/resize undocks and drops the maximized flag: the user is taking the rect back. */

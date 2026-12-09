@@ -104,3 +104,32 @@ export function executeSilentRestart(input: SilentRestartInput): SilentRestartOu
     };
   }
 }
+
+export function writeDryRunPreview(opts: {
+  plan: LaunchPlan;
+  homeDir: string;
+  workspaceDir: string;
+  coordinatorSessionId: string | null;
+  enableParts: string[];
+  now: number;
+  previewPath: string;
+}): Record<string, unknown> {
+  const handoff = buildHandoff({
+    runId: `hr-preview-${opts.now}`,
+    workspaceDir: opts.workspaceDir,
+    coordinatorSessionId: opts.coordinatorSessionId,
+    enableParts: opts.enableParts,
+    requestedAt: new Date(opts.now).toISOString(),
+    oldPid: opts.plan.pid,
+    planPath: launchPlanPath(opts.homeDir),
+  });
+  const payload = {
+    dryRun: true,
+    wouldKillPid: opts.plan.pid,
+    plan: opts.plan,
+    handoff,
+    spawnCommand: spawnCommand(opts.plan, handoffPath(opts.homeDir), launchPlanPath(opts.homeDir)),
+    at: new Date(opts.now).toISOString(),
+  };
+  return payload;
+}

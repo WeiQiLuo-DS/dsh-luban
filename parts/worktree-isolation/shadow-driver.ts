@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -43,11 +43,11 @@ function isProtectedWorkbenchPath(relPath: string): boolean {
 
 async function collectFiles(root: string, rel = "", out = new Map<string, string>()): Promise<Map<string, string>> {
   for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
-    if (shouldSkip(entry.name)) continue;
+    if (shouldSkip(entry.name) || entry.isSymbolicLink()) continue;
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (isProtectedWorkbenchPath(relPath)) continue;
     if (entry.isDirectory()) await collectFiles(root, relPath, out);
-    else out.set(relPath, join(root, relPath));
+    else if (entry.isFile()) out.set(relPath, join(root, relPath));
   }
   return out;
 }
@@ -196,6 +196,11 @@ export function createShadowDirDriver(): ShadowDriverInternal {
           filter: (src) => {
             const rel = relative(workspaceDir, src).replaceAll("\\", "/");
             if (rel === "") return true;
+            try {
+              if (lstatSync(src).isSymbolicLink()) return false;
+            } catch {
+              return false;
+            }
             if (rel.split("/").some(shouldSkip)) return false;
             return !isProtectedWorkbenchPath(rel);
           },

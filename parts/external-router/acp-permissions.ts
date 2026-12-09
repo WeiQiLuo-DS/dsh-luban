@@ -50,8 +50,13 @@ export function pickOptionId(
 function extractCommandText(toolCall: Record<string, unknown>): string {
   const args = (toolCall.args ?? toolCall.rawInput ?? {}) as Record<string, unknown>;
   const parts: string[] = [];
-  for (const k of ["command", "CommandLine", "cmd", "script", "code"]) {
+  for (const k of ["command", "CommandLine", "commandLine", "shell_command", "cmd", "script", "code"]) {
     if (typeof args[k] === "string") parts.push(args[k] as string);
+  }
+  for (const k of ["args", "argv"]) {
+    const val = args[k];
+    if (Array.isArray(val)) parts.push(val.map((v) => String(v ?? "")).join(" "));
+    else if (typeof val === "string") parts.push(val);
   }
   if (typeof toolCall.title === "string") parts.push(toolCall.title);
   return parts.join(" ");
@@ -116,12 +121,14 @@ export async function evaluateAcpPermission(
   const options = Array.isArray(params.options)
     ? (params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
     : [];
+  const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
   const name = String(toolCall.name ?? toolCall.title ?? "tool");
   const callId = String(toolCall.toolCallId ?? "acp-perm");
   const cmdText = extractCommandText(toolCall);
   const isKill = isProcessKillCommand(cmdText);
-  const isWbMcp = name.startsWith("mcp_dsh-workbench-v2_") || name.includes("dsh-workbench-v2");
+  const isWbMcp = toolName.startsWith("mcp_dsh-workbench-v2_");
   const isSafeRead = SAFE_AUTO_TOOLS.has(name) || toolCall.kind === "read" || toolCall.kind === "search";
+  const isCoordinator = opts?.role === "coordinator" || Boolean(opts?.role?.startsWith("coordinator."));
 
   let allow = false;
   let blockedReason: string | undefined;
@@ -145,7 +152,7 @@ export async function evaluateAcpPermission(
     }
   } else if (isWbMcp) {
     allow = true;
-  } else if (opts?.role === "coordinator" && isCoordinatorBlockedWrite(toolCall, name, opts.workspaceDir)) {
+  } else if (isCoordinator && isCoordinatorBlockedWrite(toolCall, name, opts?.workspaceDir)) {
     allow = false;
     blockedReason = "主控（Coordinator）禁止直接修改项目源码，请改用 wb_ticket 派发给 Worker 执行";
   } else if (isSafeRead) {
@@ -160,7 +167,7 @@ export async function evaluateAcpPermission(
       isDangerous: false,
       signal,
     }).catch(() => "unavailable" as const);
-    if (opts?.role === "coordinator") {
+    if (isCoordinator) {
       allow = decision === "approved";
       if (!allow) {
         blockedReason = "主控（Coordinator）禁止未经人类批准直接执行本机命令，请改用 wb_ticket 派发给 Worker 执行";
@@ -168,7 +175,7 @@ export async function evaluateAcpPermission(
     } else {
       allow = decision === "approved" || decision === "unavailable" || decision === "policy-never";
     }
-  } else if (opts?.role === "coordinator") {
+  } else if (isCoordinator) {
     allow = false;
     blockedReason = "主控（Coordinator）禁止未经人类批准直接执行本机命令，请改用 wb_ticket 派发给 Worker 执行";
   } else {

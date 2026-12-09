@@ -84,20 +84,26 @@ function buildFleetModel(state, panelRect) {
   var doneList = tickets.filter(function (t) { return columnOf(t) === "done"; });
   var ordered = inProg.concat(inRev).concat(tickets.filter(function (t) { return columnOf(t) === "backlog"; })).concat(doneList);
 
+  var rolesById = {};
+  roles.forEach(function (r) { if (r && r.id) rolesById[r.id] = r; });
+
   var midSpecs = [];
   if (ordered.length > 0) {
-    ordered.slice(0, 3).forEach(function (t) {
+    ordered.slice(0, 5).forEach(function (t) {
       var col = columnOf(t);
+      var role = rolesById[t.roleId];
       var hasCur = !!liveCursorForTicket(state, t.ticketId);
+      var skipQa = Boolean(t.skipQa || (role && role.skipQa === true));
       midSpecs.push({
         id: "tk-" + t.ticketId,
         ticketId: t.ticketId,
-        icon: col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️",
+        icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"),
         label: t.ticketId,
         sub: trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
-        color: /qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff",
+        color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
         active: col === "inProgress" || hasCur || !!state.fleetRehearsing,
         rework: Number(t.reworkCount || 0) > 0,
+        skipQa: skipQa
       });
     });
   } else {
@@ -106,9 +112,10 @@ function buildFleetModel(state, panelRect) {
       workerRoles = [
         { id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" },
         { id: "worker.research", name: "科研分析", icon: "🔬", color: "#14c9c9" },
+        { id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true }
       ];
     }
-    workerRoles.slice(0, 3).forEach(function (r) {
+    workerRoles.slice(0, 5).forEach(function (r) {
       midSpecs.push({
         id: "role-" + r.id,
         icon: r.icon || "⚒️",
@@ -117,65 +124,79 @@ function buildFleetModel(state, panelRect) {
         color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff",
         active: !!workerCur || !!state.fleetRehearsing,
         rework: false,
+        skipQa: r.skipQa === true
       });
     });
   }
 
   var nw = wide ? clamp(Math.round(cw * 0.14), 152, 204) : clamp(Math.floor((cw - 48) / 2), 128, 166);
   var nh = wide ? 52 : 44;
-  var ch = wide ? clamp(Math.round(panelH * 0.34), 220, 276) : Math.max(204, 102 + (midSpecs.length - 1) * 62 + 34);
+  var baseWideH = clamp(Math.round(panelH * 0.34), 220, 276);
+  var ch = wide
+    ? (midSpecs.length > 3 ? Math.max(baseWideH, 54 + midSpecs.length * 56) : baseWideH)
+    : Math.max(204, 102 + (midSpecs.length - 1) * 62 + 34);
   var cy = Math.round(ch / 2);
   var padX = wide ? Math.max(18, Math.round(cw * 0.032)) : 10;
   var lx = Math.round(padX + nw / 2);
   var rx = Math.round(cw - padX - nw / 2);
 
+  var rc = state.remoteCommander || {};
+  var mob = rc.mobileDevice;
+  var humanSub = mob && mob.online
+    ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap)
+    : (rc.enabled ? "桥接在线" : "桌面指令");
   var human = {
     id: "human", x: lx, y: wide ? cy : 32, w: nw, h: nh, icon: "📱", label: "人类/远控",
-    sub: state.remoteCommander && state.remoteCommander.enabled ? "桥接在线" : "桌面指令",
-    color: "#38bdf8", active: !!state.fleetRehearsing || events.length > 0,
+    sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online))
   };
   var coord = {
     id: "coord", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : 32, w: nw, h: nh, icon: "🧭", label: "主控编排",
     sub: modelTag(roleModels.coordinator, subCap) || "Coordinator",
-    color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing),
+    color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing)
   };
   var qa = {
     id: "qa", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA",
     sub: modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票"),
-    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing),
+    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing)
   };
   var ship = {
     id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入",
     sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"),
-    color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing),
+    color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing)
   };
 
   var nodes = [human, coord, qa, ship];
   var workerNodes = [];
-  var wideYs = midSpecs.length === 1 ? [cy]
-    : midSpecs.length === 2 ? [Math.max(40, cy - 46), Math.min(ch - 40, cy + 46)]
-    : [Math.max(34, cy - 68), cy, Math.min(ch - 34, cy + 68)];
-  for (var i = 0; i < midSpecs.length; i += 1) {
+  var count = midSpecs.length;
+  var maxSpan = Math.max(0, ch - 68);
+  var span = count > 1 ? Math.min(maxSpan, (count - 1) * 68) : 0;
+  var y0 = Math.round(cy - span / 2);
+  var stepY = count > 1 ? span / (count - 1) : 0;
+  for (var i = 0; i < count; i += 1) {
     var ms = midSpecs[i];
     var wn = {
-      id: ms.id, ticketId: ms.ticketId,
+      id: ms.id, ticketId: ms.ticketId, skipQa: ms.skipQa,
       x: wide ? Math.round(cw * 0.635) : lx,
-      y: wide ? wideYs[i] : (102 + i * 62),
-      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework,
+      y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : (102 + i * 62),
+      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework
     };
     nodes.push(wn);
     workerNodes.push(wn);
   }
 
   var edges = [
-    { id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" },
+    { id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }
   ];
   for (var j = 0; j < workerNodes.length; j += 1) {
     var wnode = workerNodes[j];
     edges.push({ id: "e-cw-" + wnode.id, from: coord, to: wnode, kind: "coord-worker", color: "#3370ff", active: !!(wnode.active || coordCur), tag: wide && j === 0 ? "拆单派发" : "" });
-    edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
-    if (wnode.rework) {
-      edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
+    if (wnode.skipQa) {
+      edges.push({ id: "e-ws-" + wnode.id, from: wnode, to: ship, kind: "worker-ship", color: wnode.color, active: !!(wnode.active || ship.active), tag: wide ? "免QA直结" : "" });
+    } else {
+      edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
+      if (wnode.rework) {
+        edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
+      }
     }
   }
   edges.push({ id: "e-qs", from: qa, to: ship, kind: "qa-ship", color: "#10b981", active: !!(ship.active || qaCur), tag: wide ? "合入" : "" });
@@ -294,7 +315,7 @@ function fleetStreamBody(state, panelRect) {
         return h("div", { key: ev.id || i, className: "wb-event wb-signal-row" },
           h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.at)),
           h("span", { className: "wb-signal-actor" }, ev.actor || "系统"),
-          h("span", null, ev.summary || ev.event));
+          h("span", null, typeof humanizeEventText === "function" ? humanizeEventText(ev) : (ev.summary || ev.event)));
       }))
       : emptyState("⚡", "等待编队信号脉冲", "主控派单、多代理并发或点击上方「✨ 演练流转」，光流与星图会实时动起来。"));
 }

@@ -263,6 +263,7 @@
       coordinator: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
       "worker.dev": { provider: "deepseek-account", model: "deepseek-flash" },
       "worker.research": { provider: "deepseek-account", model: "deepseek-flash" },
+      "worker.errand": { provider: "deepseek-account", model: "deepseek-flash" },
       "qa.blackbox": { provider: "external-agy", model: "gemini-4-carbon-high" }
     },
     availableModelGroups: [
@@ -284,10 +285,11 @@
       }
     ],
     roles: [
-      { id: "coordinator", name: "主控编排", category: "coordinator", builtin: true },
-      { id: "worker.dev", name: "开发执行", category: "worker", color: "#7b61ff", builtin: true },
-      { id: "worker.research", name: "科研分析", category: "worker", color: "#14c9c9", builtin: true },
-      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", color: "#ff7d00", builtin: true }
+      { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff", builtin: true },
+      { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff", builtin: true },
+      { id: "worker.research", name: "科研分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
+      { id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true, builtin: true },
+      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true }
     ],
     blueprint: {
       version: 2,
@@ -308,13 +310,16 @@
     tickets: {
       columns: {
         backlog: [],
-        inProgress: [{ ticketId: "T-0001", nodeId: "sec-1", title: "实现分块 CSV 解析与类型校验器", roleId: "worker.dev", column: "inProgress" }],
+        inProgress: [
+          { ticketId: "T-0001", nodeId: "sec-1", title: "实现分块 CSV 解析与类型校验器", roleId: "worker.dev", column: "inProgress" },
+          { ticketId: "T-0004", nodeId: "sec-2", title: "调研竞品导出参数与字段映射（免QA直结）", roleId: "worker.errand", skipQa: true, column: "inProgress" }
+        ],
         inReview: [{ ticketId: "T-0002", nodeId: "sec-2", title: "生成统计汇总表与趋势图脚本", roleId: "worker.research", column: "inReview" }],
         done: [{ ticketId: "T-0003", nodeId: "sec-3", title: "CLI 参数解析与边界报错黑盒验收", roleId: "qa.blackbox", column: "done" }]
       },
       nodeProgress: {
         "sec-1": { done: 0, total: 1 },
-        "sec-2": { done: 0, total: 1 },
+        "sec-2": { done: 0, total: 2 },
         "sec-3": { done: 1, total: 1 }
       }
     },
@@ -332,25 +337,58 @@
       { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }
     ],
     parts: [
-      { id: "worktree-isolation", name: "多路隔离沙盒", enabled: true },
-      { id: "python-runtime", name: "常驻 Python", enabled: true },
-      { id: "knowledge-vault", name: "纯文本知识库", enabled: true },
-      { id: "temporal-pulse", name: "跨代理脉冲", enabled: true },
-      { id: "role-confinement", name: "物理能力封闭", enabled: true },
-      { id: "blueprint-board", name: "蓝图与四列看板", enabled: true },
-      { id: "blackbox-qa", name: "黑盒 QA 验收", enabled: true },
-      { id: "session-orchestrator", name: "并发与转生调度", enabled: true },
-      { id: "dropin-parts", name: "单文件热收录", enabled: true },
-      { id: "execution-guard", name: "防误杀与源码防火墙", enabled: true },
-      { id: "overlay-drawer", name: "停靠坞避让底座", enabled: true },
-      { id: "virtual-cursors", name: "全息光标与星图", enabled: true },
-      { id: "external-router", name: "外部 ACP 路由槽", enabled: true },
-      { id: "client-bridge", name: "跨端大脑触手", enabled: true },
-      { id: "host-reloader", name: "0.1s 无感热换芯", enabled: true },
-      { id: "remote-commander", name: "手机遥控网关", enabled: true }
+      { id: "worktree-isolation", name: "多路隔离沙盒", status: "active" },
+      { id: "python-runtime", name: "常驻 Python", status: "active" },
+      { id: "knowledge-vault", name: "纯文本知识库", status: "active" },
+      { id: "temporal-pulse", name: "跨代理脉冲", status: "active" },
+      { id: "role-confinement", name: "物理能力封闭", status: "active" },
+      { id: "blueprint-board", name: "蓝图与四列看板", status: "active" },
+      { id: "blackbox-qa", name: "黑盒 QA 验收", status: "active" },
+      { id: "session-orchestrator", name: "并发与转生调度", status: "active" },
+      { id: "dropin-parts", name: "单文件热收录", status: "active" },
+      { id: "execution-guard", name: "防误杀与源码防火墙", status: "active" },
+      { id: "overlay-drawer", name: "停靠坞避让底座", status: "active" },
+      { id: "virtual-cursors", name: "全息光标与星图", status: "active" },
+      { id: "external-router", name: "外部 ACP 路由槽", status: "active" },
+      { id: "client-bridge", name: "跨端大脑触手", status: "active" },
+      { id: "host-reloader", name: "0.1s 无感热换芯", status: "active" },
+      { id: "remote-commander", name: "手机遥控网关", status: "active" }
     ],
     clientBridge: { targets: [], wakePrompt: "" },
-    remoteCommander: { tokenMasked: "demo-preview-only", pendingQuestions: 0 }
+    remoteCommander: {
+      contractVersion: 2,
+      enabled: true,
+      paused: false,
+      imAvailable: false,
+      targets: [],
+      webhookUrl: "",
+      hasWebhookSecret: false,
+      notify: { questions: true, qaReviews: true, alerts: true, restart: true },
+      hasToken: true,
+      tokenHint: "demo-preview-only",
+      lanPort: 18920,
+      lanListening: true,
+      errandRoleId: "worker.errand",
+      candidateUrls: ["http://192.168.1.100:18920", "http://127.0.0.1:18920"],
+      latestSeq: 3,
+      mobileDevice: {
+        online: true,
+        deviceId: "companion-demo-01",
+        deviceName: "移动伴侣客户端 (演示)",
+        capabilities: ["bg_open", "bg_snapshot", "bg_act_batch"],
+        guardState: "normal",
+        lastSeenAt: nowIso
+      },
+      pendingMobileActions: [],
+      recentDeliveries: [],
+      feishuActiveBots: [],
+      commandEndpoint: "/api/workbench-v2/remote/command",
+      mobileUiUrl: "/api/workbench-v2/remote/ui",
+      guideEndpoint: "/api/workbench-v2/remote/guide",
+      globalPartsDir: "~/.workbench/parts",
+      quickExamples: ["进度", "1", "暂停"],
+      updatedAt: nowIso
+    }
   };
 
   var ticketDetails = {
@@ -374,6 +412,13 @@
       reviewMd: "## 黑盒验收报告 · PASS\n\n- 实测缺失 `--input` 参数：清晰提示用法并以退出码 2 结束。\n- 实测不存在路径：未吐原生堆栈，返回可读中文提示。\n- 对照蓝图 1.3：核心路径全部走通，无功能降级。",
       liveFeed: [],
       timeline: [{ id: "t3", recordedAt: nowIso, actor: "qa.blackbox", summary: "黑盒验收通过，安全合入 main" }]
+    },
+    "T-0004": {
+      ticketMd: "# T-0004 · 调研竞品导出参数与字段映射\n\n- 归属章节：1.2 汇总统计与图表导出\n- 分配角色：worker.errand（免QA直结）",
+      usageGuideMd: "## 外勤提纯结论\n\n- 已对比主流报表导出字段顺序与 CSV BOM 兼容参数。",
+      reviewMd: "（外勤轻骑单，免 QA 环节直接结单）",
+      liveFeed: [{ at: nowIso, tool: "wb_mobile", summary: "正在整理跨端移动伴侣采集结果", phase: "execution" }],
+      timeline: [{ id: "t4", recordedAt: nowIso, actor: "worker.errand", summary: "派发外勤轻骑工单 T-0004" }]
     }
   };
 
@@ -396,7 +441,7 @@
     if (u.indexOf("/api/workbench-v2/state") >= 0) return okJson(mockState);
     if (u.indexOf("/api/workbench-v2/parts/toggle") >= 0) {
       mockState.parts = mockState.parts.map(function (p) {
-        return p.id === body.partId ? Object.assign({}, p, { enabled: !!body.enabled }) : p;
+        return p.id === body.partId ? Object.assign({}, p, { status: body.enabled ? "active" : "disabled" }) : p;
       });
       return okJson({ ok: true, parts: mockState.parts });
     }
@@ -416,19 +461,65 @@
     if (u.indexOf("/api/workbench-v2/ticket") >= 0) {
       var m = /[?&]ticketId=([^&#]+)/.exec(u);
       var tid = m ? decodeURIComponent(m[1]) : "T-0001";
-      return okJson(ticketDetails[tid] || ticketDetails["T-0001"]);
+      var td = ticketDetails[tid] || ticketDetails["T-0001"];
+      return okJson(Object.assign({ ticketId: tid, column: "in-progress", meta: {} }, td));
+    }
+    if (u.indexOf("/api/workbench-v2/remote/discover") >= 0) {
+      return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：无线移动伴侣网关已在线"] });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/config") >= 0) {
+      if (typeof body.enabled === "boolean") mockState.remoteCommander.enabled = body.enabled;
+      if (body.notify && typeof body.notify === "object") Object.assign(mockState.remoteCommander.notify, body.notify);
+      if (typeof body.webhookUrl === "string") mockState.remoteCommander.webhookUrl = body.webhookUrl;
+      if (typeof body.lanPort === "number") mockState.remoteCommander.lanPort = body.lanPort;
+      return okJson({ ok: true, state: mockState.remoteCommander });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/token") >= 0) {
+      return okJson({ ok: true, token: "demo-preview-token" });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/") >= 0) {
+      return okJson({ ok: true, mode: "local", reply: "演示环境已完成模拟操作", message: "演示环境已受理" });
     }
     if (u.indexOf("/api/workbench-v2/tool") >= 0) {
-      if (body.name === "wb_ticket" && body.args && body.args.action === "intervene") {
-        var target = ticketDetails[body.args.ticketId];
+      var args = body.args || {};
+      if (body.name === "wb_ticket" && args.action === "intervene") {
+        var target = ticketDetails[args.ticketId];
         if (target) {
-          target.ticketMd += "\n\n[" + (body.args.prefix || "用户追加") + "] " + (body.args.text || "");
+          target.ticketMd += "\n\n[" + (args.prefix || "用户追加") + "] " + (args.text || "");
         }
         return okJson({ ok: true, data: { delivered: true } });
       }
-      if (body.name === "wb_plan" && body.args && body.args.action === "annotate") {
-        var node = mockState.blueprint.nodes.find(function (n) { return n.id === body.args.nodeId; });
-        if (node) node.summary = (node.summary || "") + "\n[批注] " + (body.args.note || "");
+      if (body.name === "wb_plan") {
+        if (args.action === "annotate") {
+          var node = mockState.blueprint.nodes.find(function (n) { return n.id === args.nodeId; });
+          var noteText = String(args.text || args.note || "").trim();
+          if (node && noteText) {
+            node.notes = Array.isArray(node.notes) ? node.notes : [];
+            node.notes.push({ id: "n-" + Date.now(), author: "用户", text: noteText });
+          }
+          return okJson({ ok: true, data: { node: node || null } });
+        }
+        if (args.action === "adopt_draft") {
+          var dIdx = mockState.blueprint.scratchpad.findIndex(function (d) { return d.id === args.draftId; });
+          var draft = dIdx >= 0 ? mockState.blueprint.scratchpad.splice(dIdx, 1)[0] : null;
+          var adoptedNode = mockState.blueprint.nodes.find(function (n) { return n.id === args.nodeId; });
+          if (draft && args.mode === "new") {
+            adoptedNode = { id: "sec-" + (mockState.blueprint.nodes.length + 1), title: args.title || draft.topic || "新增章节", summary: draft.summary };
+            mockState.blueprint.nodes.push(adoptedNode);
+          } else if (draft && adoptedNode) {
+            if (args.mode === "note") {
+              adoptedNode.notes = Array.isArray(adoptedNode.notes) ? adoptedNode.notes : [];
+              adoptedNode.notes.push({ id: "n-" + Date.now(), author: "草稿收纳", text: draft.summary });
+            } else {
+              adoptedNode.summary = (adoptedNode.summary ? adoptedNode.summary + "\n" : "") + draft.summary;
+            }
+          }
+          return okJson({ ok: true, data: { node: adoptedNode || null } });
+        }
+        if (args.action === "discard_draft") {
+          mockState.blueprint.scratchpad = mockState.blueprint.scratchpad.filter(function (d) { return d.id !== args.draftId; });
+          return okJson({ ok: true, data: { discarded: true } });
+        }
       }
       return okJson({ ok: true, data: {} });
     }
@@ -506,24 +597,64 @@
         if (cur && !cur.maximized) int.toggleMaximizePanel("activity-stream");
       });
     }
+    var demoTimers = [];
+    function clearDemoTimers() {
+      while (demoTimers.length) clearTimeout(demoTimers.pop());
+    }
     if (btnDemo) {
       btnDemo.addEventListener("click", function () {
-        if (typeof int.runFleetDemo === "function") int.runFleetDemo();
-        var now = Date.now();
+        clearDemoTimers();
+        if (typeof int.stopFleetDemo === "function") int.stopFleetDemo();
+        setActiveTab("split");
+        int.closePanel("activity-stream");
+        int.openPanel("blueprint", { pinned: true });
+        int.openPanel("task-board", { pinned: true });
+        int.store.set({ dockSplit: window.innerWidth >= 768, activeDockId: "blueprint", fleetRehearsing: true });
+        var t0 = Date.now();
         int.store.set({
           cursors: {
             coordinator: {
               agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-              badgeNo: "#01", anchorId: "node:sec-2", nodeId: "sec-2", action: "wb_ticket", phase: "intent",
-              intent: "派发工单与巡检进度", click: true, seenAt: now
+              badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
+              intent: "同时聚焦 T-0001 拆解边界（扇形防叠）", click: true, seenAt: t0
             },
-            "qa.blackbox": {
-              agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-              badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_review", phase: "review",
-              intent: "实测产物并对照蓝图", click: true, seenAt: now
+            "worker.dev": {
+              agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
+              badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
+              intent: "隔离工位并行施工（半圆展开）", click: true, seenAt: t0
+            },
+            "worker.errand": {
+              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
+              badgeNo: "#04", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_mobile", phase: "execution",
+              intent: "协同核对字段规范（半圆展开）", click: true, seenAt: t0
             }
           }
         });
+        demoTimers.push(setTimeout(function () {
+          var t1 = Date.now();
+          int.store.set({
+            cursors: {
+              coordinator: {
+                agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
+                badgeNo: "#01", anchorId: "node:sec-2", nodeId: "sec-2", action: "wb_plan", phase: "intent",
+                intent: "巡检蓝图 1.2 并对齐图表标准", click: true, seenAt: t1
+              },
+              "worker.errand": {
+                agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
+                badgeNo: "#04", anchorId: "ticket:T-0004", ticketId: "T-0004", nodeId: "sec-2", action: "wb_mobile", phase: "execution",
+                intent: "操控移动副屏采回对比结论（免QA直结）", click: true, seenAt: t1
+              },
+              "qa.blackbox": {
+                agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+                badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_review", phase: "review",
+                intent: "实测产物并对照蓝图", click: true, seenAt: t1
+              }
+            }
+          });
+        }, 1450));
+        demoTimers.push(setTimeout(function () {
+          int.store.set({ fleetRehearsing: false });
+        }, 3200));
       });
     }
     if (btnAbout && modal) {

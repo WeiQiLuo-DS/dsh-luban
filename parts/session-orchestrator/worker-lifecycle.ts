@@ -1,5 +1,5 @@
 /** Worker rework remount, slot release + pendingQueue drain, and lazy QA review sync. */
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { assembleDreamContext } from "./dream-context.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
@@ -26,9 +26,27 @@ export async function handleTicketRework(
 ): Promise<void> {
   const located = locateTicketDir(ctx.ticketsRoot, ticketId);
   if (!located) return;
+  if (located.column === "done") {
+    const msg = `工单 ${ticketId} 已完成并归档在 done/，禁止直接返工`;
+    recordErr(ctx, result, { roleId: ctx.workerRoleId, phase: "bind", message: msg, ticketId });
+    notifyCoordinator(ctx, ticketId, msg);
+    return;
+  }
   const meta = readTicketMetaRecord(located.dir);
   const worker = ctx.store.findWorkerByTicket(ticketId);
   if (!worker) return;
+  if (worker.binding.status === "busy" && worker.binding.activeTicketId && worker.binding.activeTicketId !== ticketId) {
+    const queue = [...(worker.binding.pendingQueue ?? [])];
+    if (!queue.includes(ticketId)) {
+      queue.push(ticketId);
+      ctx.store.updateSession(worker.sessionId, { pendingQueue: queue });
+      ctx.save();
+    }
+    (result.queued ??= []).push(ticketId);
+    return;
+  }
+
+  rmSync(join(located.dir, "review.md"), { force: true });
 
   const roleId = worker.binding.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
@@ -88,6 +106,8 @@ export async function handleTicketRework(
     reworkTicketMessage(ticketId, reason, workDir),
   );
   if (failure) {
+    ctx.store.updateSession(worker.sessionId, { status: "idle", activeTicketId: undefined });
+    ctx.save();
     recordErr(ctx, result, { ...failure, ticketId });
     return;
   }
@@ -109,6 +129,7 @@ export async function releaseWorkerSlotForTicket(
     status: "idle",
     activeTicketId: undefined,
     completedTickets: completed,
+    lastCompletedAt: new Date().toISOString(),
     pendingQueue: queue,
   });
   ctx.save();

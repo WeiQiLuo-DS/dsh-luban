@@ -128,7 +128,12 @@ function spawnPythonWithStdin(
   timeoutMs: number,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, pyArgs, { cwd, stdio: "pipe", windowsHide: true });
+    const child = spawn(bin, pyArgs, {
+      cwd,
+      stdio: "pipe",
+      windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+    });
     let stdout = "", stderr = "", totalBytes = 0, settled = false;
     const finish = (err?: Error, out?: string) => {
       if (settled) return;
@@ -155,8 +160,11 @@ function spawnPythonWithStdin(
     child.on("error", (err) => finish(err));
     child.stdin.on("error", () => { /* ignore EPIPE if child exited early */ });
     child.on("close", (code) => {
-      if (code !== 0) finish(new Error(stderr.trim() || `Python 外挂零件退出码 ${code}`));
-      else finish(undefined, stdout);
+      if (code !== 0) {
+        const err = new Error(stderr.trim() || `Python 外挂零件退出码 ${code}`) as Error & { code?: number | string };
+        if (code === 9009) err.code = 9009;
+        finish(err);
+      } else finish(undefined, stdout);
     });
     child.stdin.end(stdinText, "utf8");
   });
@@ -181,7 +189,8 @@ export async function runPythonDropin(
       return (JSON.parse(lines[lines.length - 1] ?? "") as { result?: unknown }).result;
     } catch (err) {
       lastErr = err;
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      const code = (err as { code?: unknown })?.code;
+      if (code !== "ENOENT" && code !== 9009) throw err;
     }
   }
   throw lastErr ?? new Error("未找到可用的 Python 运行时以执行外挂零件");

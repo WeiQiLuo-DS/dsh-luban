@@ -22,7 +22,7 @@ export {
 
 export type CliProtocol = "acp-stdio";
 
-const PROCESS_KILL_RE = /(stop-process|taskkill|tskill|pkill|killall|\bkill\b|wmic\s+process.*delete)/i;
+const PROCESS_KILL_RE = /(stop-process|\bspps\b|taskkill|tskill|pkill|killall|\bkill\b|wmic\s+process.*delete|\.kill\s*\()/i;
 
 /** Shared unconditional process-kill detector enforcing human approval before killing software. */
 export function isProcessKillCommand(text: string): boolean {

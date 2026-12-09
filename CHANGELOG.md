@@ -8,6 +8,18 @@
 
 > **升级提示**：改动了启动保护壳（`loader/*`），更新后重启一次 DSH 即可生效。
 
+### 📱 开源通用移动伴侣协议 `Joint Contract v2` 与全无线网关（零厂商绑定）
+
+- **厂商中立的 `Joint Contract v2` 无线网关（默认 `:8952`）**：`remote-commander` 新增独立可配置无线网关（`lanPort` 支持 `0` 随机端口或 `1024..65535`，默认 `8952`），严格限制私网/回环 IP 访问并仅开放 `/api/workbench-v2/remote/*`；任何遵循 `Joint Contract v2` 的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可零硬编码即插即用互联。
+- **L0–L3 四级分级路由与双轨防锚定账本**：新增 `GET /remote/ping`、`GET /remote/state?sinceSeq=`（含 `candidateUrls`、`mobileDevice`、`pendingMobileActions`、`errandRoleId`）、`POST /remote/config`（`loopbackOnly` 与私网 Webhook SSRF 拦截 + 可配置 `lanPort` / `errandRoleId`）、`POST /remote/command`（`contextMode: "engineering"` 工程禁降级返回 `downgradedRefused: true`，`stripL1DraftAdvice: true` 物理剥离 `l1Draft` 落盘 `.workbench/dual-ledger.jsonl`）。
+- **外勤副屏 `wb_mobile` 与收银台物理冻结红线**：提供 `POST /remote/mobile/{poll,result}` 与 `wb_mobile` 工具（支持 `SAFE_OP_RE` 自定义扩展 `op` 与自定义 `errandRoleId`）；触发 `payment_blocked` 时物理冻结一切非只读点击/提交，仅允许安全查询或传 `readOnly: true` 只读抽取。
+
+### 🛡️ 沙盘安全探针、半圆光标编队、`RoleProvider.skipQa` 与全仓去硬编码
+
+- **2.3 方案 B 沙盘 `CSP: sandbox` + 只读坐标探针 + 半圆防叠编队**：`/preview` 严格拦截 `.env`、`.git`、`.workbench` 等敏感路径（`403`），为 HTML/SVG 响应注入 `CSP: sandbox` 并在 HTML 注入只读 `__wbCursorQuery` / `__wbCursorRect` `postMessage` 坐标探针；多光标靠近（`< 28px`）时由 `applyCursorFlocking` 按半圆扇形防叠展开。
+- **`RoleProvider.skipQa` 与 `mcp-bridge.mjs` 动态工具发现**：支持数据驱动的 `RoleProvider.skipQa` 免 QA 快速结单直入 `done/`（触发 `ticket.completed`）；`scripts/mcp-bridge.mjs` 从 `/state` 动态读取 `state.tools` 与 `state.roles`（含 `extends` 继承），自动暴露热插拔自定义工具与自定义角色权限；全仓完成开源去硬编码清理。
+- **精简与废弃清理**：正式移除 `candidate-<id>` 双内核共驻机制与 `ticket.draft.field` 假打字动画。
+
 ### 🌙 角色级实时峰谷工单闸门（零写死日历）
 
 - **完全实时抓取官方峰谷定价与当年法定节假日**：开启后实时从 DeepSeek 定价文档与公开节假日接口抓取峰谷窗口和调休日期（不在源码里写死任何过期节假日或默认时段；首次拉取失败时 fail-closed 安全暂缓计费工单并给出提示）。

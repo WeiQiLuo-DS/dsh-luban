@@ -274,11 +274,18 @@ if ($targetKillPid -gt 0) {
     Fail-Handoff "refuse-to-kill-self"
     exit 3
   }
-  $treePids = Get-DescendantPids $targetKillPid
+  $selfSet = @{}
+  foreach ($s in (Get-DescendantPids $PID)) { $selfSet[[int]$s] = $true }
+  $selfSet[[int]$PID] = $true
+  $rawTreePids = Get-DescendantPids $targetKillPid
+  $treePids = New-Object System.Collections.Generic.List[int]
+  foreach ($tp in $rawTreePids) {
+    if (-not $selfSet.ContainsKey([int]$tp)) { $treePids.Add([int]$tp) }
+  }
 
-  # This script is itself a descendant of the old host. End its own parent first *without* /T so
-  # the later tree kill cannot reach back and terminate the script mid-restart.
-  if ($OwnerPid -gt 0 -and $OwnerPid -ne $PID) {
+  # This script (and its conhost child) is a descendant of the old host. End its own parent
+  # without /T so the later tree kill cannot reach back or kill our conhost mid-restart.
+  if ($OwnerPid -gt 0 -and $OwnerPid -ne $PID -and -not $selfSet.ContainsKey($OwnerPid)) {
     Stop-PidBestEffort -TargetPid $OwnerPid
     for ($i = 0; $i -lt 50; $i++) {
       if ($null -eq (Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue)) { break }
@@ -286,17 +293,15 @@ if ($targetKillPid -gt 0) {
     }
   }
 
-  # Now the root tree contains no live path back to this script: /T is safe and cleans everything.
-  if ($targetKillPid -ne $OwnerPid) {
-    Stop-PidBestEffort -TargetPid $targetKillPid -Tree
-  }
-
-  # Sweep any snapshot members that survived (e.g. children re-parented after the root died).
+  # Now sweep descendants excluding $selfSubtree, then kill root if still alive without harming self.
   foreach ($treePid in $treePids) {
-    if ($treePid -eq $PID -or $treePid -eq $targetKillPid) { continue }
+    if ($selfSet.ContainsKey([int]$treePid) -or $treePid -eq $targetKillPid) { continue }
     if ($null -ne (Get-Process -Id $treePid -ErrorAction SilentlyContinue)) {
       Stop-PidBestEffort -TargetPid $treePid
     }
+  }
+  if ($targetKillPid -ne $OwnerPid -and -not $selfSet.ContainsKey($targetKillPid)) {
+    Stop-PidBestEffort -TargetPid $targetKillPid
   }
 
   $stubborn = $true
@@ -395,6 +400,11 @@ if ($plan.kind -eq "web" -and [int]$plan.port -gt 0) { $directPort = [int]$plan.
 
 while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 500
+  if ($null -ne $newProc -and $newProc.HasExited -and $directPort -eq 0 -and $plan.kind -ne "electron") {
+    Fail-Handoff "relaunched-process-exited-$($newProc.ExitCode)"
+    Write-Output (ConvertTo-Json -Compress @{ ok = $false; phase = "failed"; error = "relaunched-process-exited"; exitCode = $newProc.ExitCode })
+    exit 5
+  }
   if ($directPort -gt 0) {
     $apiBase = "http://127.0.0.1:$directPort/api/workbench-v2"
   } else {
@@ -436,5 +446,6 @@ if ($ready) {
   exit 0
 }
 
-Write-Output (ConvertTo-Json -Compress @{ ok = $false; phase = "starting"; error = "endpoint-timeout"; apiBase = $apiBase })
+Fail-Handoff "endpoint-timeout"
+Write-Output (ConvertTo-Json -Compress @{ ok = $false; phase = "failed"; error = "endpoint-timeout"; apiBase = $apiBase })
 exit 5

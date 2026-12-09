@@ -181,7 +181,7 @@ const mount = (chassis: WorkbenchChassis): void => {
       const isUi = callCtx?.actor === "ui";
       if (action === "catalog") return controller.describeCatalog();
       if (action === "dismiss") {
-        const forceDismiss = isUi && args.force !== false && args.forceDismiss !== false;
+        const forceDismiss = isUi && (args.force === true || args.forceDismiss === true);
         return { closed: controller.dismiss(panelId || undefined, { force: forceDismiss }), state: controller.getState() };
       }
       if (!panelId) throw new Error(`wb_surface(${action || "unknown"}) 需要提供 panelId`);

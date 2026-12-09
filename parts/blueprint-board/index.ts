@@ -41,6 +41,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     blueprint,
     timeline: chassis.timeline,
     emit: (event, payload) => chassis.emit(event, payload),
+    isRoleSkipQa: (roleId) => Boolean(chassis.getRoles().find((r) => r.id === roleId)?.skipQa),
   });
 
   chassis.contributeState?.("tickets", () => board.getSnapshot());
@@ -112,6 +113,8 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       reuseFrom: { type: "string", description: "可选：传前序工单号（如 T-0001）或 \"last\"，复用热备执行代理原槽位与上下文续跑新分支。" },
       hold: { type: "boolean", description: "可选：设为 true 时暂存进待派池，不立即启动执行代理（待人类开闸 release 后统一启动）。" },
       urgent: { type: "boolean", description: "可选：设为 true 时标记为⚡急单，豁免峰谷限流立即派发。" },
+      skipQa: { type: "boolean", description: "可选：设为 true 时免除黑盒 QA 验收，调 wb_submit 直接进入 done（worker.errand 默认 true）。" },
+      tier: { type: "string", description: "可选分层等级：standard | errand_no_qa（外勤轻骑直结层）。" },
       dependsOn: { type: "array", description: "可选：前置依赖工单 ID 数组（全部进入 done 后才自动解锁启动）。" },
       ticketId: { type: "string", description: "既有工单主键（release 可选；start / rework / intervene 必填；defer 可选关联）。" },
       reason: { type: "string", description: "退回返工原因（rework 时必填）。" },
@@ -130,13 +133,15 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       if (action === "dispatch") {
         return board.dispatch({
           nodeId: text(args, "nodeId"),
-          roleId: text(args, "roleId"),
+          roleId: optional(args, "roleId") || "worker.dev",
           title: optional(args, "title"),
           task: raw(args, "task") || undefined,
           extraNote: raw(args, "extraNote") || undefined,
           reuseFrom: optional(args, "reuseFrom"),
           hold: args.hold === true,
           urgent: args.urgent === true,
+          ...(typeof args.skipQa === "boolean" ? { skipQa: args.skipQa } : {}),
+          ...(args.tier === "errand_no_qa" ? { tier: "errand_no_qa" as const } : {}),
           dependsOn: deps,
           actor,
         });
@@ -151,6 +156,8 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           reuseFrom: optional(args, "reuseFrom"),
           hold: args.hold === true,
           urgent: args.urgent === true,
+          ...(typeof args.skipQa === "boolean" ? { skipQa: args.skipQa } : {}),
+          ...(args.tier === "errand_no_qa" ? { tier: "errand_no_qa" as const } : {}),
           dependsOn: deps,
           actor,
         });

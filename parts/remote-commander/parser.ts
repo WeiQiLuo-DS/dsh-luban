@@ -75,8 +75,8 @@ export function parseRemoteCommand(
     };
   }
 
-  // Indexed Chinese shorthand: `1 选2` or `2：同意`
-  const indexedZh = /^(\d{1,2})\s*(?:号|题)?\s*(?:选|[:：])\s*(.+)$/is.exec(clean);
+  // Indexed Chinese shorthand: `1 选2`, `2：同意`, or `1 同意`
+  const indexedZh = /^(\d{1,2})\s*(?:号|题)?\s*(?:选|[:：]|\s+)\s*(.+)$/is.exec(clean);
   if (indexedZh) {
     return {
       kind: "reply",

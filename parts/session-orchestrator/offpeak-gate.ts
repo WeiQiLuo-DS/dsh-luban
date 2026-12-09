@@ -3,17 +3,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { HttpRouteContext, TimelineReaderWriter } from "../../core/contracts.ts";
 import type { RoleModel } from "./state.ts";
-import { evaluateRoleGate } from "./offpeak-eval.ts";
+import { evaluateRoleGate, isPeakEligibleModel } from "./offpeak-eval.ts";
 import {
-  fetchLiveOffPeakData,
-  loadLiveCache,
-  loadOffPeakConfig,
-  saveOffPeakConfig,
-  type OffPeakConfig,
-  type OffPeakLiveCache,
-  type OffPeakMode,
+  fetchLiveOffPeakData, loadLiveCache, loadOffPeakConfig, saveOffPeakConfig,
+  type OffPeakConfig, type OffPeakLiveCache, type OffPeakMode,
 } from "./offpeak-live.ts";
-import { locateTicketDir, readTicketMetaRecord, updateTicketMeta } from "./tickets.ts";
+import { createOffPeakRouteHandler } from "./offpeak-route.ts";
+import { locateTicketDir, readTicketMetaRecord, scanBacklogTickets } from "./tickets.ts";
 import type { ReviewTicket } from "./types.ts";
 
 export interface ActiveWorkerRef {
@@ -64,37 +60,81 @@ export class OffPeakGate {
     }
   }
 
+  private utcOffsetMin(): number {
+    return this.liveCache?.schedules[0]?.utcOffsetMin ?? 480;
+  }
+
   private currentYear(ms = this.now()): number {
-    return new Date(ms + 480 * 60_000).getUTCFullYear();
+    return new Date(ms + this.utcOffsetMin() * 60_000).getUTCFullYear();
+  }
+
+  private refreshYears(ms = this.now()): number[] {
+    const shifted = new Date(ms + this.utcOffsetMin() * 60_000);
+    const yr = shifted.getUTCFullYear();
+    return shifted.getUTCMonth() === 11 ? [yr, yr + 1] : [yr];
+  }
+
+  private collectEvaluatedRoles(): string[] {
+    const ids = new Set<string>([this.deps.workerRoleId]);
+    for (const w of this.deps.getActiveWorkers()) {
+      if (w.roleId) ids.add(w.roleId);
+    }
+    for (const t of scanBacklogTickets(this.deps.ticketsRoot, this.deps.workspaceDir)) {
+      if (t.roleId) ids.add(t.roleId);
+    }
+    return [...ids];
+  }
+
+  private evaluateAggregate(ms = this.now()) {
+    const roleIds = this.collectEvaluatedRoles();
+    const roleStates: Array<{ roleId: string; status: string; canDispatch: boolean }> = [];
+    let primary = evaluateRoleGate(ms, this.deps.getRoleModel(this.deps.workerRoleId), this.liveCache, this.config);
+    let anyCan = false;
+    let firstBlocked: ReturnType<typeof evaluateRoleGate> | undefined;
+    for (const rid of roleIds) {
+      const model = this.deps.getRoleModel(rid);
+      const res = evaluateRoleGate(ms, model, this.liveCache, this.config);
+      roleStates.push({ roleId: rid, status: res.status, canDispatch: res.canDispatch });
+      if (res.status === "flat") continue;
+      if (res.canDispatch) anyCan = true;
+      else if (!firstBlocked) firstBlocked = res;
+    }
+    if (firstBlocked && primary.canDispatch && roleStates.every((r) => r.status === "flat" || !r.canDispatch)) {
+      primary = firstBlocked;
+    }
+    return { primary, roleStates, anyCan };
   }
 
   private isStale(ms = this.now()): boolean {
     if (!this.liveCache?.schedules.length || !this.liveCache.fetchedAt) return true;
     const fetchedMs = Date.parse(this.liveCache.fetchedAt);
     if (!Number.isFinite(fetchedMs) || ms - fetchedMs > PRICING_TTL_MS) return true;
-    const cal = this.liveCache.holidaysByYear[String(this.currentYear(ms))];
-    if (!cal || !cal.fetchedAt) return true;
-    const calMs = Date.parse(cal.fetchedAt);
-    return !Number.isFinite(calMs) || ms - calMs > HOLIDAY_TTL_MS;
+    for (const yr of this.refreshYears(ms)) {
+      const cal = this.liveCache.holidaysByYear[String(yr)];
+      if (!cal || !cal.fetchedAt) return true;
+      const calMs = Date.parse(cal.fetchedAt);
+      if (!Number.isFinite(calMs) || ms - calMs > HOLIDAY_TTL_MS) return true;
+    }
+    return false;
   }
 
   refresh(force = false): Promise<OffPeakLiveCache> {
     if (this.refreshPromise) return this.refreshPromise;
     if (!force && !this.isStale() && this.liveCache) return Promise.resolve(this.liveCache);
-    const yr = this.currentYear();
     this.refreshPromise = fetchLiveOffPeakData({
       dshRoot: this.deps.dshRoot,
-      years: [yr],
+      years: this.refreshYears(),
       fetchFn: this.deps.fetchFn,
       customPricingUrl: this.config.customPricingUrl,
       previous: this.liveCache,
     })
       .then((cache) => {
         this.liveCache = cache;
+        if (this.disposed) return cache;
         this.rearmTimer();
         this.emitState();
-        const evalRes = evaluateRoleGate(this.now(), this.deps.getRoleModel(this.deps.workerRoleId), this.liveCache, this.config);
-        if (evalRes.canDispatch && this.deferredIds.size > 0) void this.deps.onWakeSync().catch(() => {});
+        const { anyCan } = this.evaluateAggregate();
+        if (anyCan && this.deferredIds.size > 0) void this.deps.onWakeSync().catch(() => {});
         return cache;
       })
       .finally(() => {
@@ -103,8 +143,12 @@ export class OffPeakGate {
     return this.refreshPromise;
   }
 
-  checkTicket(ticket: ReviewTicket, roleModel?: RoleModel): { deferred: boolean; reason?: string; nextSwitchAt?: number } {
+  checkTicket(ticket: ReviewTicket, roleModel?: RoleModel, _roleId?: string): { deferred: boolean; reason?: string; nextSwitchAt?: number } {
     if (this.config.mode === "off" || ticket.urgent === true) {
+      this.deferredIds.delete(ticket.ticketId);
+      return { deferred: false };
+    }
+    if ((ticket.skipQa === true || ticket.tier === "errand_no_qa") && !isPeakEligibleModel(roleModel, this.liveCache?.schedules)) {
       this.deferredIds.delete(ticket.ticketId);
       return { deferred: false };
     }
@@ -163,7 +207,14 @@ export class OffPeakGate {
 
   private scheduleAt(targetMs: number, fn: () => void): void {
     const delay = Math.max(50, Math.min(targetMs - this.now(), 24 * 3600_000));
-    this.timer = setTimeout(() => { if (!this.disposed) fn(); }, delay);
+    this.timer = setTimeout(() => {
+      if (this.disposed) return;
+      if (this.now() < targetMs - 50) {
+        this.scheduleAt(targetMs, fn);
+        return;
+      }
+      fn();
+    }, delay);
     (this.timer as { unref?: () => void }).unref?.();
   }
 
@@ -214,19 +265,20 @@ export class OffPeakGate {
     return paused;
   }
 
-  async configure(patch: Partial<OffPeakConfig>): Promise<Record<string, unknown>> {
+  async configure(patch: Partial<OffPeakConfig> & { clearCustomPricingUrl?: boolean }): Promise<Record<string, unknown>> {
     const prevMode = this.config.mode;
     const nextMode: OffPeakMode = patch.mode === "new-only" || patch.mode === "checkpoint" || patch.mode === "off" ? patch.mode : this.config.mode;
     const clampInt = (v: unknown, fb: number, min: number, max: number) =>
       typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fb;
+    const nextUrl = patch.clearCustomPricingUrl
+      ? undefined
+      : (typeof patch.customPricingUrl === "string" && patch.customPricingUrl.trim() ? patch.customPricingUrl.trim() : this.config.customPricingUrl);
     this.config = {
       mode: nextMode,
       checkpointMinutes: clampInt(patch.checkpointMinutes, this.config.checkpointMinutes, 1, 30),
       stopMinutes: clampInt(patch.stopMinutes, this.config.stopMinutes, 0, 15),
       startBufferSec: clampInt(patch.startBufferSec, this.config.startBufferSec, 0, 60),
-      ...(typeof patch.customPricingUrl === "string" && patch.customPricingUrl.trim()
-        ? { customPricingUrl: patch.customPricingUrl.trim() }
-        : this.config.customPricingUrl ? { customPricingUrl: this.config.customPricingUrl } : {}),
+      ...(nextUrl ? { customPricingUrl: nextUrl } : {}),
     };
     saveOffPeakConfig(this.deps.dshRoot, this.config);
     if (this.config.mode !== "off" && this.isStale()) {
@@ -245,77 +297,37 @@ export class OffPeakGate {
     const ms = this.now();
     const yr = this.currentYear(ms);
     const workerModel = this.deps.getRoleModel(this.deps.workerRoleId);
-    const ev = evaluateRoleGate(ms, workerModel, this.liveCache, this.config);
+    const { primary: ev, roleStates } = this.evaluateAggregate(ms);
     const yearCal = this.liveCache?.holidaysByYear[String(yr)];
     const deferredIds = [...this.deferredIds].filter((id) => existsSync(join(this.deps.ticketsRoot, "backlog", id)));
     return {
-      mode: this.config.mode,
-      status: ev.status,
-      canDispatch: ev.canDispatch,
-      ...(ev.reason ? { reason: ev.reason } : {}),
-      ...(ev.nextSwitchAt ? { nextSwitchAt: ev.nextSwitchAt } : {}),
+      mode: this.config.mode, status: ev.status, canDispatch: ev.canDispatch,
+      ...(ev.reason ? { reason: ev.reason } : {}), ...(ev.nextSwitchAt ? { nextSwitchAt: ev.nextSwitchAt } : {}),
       ...(ev.msUntilSwitch !== undefined ? { msUntilSwitch: ev.msUntilSwitch } : {}),
-      checkpointMinutes: this.config.checkpointMinutes,
-      stopMinutes: this.config.stopMinutes,
-      startBufferSec: this.config.startBufferSec,
-      deferredIds,
-      deferredCount: deferredIds.length,
-      workerModel: workerModel ?? null,
+      checkpointMinutes: this.config.checkpointMinutes, stopMinutes: this.config.stopMinutes, startBufferSec: this.config.startBufferSec,
+      ...(this.config.customPricingUrl ? { customPricingUrl: this.config.customPricingUrl } : {}),
+      deferredIds, deferredCount: deferredIds.length, workerModel: workerModel ?? null, workerRoles: roleStates,
       schedule: ev.schedule ?? this.liveCache?.schedules[0] ?? null,
-      holidayYear: yr,
-      holidayCount: yearCal ? yearCal.holidays.length : 0,
-      holidaySource: yearCal?.sourceUrl ?? null,
-      fetchedAt: this.liveCache?.fetchedAt || null,
-      errors: this.liveCache?.errors ?? [],
-      refreshing: this.refreshPromise !== null,
+      holidayYear: yr, holidayCount: yearCal ? yearCal.holidays.length : 0, holidaySource: yearCal?.sourceUrl ?? null,
+      fetchedAt: this.liveCache?.fetchedAt || null, errors: this.liveCache?.errors ?? [], refreshing: this.refreshPromise !== null,
     };
   }
 
   createRouteHandler(): (ctx: HttpRouteContext) => Promise<void> {
-    return async ({ req, res }) => {
-      const httpReq = req as { method?: string; body?: unknown; [Symbol.asyncIterator]?: () => AsyncIterator<unknown> };
-      const httpRes = res as { statusCode?: number; setHeader?: (k: string, v: string) => void; end?: (b?: string) => void };
-      const send = (status: number, data: unknown) => {
-        httpRes.statusCode = status;
-        httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
-        httpRes.setHeader?.("cache-control", "no-store");
-        httpRes.end?.(JSON.stringify(data));
-      };
-      if ((httpReq.method || "GET").toUpperCase() === "GET") {
-        if (this.config.mode !== "off" && this.isStale()) void this.refresh(false).catch(() => {});
-        send(200, this.getSnapshot());
-        return;
-      }
-      let body: Record<string, unknown> = {};
-      if (httpReq.body && typeof httpReq.body === "object" && !Array.isArray(httpReq.body)) {
-        body = httpReq.body as Record<string, unknown>;
-      } else if (typeof httpReq[Symbol.asyncIterator] === "function") {
-        const chunks: Buffer[] = [];
-        for await (const c of httpReq as AsyncIterable<unknown>) {
-          chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
-        }
-        try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { send(400, { error: "非法 JSON" }); return; }
-      }
-      const action = typeof body.action === "string" ? body.action.trim() : "configure";
-      if (action === "refresh") {
-        await this.refresh(true);
-        send(200, { ok: true, offpeak: this.getSnapshot() });
-        return;
-      }
-      if (action === "exempt") {
-        const ticketId = typeof body.ticketId === "string" ? body.ticketId.trim() : "";
-        if (!ticketId) { send(400, { error: "缺少 ticketId" }); return; }
-        const urgent = body.urgent !== false;
-        updateTicketMeta(this.deps.ticketsRoot, this.deps.workspaceDir, ticketId, { urgent });
+    return createOffPeakRouteHandler({
+      isStale: () => this.isStale(),
+      isOffMode: () => this.config.mode === "off",
+      refresh: (force) => this.refresh(force),
+      getSnapshot: () => this.getSnapshot(),
+      configure: (patch) => this.configure(patch),
+      exemptTicket: async (ticketId, urgent) => {
         if (urgent) this.deferredIds.delete(ticketId);
         this.emitState();
         await this.deps.onWakeSync().catch(() => {});
-        send(200, { ok: true, ticketId, urgent, offpeak: this.getSnapshot() });
-        return;
-      }
-      const offpeak = await this.configure(body as Partial<OffPeakConfig>);
-      send(200, { ok: true, offpeak });
-    };
+      },
+      ticketsRoot: this.deps.ticketsRoot,
+      workspaceDir: this.deps.workspaceDir,
+    });
   }
 
   dispose(): void {

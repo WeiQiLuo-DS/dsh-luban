@@ -1,6 +1,14 @@
 /** Coordinator reincarnation & unattended remote auto-spawn handlers. */
+import { bindChatToSession } from "./delivery.ts";
 import type { RouterDeps } from "./auth.ts";
 import type { RemoteCommandResult } from "./types.ts";
+
+async function rebindImTargets(sid: string, deps: RouterDeps): Promise<void> {
+  const targets = deps.store.getConfig().targets;
+  for (const t of targets) {
+    await bindChatToSession(deps.getDshIm, t.botId, t.targetId, sid).catch(() => {});
+  }
+}
 
 export async function runReincarnateCommand(
   note: string | undefined,
@@ -40,6 +48,7 @@ export async function runReincarnateCommand(
     ? `[主控转生交接 · 来自 ${actor}] 你是刚转生接棒的新主控会话。台面磁盘恢复摘要：${rec}。\n用户最新交代：${note}`
     : `[主控转生交接 · 来自 ${actor}] 你是刚转生接棒的新主控会话（上下文全新干净）。台面磁盘恢复摘要：${rec}。请简短报到并继续跟进台面事项。`;
   await deps.sendToCoordinator(sid, prompt);
+  await rebindImTargets(sid, deps);
   return {
     ok: true,
     mode: "coordinator",
@@ -85,6 +94,7 @@ export async function deliverOrAutoSpawnWish(
   }
 
   const forwarded = await deps.sendToCoordinator(sid, `[来自手机远程消息 · ${actor}] ${wishText}`);
+  if (autoSpawned) await rebindImTargets(sid, deps);
   if (!forwarded.ok) {
     return {
       ok: false,

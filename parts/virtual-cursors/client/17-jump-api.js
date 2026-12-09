@@ -19,7 +19,7 @@ function clearTransientSurfaces() {
     else dropped += 1;
   });
   if (dropped > 0) store.set({ panels: kept });
-  api.postSurface({ action: "dismiss" }).catch(function () {});
+  api.postSurface({ action: "dismiss", force: false }).catch(function () {});
 }
 
 /** Focus the native conversation input so the human can type immediately. */

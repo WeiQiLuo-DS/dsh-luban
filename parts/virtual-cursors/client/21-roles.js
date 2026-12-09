@@ -140,10 +140,11 @@ function submitRoleForm() {
   if (String(form.promptInjection || "").trim()) args.promptInjection = String(form.promptInjection).trim();
   store.set({ busyId: "__role_save__", notice: "" });
   return callTool("wb_role", args).then(function (res) {
-    var saved = res && res.role ? res.role : null;
+    var payload = res && res.data && typeof res.data === "object" ? res.data : res;
+    var saved = payload && payload.role ? payload.role : (res && res.role ? res.role : null);
     store.set({
       busyId: null, showRoleForm: false, roleForm: roleFormDefaults(),
-      notice: "已创建角色：" + (saved && saved.name ? saved.name : name) + (saved && saved.extends ? "（继承自 " + saved.extends + "）" : ""),
+      notice: "已创建角色：" + (saved && saved.name ? saved.name : name) + (saved && saved.extends ? "（继承自 " + saved.extends + "）" : "")
     });
     flash("角色已保存并热生效");
     loadState();

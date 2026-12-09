@@ -47,18 +47,20 @@ export function matchLiveSchedule(
 ): LivePricingSchedule | undefined {
   const provider = String(model?.provider || "").trim().toLowerCase();
   const modelId = String(model?.model || "").trim().toLowerCase();
-  const target = provider || modelId;
-  if (!target || !schedules?.length) return undefined;
-  return schedules.find((s) => {
+  const isDefaultHostModel = !provider && !modelId;
+  const target = provider || modelId || "deepseek-host";
+  if (!schedules?.length) return undefined;
+  const matched = schedules.find((s) => {
     try {
       return new RegExp(s.providerPattern, "i").test(target);
     } catch {
       return false;
     }
   });
+  return matched ?? (isDefaultHostModel ? schedules[0] : undefined);
 }
 
-/** True only for time-of-day billed providers (never blocks fixed/subscription ACP models). */
+/** True for time-of-day billed providers AND default native unset DeepSeek model (never blocks fixed ACP models). */
 export function isPeakEligibleModel(
   model: { provider?: string; model?: string } | undefined,
   schedules?: readonly LivePricingSchedule[],
@@ -67,26 +69,39 @@ export function isPeakEligibleModel(
   const provider = String(model?.provider || "").trim().toLowerCase();
   const modelId = String(model?.model || "").trim().toLowerCase();
   const target = provider || modelId;
+  if (!target) return true;
   return /^deepseek(?:$|[-_])/.test(target);
 }
 
-/** Check whether a specific epoch instant sits inside the schedule's peak windows. */
-export function isPeakInstant(
-  atMs: number,
-  schedule: LivePricingSchedule,
-  calendar?: LiveHolidayCalendar,
-): boolean {
+function isPeakCalendarDay(atMs: number, schedule: LivePricingSchedule, calendar?: LiveHolidayCalendar): boolean {
   const parts = calendarParts(atMs, schedule.utcOffsetMin);
   if (schedule.holidaysOffPeak && calendar?.holidays.includes(parts.dateKey)) return false;
   const isAdjustedWorkday = Boolean(calendar?.adjustedWorkdays.includes(parts.dateKey));
   const isWeekend = parts.weekday === 6 || parts.weekday === 7;
   if (isWeekend && schedule.weekendsOffPeak && !isAdjustedWorkday) return false;
   if (!isAdjustedWorkday && !schedule.peakWeekdays.includes(parts.weekday)) return false;
+  return true;
+}
 
+/** Check whether a specific epoch instant sits inside the schedule's peak windows (handles cross-midnight windows). */
+export function isPeakInstant(
+  atMs: number,
+  schedule: LivePricingSchedule,
+  calendar?: LiveHolidayCalendar,
+  yesterdayCalendar?: LiveHolidayCalendar,
+): boolean {
+  const parts = calendarParts(atMs, schedule.utcOffsetMin);
   const min = parts.minuteOfDay;
-  return schedule.windows.some((w) =>
-    w.startMin <= w.endMin ? min >= w.startMin && min < w.endMin : min >= w.startMin || min < w.endMin,
-  );
+  const todayOk = isPeakCalendarDay(atMs, schedule, calendar);
+  const yestCal = yesterdayCalendar ?? calendar;
+  const yesterdayOk = isPeakCalendarDay(atMs - DAY_MS, schedule, yestCal);
+
+  return schedule.windows.some((w) => {
+    if (w.startMin <= w.endMin) return todayOk && min >= w.startMin && min < w.endMin;
+    if (min >= w.startMin) return todayOk;
+    if (min < w.endMin) return yesterdayOk;
+    return false;
+  });
 }
 
 /** Scan forward up to 14 days along exact window & midnight boundaries to find next phase transition. */
@@ -97,7 +112,8 @@ export function findNextPhaseChange(
 ): { nextSwitchAt: number; msUntilSwitch: number } {
   const nowParts = calendarParts(atMs, schedule.utcOffsetMin);
   const calNow = holidaysByYear[String(nowParts.year)];
-  const currentPeak = isPeakInstant(atMs, schedule, calNow);
+  const calYest = holidaysByYear[String(calendarParts(atMs - DAY_MS, schedule.utcOffsetMin).year)];
+  const currentPeak = isPeakInstant(atMs, schedule, calNow, calYest);
   const offsetMs = schedule.utcOffsetMin * MINUTE_MS;
   const midnight = Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day) - offsetMs;
   const candidates = new Set<number>();
@@ -113,7 +129,8 @@ export function findNextPhaseChange(
   for (const ts of sorted) {
     if (ts <= atMs + 500) continue;
     const p = calendarParts(ts, schedule.utcOffsetMin);
-    if (isPeakInstant(ts, schedule, holidaysByYear[String(p.year)]) !== currentPeak) {
+    const yp = calendarParts(ts - DAY_MS, schedule.utcOffsetMin);
+    if (isPeakInstant(ts, schedule, holidaysByYear[String(p.year)], holidaysByYear[String(yp.year)]) !== currentPeak) {
       return { nextSwitchAt: ts, msUntilSwitch: Math.max(0, ts - atMs) };
     }
   }
@@ -151,7 +168,8 @@ export function evaluateRoleGate(
     };
   }
 
-  const peakNow = isPeakInstant(nowMs, schedule, yearCal);
+  const yestCal = holidaysByYear[String(calendarParts(nowMs - DAY_MS, schedule.utcOffsetMin).year)];
+  const peakNow = isPeakInstant(nowMs, schedule, yearCal, yestCal);
   const next = findNextPhaseChange(nowMs, schedule, holidaysByYear);
   if (peakNow) {
     return {
@@ -167,7 +185,8 @@ export function evaluateRoleGate(
   const bufMs = Math.max(0, config.startBufferSec) * 1000;
   if (bufMs > 0) {
     const prevParts = calendarParts(nowMs - bufMs, schedule.utcOffsetMin);
-    if (isPeakInstant(nowMs - bufMs, schedule, holidaysByYear[String(prevParts.year)])) {
+    const prevYest = calendarParts(nowMs - bufMs - DAY_MS, schedule.utcOffsetMin);
+    if (isPeakInstant(nowMs - bufMs, schedule, holidaysByYear[String(prevParts.year)], holidaysByYear[String(prevYest.year)])) {
       const prevChange = findNextPhaseChange(nowMs - bufMs, schedule, holidaysByYear);
       const readyAt = prevChange.nextSwitchAt + bufMs;
       return {
@@ -179,6 +198,19 @@ export function evaluateRoleGate(
         reason: `刚切入谷价，防时钟漂移缓冲 ${config.startBufferSec} 秒后开闸`,
       };
     }
+  }
+
+  const stopWindowMs = config.mode === "checkpoint" ? Math.max(0, config.stopMinutes) * MINUTE_MS : 0;
+  if (stopWindowMs > 0 && next.msUntilSwitch <= stopWindowMs) {
+    const resume = findNextPhaseChange(next.nextSwitchAt + 1000, schedule, holidaysByYear);
+    return {
+      status: "buffer",
+      canDispatch: false,
+      schedule,
+      nextSwitchAt: resume.nextSwitchAt,
+      msUntilSwitch: Math.max(0, resume.nextSwitchAt - nowMs),
+      reason: `临近峰价前 ${config.stopMinutes} 分钟暂停线，已暂缓新单派发`,
+    };
   }
 
   return {

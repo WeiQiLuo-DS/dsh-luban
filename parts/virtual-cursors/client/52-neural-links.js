@@ -62,6 +62,26 @@ function bezierLinkPath(x1, y1, x2, y2) {
   return "M " + Math.round(x1) + " " + Math.round(y1) + " Q " + Math.round(mx) + " " + Math.round(my) + " " + Math.round(x2) + " " + Math.round(y2);
 }
 
+function hitCenter(hit) {
+  if (!hit) return null;
+  if (typeof hit.left === "number" && typeof hit.top === "number" && isFinite(hit.left) && isFinite(hit.top)) {
+    var w = typeof hit.w === "number" && isFinite(hit.w) ? hit.w : 0;
+    var h = typeof hit.h === "number" && isFinite(hit.h) ? hit.h : 0;
+    return { x: Math.round(hit.left + w / 2), y: Math.round(hit.top + h / 2) };
+  }
+  if (hit.rect && typeof hit.rect.left === "number" && typeof hit.rect.top === "number" && isFinite(hit.rect.left) && isFinite(hit.rect.top)) {
+    var ox = typeof hit.x === "number" && isFinite(hit.x) ? hit.x : 0;
+    var oy = typeof hit.y === "number" && isFinite(hit.y) ? hit.y : 0;
+    var rw = typeof hit.rect.width === "number" && isFinite(hit.rect.width) ? hit.rect.width : 0;
+    var rh = typeof hit.rect.height === "number" && isFinite(hit.rect.height) ? hit.rect.height : 0;
+    return { x: Math.round(hit.rect.left + ox + rw / 2), y: Math.round(hit.rect.top + oy + rh / 2) };
+  }
+  if (typeof hit.x === "number" && typeof hit.y === "number" && isFinite(hit.x) && isFinite(hit.y)) {
+    return { x: Math.round(hit.x), y: Math.round(hit.y) };
+  }
+  return null;
+}
+
 function ticketNodeIdForCursor(state, c) {
   if (c.nodeId) return c.nodeId;
   if (!c.ticketId) return "";
@@ -96,15 +116,14 @@ function neuralLinksSvg(state, resolvedPairs) {
     var linkedNode = ticketNodeIdForCursor(state, pair.c);
     if (linkedNode && pair.c.ticketId) {
       var bpHit = resolveCursorTarget({ anchorId: "node:" + linkedNode });
-      if (bpHit && Math.hypot(bpHit.x - pair.p.x, bpHit.y - pair.p.y) >= 20) {
-        var bx = Math.round(bpHit.left + bpHit.w / 2);
-        var by = Math.round(bpHit.top + bpHit.h / 2);
+      var bpPt = hitCenter(bpHit);
+      if (bpPt && Math.hypot(bpHit.x - pair.p.x, bpHit.y - pair.p.y) >= 20) {
         paths.push({
           key: "bp-" + pair.c.agentId + "-" + linkedNode,
-          d: bezierLinkPath(bx, by, pair.p.x, pair.p.y),
-          x1: bx, y1: by, x2: pair.p.x, y2: pair.p.y,
+          d: bezierLinkPath(bpPt.x, bpPt.y, pair.p.x, pair.p.y),
+          x1: bpPt.x, y1: bpPt.y, x2: pair.p.x, y2: pair.p.y,
           color: pair.c.color || C.link,
-          kind: "tether",
+          kind: "tether"
         });
       }
     }
@@ -119,16 +138,17 @@ function neuralLinksSvg(state, resolvedPairs) {
         d: bezierLinkPath(coordPair.p.x, coordPair.p.y, sp.p.x, sp.p.y),
         x1: coordPair.p.x, y1: coordPair.p.y, x2: sp.p.x, y2: sp.p.y,
         color: sp.c.color || coordPair.c.color || C.link,
-        kind: "tether",
+        kind: "tether"
       });
     }
   }
 
   if (!paths.length) {
     var capHit = findCursorNode('[data-dsh-workbench-capsule="true"]', "");
-    if (capHit) {
-      var hx = Math.round(capHit.left + capHit.w / 2);
-      var hy = Math.round(capHit.top + capHit.h / 2);
+    var capPt = hitCenter(capHit);
+    if (capPt) {
+      var hx = capPt.x;
+      var hy = capPt.y;
       for (i = 0; i < resolvedPairs.length; i += 1) {
         var hp = resolvedPairs[i];
         if (Math.hypot(hx - hp.p.x, hy - hp.p.y) < 28) continue;
@@ -137,7 +157,7 @@ function neuralLinksSvg(state, resolvedPairs) {
           d: bezierLinkPath(hx, hy, hp.p.x, hp.p.y),
           x1: hx, y1: hy, x2: hp.p.x, y2: hp.p.y,
           color: hp.c.color || C.link,
-          kind: "hub",
+          kind: "hub"
         });
       }
     }

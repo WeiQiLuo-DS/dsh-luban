@@ -87,21 +87,21 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
 - **Right-Side Studio Dock**: Multiple panels merge cleanly into right-hand dock tabs without blocking the main conversation (preserving background iframes and drafts), with one-click **`⊟` vertical split**, **`⇥` fold-to-edge `38px` rail**, **`⧉` / drag undock** & redock, and smart narrow-column Kanban collapsing empty columns.
 - **Layer 1 · `🕸️ 编队星图` (1:1 Formation Star-Map)**: Responsive dark-space SVG topology inside `Live Stream` mapping `Human/Remote → Coordinator → Dev/Research → Black-Box QA → Sandpit/Merge`, complete with zero-token **`✨ 演练流转`** rehearsal and a compact `fleetMiniBar` inside Task Board.
 - **Layer 2 · Screen-Space Neural Link Beams**: Dynamic Bezier energy beams and comet flight trails connecting blueprint sections (`node:*`) to Kanban tickets (`ticket:*`) and specialist cursors.
-- **Layer 3 · Holographic Tactical Cursors 2.0**: Four-corner lock-on halos, waveform badges, and bottom-right card anchors that never obscure ticket titles; click any badge to steer a running worker mid-turn (`[prefix | timestamp] <text>`).
+- **Layer 3 · Holographic Tactical Cursors 2.0**: Four-corner lock-on halos, waveform badges, bottom-right card anchors that never obscure ticket titles, and **Option 2.3-B sandboxed preview probing** (`/preview` enforces `CSP: sandbox`, blocks `.env`/`.git`/`.workbench` with `403`, and injects the read-only `__wbCursorQuery` `postMessage` probe); overlapping cursors (`< 28px`) automatically fan out in a semicircle via `applyCursorFlocking`. Click any badge to steer a running worker mid-turn (`[prefix | timestamp] <text>`).
 
 ### 2. Planning & Sign-Off: Scratchpad → Prototype → Blueprint
 - **Rough ideas go to Scratchpad** without polluting the confirmed blueprint or getting lost to compaction.
 - **Approve the prototype, lock the blueprint**: Compare versions side by side in the Prototype Sandpit and click **✓ Approve**; every confirmed node locks down **Form**, **Scenario**, and **Capability**.
 
-### 3. Dispatch, `♻️ Coordinator Reincarnation` & Unattended Flow
-- **Zero-translation compilation + `hold` / `dependsOn` / `quick`**: Dispatch deterministic tickets compiled straight from blueprint truth on disk, or run 1-step `quick` fixes with warm `reuseFrom` slot reuse.
+### 3. Dispatch, `RoleProvider.skipQa`, `♻️ Coordinator Reincarnation` & Unattended Flow
+- **Zero-translation compilation + `hold` / `dependsOn` / `quick` / `skipQa`**: Dispatch deterministic tickets compiled straight from blueprint truth on disk, or run 1-step `quick` fixes with warm `reuseFrom` slot reuse; roles or tickets with `RoleProvider.skipQa` / `skipQa: true` settle directly into `done/` on `wb_submit` (`ticket.completed`).
 - **`♻️ Coordinator Reincarnation`**: When long sessions get heavy, trigger **Coordinator Reincarnation** from Settings, chat/mobile (`主控转生`), or `node scripts/wb.mjs reincarnate` to spin up a fresh coordinator automatically hydrated from `.workbench/` disk truth.
 - **QA Dream Context & `wb_vault` FTS5**: `qa.reviewed` lessons write to `wb_vault` SQLite FTS5 and inject compact frozen snapshots at new session startup to preserve Prompt KV Cache prefix hits.
 
-### 4. Remote Control & Cross-Client Cockpit (`ACP` + `🔌 client-bridge`)
-- **Cross-model lineup via ACP & DSH channels**: Plug local CLI models (`agy acp --stdio`, etc.) directly into Coordinator or Black-Box QA dropdowns via zero-dependency JSON-RPC 2.0 over stdio (`external-router`), paired with cost-effective DeepSeek workers.
+### 4. Remote Control & Cross-Client Cockpit (`ACP` + `Joint Contract v2` + `🔌 client-bridge`)
+- **Cross-model lineup via ACP & dynamic MCP discovery**: Plug local CLI models (`agy acp --stdio`, etc.) directly into Coordinator or Black-Box QA dropdowns via zero-dependency JSON-RPC 2.0 over stdio (`external-router`), paired with cost-effective DeepSeek workers. `scripts/mcp-bridge.mjs` reads `state.tools` & `state.roles` dynamically from `/state` to expose custom roles and hot-swapped `.workbench/parts/*` tools on the fly.
 - **External client bridge (`wb_bridge`)**: Drop a ~15-line doorbell `SKILL.md` into Antigravity, Claude Code, Codex, or OpenCode (`client-bridge`) so external brains drive DSH seamlessly.
-- **Remote Commander (`wb_remote` / `/remote/ui`)**: Universal 1-in, 1-out socket (`/remote/command` + `remote.notify`), zero-plugin mobile web UI, optional `dsh-im` 9-channel adapter, and unattended coordinator auto-spawn when messaging an unbound workspace remotely.
+- **Open `Joint Contract v2` Wireless Companion Gateway (`remote-commander`)**: Vendor-neutral, zero-hardcoding wireless LAN/hotspot gateway (configurable `lanPort`, default `:8952`, `errandRoleId`, private-IP firewall, `loopbackOnly` config, SSRF-blocked webhooks) enabling any compliant companion client (such as **ShellMind**) to connect plug-and-play. Supports `GET /remote/{ping,state?sinceSeq=}`, `POST /remote/command` (`contextMode: "engineering"` no-downgrade & `stripL1DraftAdvice` dual-track anti-anchoring ledger), `POST /remote/mobile/{poll,result}` + `wb_mobile` (`payment_blocked` physical freeze + `readOnly` safe extraction), zero-plugin `/remote/ui`, and optional `dsh-im` 9-channel adapter.
 
 ---
 
@@ -146,7 +146,7 @@ Only needed if modifying plugin source (Node.js ≥ 24):
 ```bash
 cd dsh-luban
 npm install
-npm run verify     # tsc --noEmit + check:parts + vitest run (25 suites / 326 tests) + esbuild bundle
+npm run verify     # tsc --noEmit + check:parts + vitest run (26 suites / 335 tests) + esbuild bundle
 node scripts/wb.mjs doctor
 ```
 

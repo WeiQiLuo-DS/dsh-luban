@@ -153,9 +153,8 @@ flowchart LR
      - **无冲突** → 原子提交合入主仓并清理 `.worktrees/slot-<N>`，确认合入成功后再归档 `.workbench/tickets/done/<id>/`（并唤醒队列下一单）；
      - **有冲突** → 立即 `git merge --abort` 回退主仓保持 100% 干净，保留现场与 `in-review/<id>/` 状态并在时间轴记录冲突清单推回主控处理。
 2. **自举修改工作台自身 / DSH 插件（高敏场景）**：
-   - Worker 在 `.worktrees/<ticketId>` 修改并构建独立候选产物 `dist/releases/candidate-<ticketId>/kernel.mjs`（不动主仓源码）；
-   - 黑盒 QA 验证候选包真实启动与真接口行为；
-   - QA 判 `pass` 且主仓干跑无冲突后，才合入主仓源码并更新 `dist/active.json` 触发原子热切（若活体加载异常，64ms 内自动回滚 `prev`）。
+   - Worker 在 `.worktrees/<ticketId>` 修改源码并运行完整测试与构建校验（**正式移除旧版 `candidate-<id>` 双内核共驻机制**，避免双内核状态分裂与孤儿实例）；
+   - 黑盒 QA 验收通过且主仓干跑无冲突后，原子合入主仓并重建单一 `dist/kernel.mjs`（若活体加载异常，64ms 内自动回滚 `prev`）。
 
 ---
 
@@ -174,15 +173,15 @@ flowchart LR
 | `wb_review` | `blackbox-qa` | QA | QA 唯一验收出口：2 行机读头 + 完整黑盒体验长文（硬拦 `missingBlocks` / 自建考场 / 替身签 `pass`） |
 | `wb_python` | `python-runtime` | 执行 / 主控 | `Mei` 范式持久 Python 3（跨轮留变量、`show_image` 看图、>16 KiB 自动溢写） |
 
-### 2. 前端 4 块浮窗与真机闭环契约（修齐全部 4 处真机断链）
+### 2. 前端 4 块浮窗、沙盘安全探针与全息光标编队
 
-1. **挂载即连 SSE + 全量事件监听**：`Overlay` 挂载时立即建立 `EventSource(/events)` 并监听全部具名事件（`surface.changed`、`agent.cursor`、`ticket.draft.field`、`agent.sync`、`ticket.intervene`、`qa.reviewed`、`session.bound`、`session.spawned`、`session.failed`），确保主控调 `wb_surface` 无需先点胶囊即可即时弹窗、`rendered: true`。
-2. **4 块浮窗直连磁盘真值（0 空壳）**：
-   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 安全内嵌 `<iframe src="/api/workbench-v2/preview?...">` / 图片直显；
-   - **蓝图与草稿本**：读取 `state.blueprint.nodes`（展示三面原文）与 `state.blueprint.scratchpad` + 实时填单草稿；
-   - **任务看板**：读取 `state.tickets` 四列真值，点选工单后点「发送」直接调真实 `POST /api/workbench-v2/tool`（`wb_ticket.intervene`），同步写 `ticket.md` 并 `steer` 在跑的 Worker（彻底删除假 `/intervene` 404 路由）；
+1. **挂载即连 SSE + 全量事件监听**：`Overlay` 挂载时立即建立 `EventSource(/events)` 并监听真实状态事件（`surface.changed`、`agent.cursor`、`agent.sync`、`ticket.intervene`、`qa.reviewed`、`mobile.updated`、`session.bound`、`session.spawned`、`session.failed`；**已正式移除 `ticket.draft.field` 假打字动画**），确保主控调 `wb_surface` 无需先点胶囊即可即时弹窗、`rendered: true`。
+2. **4 块浮窗直连磁盘真值（0 空壳）与 2.3 方案 B 沙盘探针**：
+   - **原型沙盘**：读取 `state.previews` 版本列表，支持版本切换 + 安全内嵌 `<iframe src="/api/workbench-v2/preview?...">`；`/preview` 路由强制拦截 `.env` / `.git` / `.workbench` 敏感路径（`403`），为 HTML/SVG 注入 `Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:`，并在 HTML 尾部注入只读 `__wbCursorQuery` / `__wbCursorRect` `postMessage` 坐标探针，使虚拟光标能跨沙箱精准锁定预览组件而无须放开同源 DOM；
+   - **蓝图与草稿本**：读取 `state.blueprint.nodes`（展示三面原文）与 `state.blueprint.scratchpad`；
+   - **任务看板**：读取 `state.tickets` 四列真值（支持 `RoleProvider.skipQa` / `skipQa: true` 免 QA 快速结单直入 `done/`），点选工单后点「发送」直接调真实 `POST /api/workbench-v2/tool`（`wb_ticket.intervene`），同步写 `ticket.md` 并 `steer` 在跑的 Worker；
    - **实时事件流**：首次打开即加载 `state.timelineTail`，随后实时追加 SSE 推送事件。
-3. **真实语义 DOM 锚点**：所有浮窗容器、看板四列、工单卡片与草稿字段均挂 `data-cursor-anchor="..."`，虚拟光标按锚点真实坐标平滑飞行，不再全部回退堆积在 `(24, 24)`。
+3. **真实语义 DOM 锚点与半圆扇形防叠编队**：所有浮窗容器、看板四列、工单卡片均挂 `data-cursor-anchor="..."`，多把光标间距 `< 28px` 时由 `applyCursorFlocking` 自动按半圆扇形展开（保留原始锚框边界），不再重叠堆积。
 
 ---
 
@@ -199,9 +198,12 @@ flowchart LR
      - **能力自协商 + 真多模态贴图**：`initialize` 握手读取 `promptCapabilities.image`，向 DSH 声明 `inputModalities: ["text", "image"]`，经标准 ACP `image` ContentBlock 无损传图（根治「当前模型不支持图片」）；
      - **真白盒实时思维链与工具进度**：监听 `session/update`，把 `agent_thought_chunk` 与 `tool_call` / `tool_call_update`（搜索/读文件/调 MCP）实时流式映射到 DSH 原生 `reasoning` 折叠块，告别黑盒干等；
      - **原生审批透传 + 精准中断**：监听 `session/request_permission` 对接 DSH 原生 `user-approval`（`approval/request`）内联弹窗卡片（杀进程类高危命令必须经人类点允许），DSH 点击停止联动发送 `session/cancel`；
-     - **零配置零污染注入工作台 MCP**：通过 ACP `session/new` 原生自带的 `mcpServers` 字段在建会话时按需注入 `dsh-workbench-v2`（[mcp-bridge.mjs](../scripts/mcp-bridge.mjs)），**不再修改用户全局 `~/.gemini/config/mcp_config.json` 或 `~/.gemini/antigravity-cli/settings.json`**；
+     - **零配置动态注入工作台 MCP**：通过 ACP `session/new` 原生自带的 `mcpServers` 字段在建会话时按需注入 `dsh-workbench-v2`（[mcp-bridge.mjs](../scripts/mcp-bridge.mjs)）；`mcp-bridge.mjs` 从 `/state` 动态读取 `state.tools` 与 `state.roles`（支持 `extends` 继承与 `.workbench/parts/*` 热插拔自定义工具），**不再修改用户全局 `~/.gemini/config/mcp_config.json` 或 `~/.gemini/antigravity-cli/settings.json`**；
    - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx.root.get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
    - **消息与角色边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` 等系统块，只放行人类正文与工作台高价值终态回执；显式绑定工程主控时可选只读源码防主控越俎代庖。
+7. **开源通用移动伴侣协议 `Joint Contract v2` 与全无线网关（`remote-commander`）**：
+   - 协议与内核层保持完全厂商中立，不绑定任何特定移动端品牌；任何遵循 `Joint Contract v2` 的移动伴侣客户端（如 **ShellMind 随身鲁班** 等）均可零硬编码即插即用互联；
+   - 可配置独立无线网关（默认 `0.0.0.0:8952`，支持 `lanPort: 0` 随机端口与私有/回环 IP 防火墙，仅开放 `/api/workbench-v2/remote/*`），提供 `GET /remote/ping`、`GET /remote/state?sinceSeq=`、`POST /remote/config`（`loopbackOnly` + 私网 Webhook SSRF 拦截 + 可配置 `lanPort` / `errandRoleId`）、`POST /remote/command`（`contextMode: "engineering"` 禁降级、`stripL1DraftAdvice` 双轨防锚定账本 `.workbench/dual-ledger.jsonl` 与 L0–L3 四级路由）以及 `POST /remote/mobile/{poll,result}` + `wb_mobile`（含 `payment_blocked` 物理冻结与 `readOnly` 只读安全采集）。
 
 ---
 

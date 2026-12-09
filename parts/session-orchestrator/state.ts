@@ -74,14 +74,13 @@ export class SessionStateStore {
         writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`, "utf8");
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
-        if (code !== "EEXIST") throw error;
+        if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw error;
         try {
-          if (Date.now() - statSync(lockPath).mtimeMs > 15_000) {
+          if (Date.now() - statSync(lockPath).mtimeMs > 60_000) {
             rmSync(lockPath, { force: true });
-            continue;
           }
         } catch {
-          continue;
+          /* retry after short sleep below */
         }
         if (Date.now() >= deadline) {
           throw new Error(`获取会话状态锁超时（${timeoutMs}ms）：${lockPath}`);
@@ -187,12 +186,16 @@ export class SessionStateStore {
   }
 
   findLastCompletedWorker(roleId?: string): { sessionId: string; binding: SessionBinding } | undefined {
+    const recency = (b: SessionBinding) => {
+      const doneAt = b.lastCompletedAt ? Date.parse(b.lastCompletedAt) : NaN;
+      return Number.isFinite(doneAt) ? doneAt : timeOf(b);
+    };
     const candidates = this.listWorkers()
       .filter(({ binding }) => (binding.completedTickets?.length ?? 0) > 0 && (!roleId || binding.roleId === roleId))
       .sort((a, b) => {
         if (a.binding.status === "idle" && b.binding.status !== "idle") return -1;
         if (a.binding.status !== "idle" && b.binding.status === "idle") return 1;
-        return timeOf(b.binding) - timeOf(a.binding);
+        return recency(b.binding) - recency(a.binding);
       });
     return candidates[0];
   }

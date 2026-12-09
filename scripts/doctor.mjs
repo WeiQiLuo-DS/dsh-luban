@@ -10,7 +10,8 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** 底板标配的 16 个零耦合零件；少一个就说明装载层的清单被改坏了。 */
 export const EXPECTED_PARTS = [
@@ -79,11 +80,24 @@ export function resolveEndpointFor(options = {}) {
   }
 }
 
+function resolvePkgRootForDoctor(workspaceDir, explicitPkgRoot) {
+  if (typeof explicitPkgRoot === "string" && explicitPkgRoot.trim()) return resolve(explicitPkgRoot.trim());
+  if (existsSync(join(workspaceDir, "loader", "index.js"))) return workspaceDir;
+  let cur = dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i += 1) {
+    if (existsSync(join(cur, "loader", "index.js"))) return cur;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return workspaceDir;
+}
+
 async function probeJson(apiBase, path, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${apiBase}${path}`, { signal: controller.signal });
+    const res = await fetch(`${apiBase}${path}`, { headers: { "x-workbench-client": "1" }, signal: controller.signal });
     const text = await res.text();
     let body;
     try {
@@ -106,6 +120,7 @@ async function probeJson(apiBase, path, timeoutMs) {
  */
 export async function runDoctor(options = {}) {
   const workspaceDir = resolve(String(options.workspaceDir ?? process.cwd()));
+  const pkgRoot = resolvePkgRootForDoctor(workspaceDir, options.pkgRoot);
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 2500;
   const checks = [];
   const add = (id, seam, status, detail) => checks.push({ id, seam, status, detail });
@@ -175,10 +190,15 @@ export async function runDoctor(options = {}) {
     const disabled = Array.isArray(config?.disabledParts)
       ? config.disabledParts.filter((id) => EXPECTED_PARTS.includes(id))
       : [];
+    const notReady = parts.filter((part) => part?.status === "not-ready").map((part) => part.id);
     if (missing.length > 0) {
       add("parts-complete", 4, STATUS_FAIL, `缺少零件：${missing.join("、")}（装载层清单被改坏）`);
-    } else if (disabled.length > 0) {
-      add("parts-complete", 4, STATUS_WARN, `${EXPECTED_PARTS.length} 个零件齐全，其中被停用：${disabled.join("、")}（可在「设置 → 工作台」重新启用）`);
+    } else if (disabled.length > 0 || notReady.length > 0) {
+      const notes = [
+        disabled.length > 0 ? `被停用：${disabled.join("、")}` : "",
+        notReady.length > 0 ? `未就绪：${notReady.join("、")}` : "",
+      ].filter(Boolean).join("；");
+      add("parts-complete", 4, STATUS_WARN, `${EXPECTED_PARTS.length} 个零件齐全，其中 ${notes}`);
     } else {
       add("parts-complete", 4, STATUS_PASS, `${EXPECTED_PARTS.length} 个零件全部就位`);
     }
@@ -199,7 +219,7 @@ export async function runDoctor(options = {}) {
   }
 
   // 焊点 1 / 6：静态外壳里的注入标记
-  const loaderFile = join(workspaceDir, "loader", "index.js");
+  const loaderFile = join(pkgRoot, "loader", "index.js");
   const loaderSource = readText(loaderFile);
   if (loaderSource === undefined) {
     add("loader-sync-pulse", 1, STATUS_FAIL, `缺少 ${loaderFile}`);
@@ -219,7 +239,7 @@ export async function runDoctor(options = {}) {
   }
 
   // 焊点 3：角色封闭零件
-  const confinementEntry = join(workspaceDir, "parts", "role-confinement", "index.ts");
+  const confinementEntry = join(pkgRoot, "parts", "role-confinement", "index.ts");
   if (existsSync(confinementEntry)) {
     add("role-confinement", 3, STATUS_PASS, "parts/role-confinement/index.ts 就位");
   } else {
@@ -227,7 +247,7 @@ export async function runDoctor(options = {}) {
   }
 
   // 焊点 7 与内核指针
-  const clientEntry = join(workspaceDir, "client", "index.js");
+  const clientEntry = join(pkgRoot, "client", "index.js");
   const clientSource = readText(clientEntry);
   if (clientSource === undefined) {
     add("client-overlay", 7, STATUS_FAIL, "缺少 client/index.js：跑一次 npm run build");
@@ -246,8 +266,8 @@ export async function runDoctor(options = {}) {
     }
   }
 
-  const activePointer = join(workspaceDir, "dist", "active.json");
-  const prebuiltKernel = join(workspaceDir, "dist", "kernel.mjs");
+  const activePointer = join(pkgRoot, "dist", "active.json");
+  const prebuiltKernel = join(pkgRoot, "dist", "kernel.mjs");
   const kernelReady = existsSync(activePointer) || existsSync(prebuiltKernel);
   add(
     "active-kernel",

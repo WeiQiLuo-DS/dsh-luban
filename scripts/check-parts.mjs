@@ -34,6 +34,9 @@ if (statSync(partsDir, { throwIfNoEntry: false })?.isDirectory()) {
       if (!rel.includes(".test.") && lines > MAX_LINES) {
         errors.push(`LOC_LIMIT: ${rel} has ${lines} lines (max ${MAX_LINES})`);
       }
+      if (rel.startsWith("parts/virtual-cursors/client/") && rel.endsWith(".js") && content.includes("setInterval(")) {
+        errors.push(`NO_SET_INTERVAL: ${rel} must not call setInterval(`);
+      }
       const importRe = /(?:from|import)\s*\(?["']([^"']+)["']\)?/g;
       for (const m of content.matchAll(importRe)) {
         const spec = m[1];

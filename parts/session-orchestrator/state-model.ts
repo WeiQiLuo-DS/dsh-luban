@@ -15,6 +15,7 @@ export interface SessionBinding {
   activeTicketId?: string;
   completedTickets?: string[];
   pendingQueue?: string[];
+  lastCompletedAt?: string;
   lastTitle?: string;
 }
 
@@ -81,6 +82,9 @@ function parseBinding(record: Record<string, unknown>): SessionBinding | undefin
   if (completed) binding.completedTickets = completed;
   const queue = stringArray(record.pendingQueue);
   if (queue) binding.pendingQueue = queue;
+  if (typeof record.lastCompletedAt === "string" && record.lastCompletedAt.trim()) {
+    binding.lastCompletedAt = record.lastCompletedAt.trim();
+  }
   if (typeof record.lastTitle === "string" && record.lastTitle.trim()) binding.lastTitle = record.lastTitle.trim();
   return binding;
 }

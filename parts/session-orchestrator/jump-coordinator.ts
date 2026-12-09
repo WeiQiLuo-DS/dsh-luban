@@ -70,15 +70,22 @@ function readJsonBody(req: HttpReqLike): Promise<Record<string, unknown>> {
 }
 
 function osFocus(title: string): Promise<boolean> {
-  const safe = title.replace(/['"\\\r\n]/g, " ").trim().slice(0, 80);
+  const safe = title.replace(/[\r\n\0]/g, " ").trim().slice(0, 80);
+  if (!safe) return Promise.resolve(false);
   return new Promise((resolveFocus) => {
     if (process.platform === "win32") {
-      const script = `$ws = New-Object -ComObject WScript.Shell; if ($ws.AppActivate('${safe}')) { exit 0 } else { exit 1 }`;
-      execFile("powershell", ["-NoProfile", "-Command", script], { windowsHide: true, timeout: 4000 }, (err) => resolveFocus(!err));
+      const script = "$ws = New-Object -ComObject WScript.Shell; if ($ws.AppActivate($env:WB_JUMP_TITLE)) { exit 0 } else { exit 1 }";
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { windowsHide: true, timeout: 4000, env: { ...process.env, WB_JUMP_TITLE: safe } },
+        (err) => resolveFocus(!err),
+      );
       return;
     }
     if (process.platform === "darwin") {
-      execFile("osascript", ["-e", `tell application "${safe}" to activate`], { timeout: 4000 }, (err) => resolveFocus(!err));
+      const appleSafe = safe.replace(/["\\]/g, " ");
+      execFile("osascript", ["-e", `tell application "${appleSafe}" to activate`], { timeout: 4000 }, (err) => resolveFocus(!err));
       return;
     }
     resolveFocus(false);

@@ -10,6 +10,7 @@ import { executeRemoteCommand } from "./router.ts";
 import {
   discoverImChannels,
   formatFriendlyError,
+  getLanServerStatus,
   isWorkspacePaused,
   parseRemoteCommand,
   remoteCommanderPart,
@@ -644,5 +645,329 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
     } finally {
       await kernel.dispose();
     }
+  });
+
+  it("supports configurable lanPort, errandRoleId, SAFE_OP_RE, and readOnly payment_blocked guard", async () => {
+    const workspaceDir = makeTemp();
+    const homeDir = makeTemp();
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: { disableLanServer: true },
+    });
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
+    try {
+      const cfgRes = (await kernel.handleTool(
+        "wb_remote",
+        { action: "configure", enabled: true, lanPort: 19888, errandRoleId: "worker.custom_errand" },
+        { role: "coordinator" },
+      )) as any;
+      expect(cfgRes.ok).toBe(true);
+      expect(cfgRes.state.lanPort).toBe(19888);
+      expect(cfgRes.state.errandRoleId).toBe("worker.custom_errand");
+
+      // Invalid lanPort rejected
+      expect(() =>
+        new RemoteConfigStore(homeDir).updateConfig({ lanPort: 80 }),
+      ).toThrow(/lanPort/);
+
+      // Poll online and test payment_blocked guard with SAFE_OP_RE + readOnly
+      await invokeRoute(routes, "/remote/mobile/poll", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { waitMs: 0 },
+      });
+
+      const execP = kernel.handleTool(
+        "wb_mobile",
+        { op: "custom_plugin_op", allowQueueOffline: true, timeoutMs: 2000 },
+        { role: "worker" },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const pollOp = await invokeRoute(routes, "/remote/mobile/poll", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { waitMs: 0 },
+      });
+      const actionId = pollOp.json.action?.actionId;
+      expect(actionId).toBeTruthy();
+
+      await invokeRoute(routes, "/remote/mobile/result", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { actionId, ok: true, guardState: "payment_blocked" },
+      });
+      await execP;
+
+      await expect(
+        kernel.handleTool("wb_mobile", { op: "bg_act_batch" }, { role: "worker" }),
+      ).rejects.toThrow(/payment_blocked/);
+      await expect(
+        kernel.handleTool("wb_mobile", { op: "invalid op!" }, { role: "worker" }),
+      ).rejects.toThrow(/非法的 wb_mobile 操作/);
+
+      const roPromise = kernel.handleTool(
+        "wb_mobile",
+        { op: "custom_read_quote", readOnly: true, allowQueueOffline: true, timeoutMs: 2000 },
+        { role: "worker" },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const pollRo = await invokeRoute(routes, "/remote/mobile/poll", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { waitMs: 0 },
+      });
+      expect(pollRo.json.action.op).toBe("custom_read_quote");
+      await invokeRoute(routes, "/remote/mobile/result", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { actionId: pollRo.json.action.actionId, ok: true, guardState: "payment_blocked" },
+      });
+      const roOut = (await roPromise) as any;
+      expect(roOut.ok).toBe(true);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("runs lanPort:0 wireless gateway, blocks public-IP ping/SSRF/non-loopback config, and enforces Joint v2 anti-anchoring", async () => {
+    const workspaceDir = makeTemp("wb-lan-ws-");
+    const homeDir = makeTemp("wb-lan-home-");
+    const sentToCoord: Array<{ sid: string; text: string }> = [];
+    const dispatchedTickets: Array<Record<string, unknown>> = [];
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "sessions.json"), JSON.stringify({ hostSessionId: "sess-eng-1" }), "utf8");
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        lanPort: 0,
+        sessionRuntime: {
+          send: async (sid: string, text: string) => {
+            sentToCoord.push({ sid, text });
+            return { accepted: true };
+          },
+        },
+      },
+    });
+    const chassis = kernel.getChassis();
+    chassis.registerTool({
+      name: "wb_ticket",
+      description: "Mock ticket tool",
+      roles: ["coordinator"],
+      parameters: {},
+      execute: async (args) => {
+        const rec = { ticketId: `T-00${dispatchedTickets.length + 1}`, ...args };
+        dispatchedTickets.push(rec);
+        return rec;
+      },
+    });
+    const routes = chassis.getRoutes?.() ?? [];
+
+    try {
+      // 1) POST /remote/config enforces loopbackOnly and private-IP webhook SSRF block
+      const tokRes = await invokeRoute(routes, "/remote/token", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { action: "reveal" },
+      });
+      const token = String(tokRes.json.token);
+
+      const nonLoopConfig = await invokeRoute(routes, "/remote/config", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { enabled: true },
+      });
+      expect(nonLoopConfig.status).toBe(403);
+
+      const ssrfConfig = await invokeRoute(routes, "/remote/config", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { enabled: true, webhookUrl: "http://192.168.1.10:8080/hook" },
+      });
+      expect(ssrfConfig.status).toBe(400);
+      expect(ssrfConfig.json.error).toContain("SSRF");
+
+      const okConfig = await invokeRoute(routes, "/remote/config", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321", "x-workbench-remote": "1" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { enabled: true, lanPort: 0, errandRoleId: "worker.custom_runner" },
+      });
+      expect(okConfig.status).toBe(200);
+      expect(okConfig.json.state.errandRoleId).toBe("worker.custom_runner");
+
+      // Wait briefly for async lan-server bind on lanPort: 0
+      let lanStatus = getLanServerStatus();
+      for (let i = 0; i < 30 && !lanStatus.lanListening; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        lanStatus = getLanServerStatus();
+      }
+      expect(lanStatus.lanListening).toBe(true);
+      expect(lanStatus.lanPort).toBeGreaterThan(0);
+
+      // Real HTTP probe on dynamic random lanPort
+      const livePing = await fetch(`http://127.0.0.1:${lanStatus.lanPort}/api/workbench-v2/remote/ping`);
+      expect(livePing.status).toBe(200);
+      const livePingJson = (await livePing.json()) as Record<string, unknown>;
+      expect(livePingJson).toMatchObject({
+        ok: true,
+        service: "dsh-luban",
+        contractVersion: 2,
+        lanPort: lanStatus.lanPort,
+        lanListening: true,
+      });
+
+      // Public IP rejected with 403 on /remote/ping
+      const publicPing = await invokeRoute(routes, "/remote/ping", {
+        method: "GET",
+        headers: {},
+        socket: { remoteAddress: "8.8.8.8" },
+      });
+      expect(publicPing.status).toBe(403);
+
+      // 2) GET /remote/state?sinceSeq= returns candidateUrls, mobileDevice, pendingMobileActions, errandRoleId
+      chassis.timeline.append({ kind: "system", topic: "boot", actor: "test", summary: "probe event" });
+      const stAll = await invokeRoute(
+        [{
+          suffix: "/remote/state",
+          handler: (ctx) => routes.find((r) => r.suffix === "/remote/state")!.handler({
+            ...ctx,
+            url: new URL("http://127.0.0.1:4321/api/workbench-v2/remote/state?sinceSeq=0"),
+          }),
+        }],
+        "/remote/state",
+        { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } },
+      );
+      expect(stAll.status).toBe(200);
+      expect(Array.isArray(stAll.json.candidateUrls)).toBe(true);
+      expect(stAll.json.mobileDevice).toMatchObject({ online: false, guardState: "normal" });
+      expect(Array.isArray(stAll.json.pendingMobileActions)).toBe(true);
+      expect(stAll.json.errandRoleId).toBe("worker.custom_runner");
+      expect(stAll.json.events.length).toBeGreaterThanOrEqual(1);
+
+      const latestSeq = Number(stAll.json.latestSeq);
+      const stTail = await invokeRoute(
+        [{
+          suffix: "/remote/state",
+          handler: (ctx) => routes.find((r) => r.suffix === "/remote/state")!.handler({
+            ...ctx,
+            url: new URL(`http://127.0.0.1:4321/api/workbench-v2/remote/state?sinceSeq=${latestSeq}`),
+          }),
+        }],
+        "/remote/state",
+        { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } },
+      );
+      expect(stTail.json.events).toEqual([]);
+
+      // 3) POST /remote/command Joint v2: engineering no-downgrade + stripL1DraftAdvice + custom errandRoleId
+      const engCmd = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: {
+          channel: "mobile-companion",
+          senderId: "owner-1",
+          contextMode: "engineering",
+          tier: "l1_web",
+          escalateToMainBrain: true,
+          stripL1DraftAdvice: true,
+          taskId: "TASK-88",
+          text: "请排查鉴权异常",
+          ownerQuotes: ["登录态总在刷新后掉线"],
+          facts: { endpoint: "/api/auth/session" },
+          l1Draft: "LEAKED_L1_ADVICE_DO_NOT_ANCHOR",
+        },
+      });
+      expect(engCmd.status).toBe(200);
+      expect(engCmd.json.ok).toBe(true);
+      expect(engCmd.json.contractVersion).toBe(2);
+      expect(engCmd.json.effectiveTier).toBe("l3_main");
+      expect(engCmd.json.downgradedRefused).toBe(true);
+      expect(engCmd.json.strippedL1Draft).toBe(true);
+      expect(sentToCoord).toHaveLength(1);
+      expect(sentToCoord[0].text).toContain("登录态总在刷新后掉线");
+      expect(sentToCoord[0].text).toContain("/api/auth/session");
+      expect(sentToCoord[0].text).not.toContain("LEAKED_L1_ADVICE_DO_NOT_ANCHOR");
+
+      const ledgerLines = readFileSync(join(workspaceDir, ".workbench", "dual-ledger.jsonl"), "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(ledgerLines.some((l) => l.track === "owner_facts" && l.downgradedRefused === true && l.strippedL1Draft === true)).toBe(true);
+      expect(ledgerLines.some((l) => l.track === "l1_web_draft" && l.strippedOnEscalation === true)).toBe(true);
+
+      const errandCmd = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: {
+          channel: "mobile-companion",
+          senderId: "owner-1",
+          tier: "errand_no_qa",
+          directWorker: true,
+          text: "帮我查一下附近咖啡馆营业时间",
+        },
+      });
+      expect(errandCmd.status).toBe(200);
+      expect(errandCmd.json.ok).toBe(true);
+      expect(errandCmd.json.mode).toBe("errand");
+      expect(errandCmd.json.effectiveTier).toBe("errand_no_qa");
+      expect(dispatchedTickets[0]).toMatchObject({
+        action: "quick",
+        roleId: "worker.custom_runner",
+        skipQa: true,
+        tier: "errand_no_qa",
+      });
+
+      // 4) Remote Bearer poll/result + queued action reflected in /remote/state.pendingMobileActions
+      const queuedMob = kernel.handleTool(
+        "wb_mobile",
+        { op: "custom_plugin_ping", allowQueueOffline: true, timeoutMs: 2000 },
+        { role: "worker" },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const stPending = await invokeRoute(routes, "/remote/state", {
+        method: "GET",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+      });
+      expect(stPending.json.pendingMobileActions).toHaveLength(1);
+      expect(stPending.json.pendingMobileActions[0].op).toBe("custom_plugin_ping");
+
+      const pollRemote = await invokeRoute(routes, "/remote/mobile/poll", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { deviceId: "companion-1", deviceName: "Test Phone", waitMs: 0 },
+      });
+      expect(pollRemote.status).toBe(200);
+      expect(pollRemote.json.contractVersion).toBe(2);
+      expect(pollRemote.json.action.op).toBe("custom_plugin_ping");
+
+      const resRemote = await invokeRoute(routes, "/remote/mobile/result", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: { actionId: pollRemote.json.action.actionId, ok: true, note: "pong" },
+      });
+      expect(resRemote.status).toBe(200);
+      expect(await queuedMob).toMatchObject({ ok: true, op: "custom_plugin_ping", note: "pong" });
+    } finally {
+      await kernel.dispose();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getLanServerStatus().lanListening).toBe(false);
   });
 });

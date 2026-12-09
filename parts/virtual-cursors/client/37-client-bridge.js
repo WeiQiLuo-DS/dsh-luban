@@ -32,10 +32,12 @@ function bridgeRunAction(action, targetId, opts) {
   if (opts.force === true) args.force = true;
   store.set({ bridgeBusy: targetId });
   return callTool("wb_bridge", args).then(function (res) {
+    var payload = res && res.data && typeof res.data === "object" ? res.data : res;
     store.set({ bridgeBusy: "" });
     var fallback = action === "link" ? "已发放触手" : "已收回触手";
-    flash((res && res.message) || fallback);
-    if (res && res.ok !== false && action === "link" && targetId === "custom") store.set({ customSkillDir: "" });
+    flash((payload && payload.message) || (res && res.message) || fallback);
+    var okFlag = payload && payload.ok !== undefined ? payload.ok : (res && res.ok);
+    if (okFlag !== false && action === "link" && targetId === "custom") store.set({ customSkillDir: "" });
     /* The kernel manual embeds live target statuses: refresh it rather than serve a stale snapshot. */
     if (store.get().manualOpen) bridgeLoadManual();
     else store.set({ manualData: null });

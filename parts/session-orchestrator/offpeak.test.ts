@@ -9,6 +9,7 @@ import {
   SessionOrchestrator,
   evaluateRoleGate,
   fetchLiveOffPeakData,
+  matchLiveSchedule,
   parseDeepSeekPricingHtml,
   parseHolidayPayload,
   type OffPeakLiveCache,
@@ -112,6 +113,11 @@ describe("role-aware live real-time off-peak gate", () => {
     expect(evaluateRoleGate(Date.parse("2026-10-01T10:30:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "offpeak", canDispatch: true });
     expect(evaluateRoleGate(Date.parse("2026-10-10T10:30:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "peak", canDispatch: false });
     expect(evaluateRoleGate(Date.parse("2026-12-12T10:30:00+08:00"), ds, cache, cfg)).toMatchObject({ status: "offpeak", canDispatch: true });
+
+    // Empty host default model falls back to schedules[0] when providerPattern doesn't match "deepseek-host"
+    const customSched = { ...sched, providerPattern: "^custom-provider$" };
+    expect(matchLiveSchedule(undefined, [customSched])).toEqual(customSched);
+    expect(matchLiveSchedule({ provider: "external-agy", model: "gemini" }, [customSched])).toBeUndefined();
   });
 
   it("defers peak DeepSeek backlog tickets, allows urgent bypass, and checkpoints/stops only in-progress workers before peak", async () => {
@@ -140,6 +146,10 @@ describe("role-aware live real-time off-peak gate", () => {
     const timeline = makeTimeline();
     const roles = [makeWorkerRole("deepseek-account", "deepseek-flash")];
     const orch = new SessionOrchestrator({ workspaceDir: ws, config: { ticketsRoot, maxConcurrentWorkers: 4 }, timeline, getRoles: () => roles, registerRuntime: () => {}, getRuntimes: () => [driver] });
+    const fakeFetch = (async (url: string) => {
+      if (url.includes("pricing")) return { ok: true, status: 200, text: async () => SAMPLE_HTML };
+      return { ok: true, status: 200, text: async () => JSON.stringify(SAMPLE_HOLIDAY) };
+    }) as unknown as typeof fetch;
     const gate = new OffPeakGate({
       workspaceDir: ws,
       dshRoot,
@@ -152,6 +162,7 @@ describe("role-aware live real-time off-peak gate", () => {
       onWakeSync: () => orch.sync(),
       timeline,
       nowFn: () => nowMs,
+      fetchFn: fakeFetch,
     });
     orch.setOffPeakGate(gate);
     await gate.configure({ mode: "checkpoint", checkpointMinutes: 5, stopMinutes: 1, startBufferSec: 5 });

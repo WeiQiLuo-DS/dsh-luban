@@ -10,9 +10,10 @@ export interface HotSwapInput {
   mode: ReloadMode;
   now: number;
   emit: (event: string, payload: unknown) => void;
+  reloadKernels?: () => Promise<unknown>;
 }
 
-export function performHotSwap(input: HotSwapInput): Record<string, unknown> {
+export async function performHotSwap(input: HotSwapInput): Promise<Record<string, unknown>> {
   if (!input.hash) {
     return {
       ok: false,
@@ -22,11 +23,27 @@ export function performHotSwap(input: HotSwapInput): Record<string, unknown> {
       error: "磁盘上还没有构建产物：请先 npm run build",
     };
   }
+  let kernelReloaded = false;
+  if (typeof input.reloadKernels === "function") {
+    try {
+      await input.reloadKernels();
+      kernelReloaded = true;
+    } catch (error) {
+      return {
+        ok: false,
+        mode: input.mode,
+        tier: "hot",
+        shellDirty: input.shellDirty,
+        error: `内核热切换失败：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
   try {
     input.emit("client.reload", {
       event: "client.reload",
       clientBundleHash: input.hash,
       reason: "host-reloader:hot",
+      kernelReloaded,
       at: new Date(input.now).toISOString(),
     });
   } catch {
@@ -38,6 +55,7 @@ export function performHotSwap(input: HotSwapInput): Record<string, unknown> {
     tier: "hot",
     shellDirty: input.shellDirty,
     clientBundleHash: input.hash,
+    kernelReloaded,
     broadcast: true,
   };
 }

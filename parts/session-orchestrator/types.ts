@@ -3,7 +3,7 @@ import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrep
 import type { RoleModel, SessionBinding } from "./state.ts";
 
 export interface OffPeakGateHook {
-  checkTicket: (ticket: ReviewTicket, roleModel?: RoleModel) => { deferred: boolean; reason?: string; nextSwitchAt?: number };
+  checkTicket: (ticket: ReviewTicket, roleModel?: RoleModel, roleId?: string) => { deferred: boolean; reason?: string; nextSwitchAt?: number };
 }
 
 export interface SessionOrchestratorOptions {
@@ -83,6 +83,8 @@ export interface ReviewTicket {
   reuseFrom?: string;
   held?: boolean;
   urgent?: boolean;
+  skipQa?: boolean;
+  tier?: string;
   dependsOn?: string[];
   slotId?: string;
   branch?: string;

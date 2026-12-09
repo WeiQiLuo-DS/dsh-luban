@@ -49,6 +49,27 @@ export interface OffPeakConfig {
 
 export const DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
 
+export function validateCustomPricingUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { throw new Error("customPricingUrl 不是合法 URL"); }
+  if (parsed.protocol !== "https:") throw new Error("customPricingUrl 必须使用 https:// 协议");
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !host || host === "localhost" || host === "::1" || host === "::" ||
+    host.endsWith(".local") || host.endsWith(".internal") ||
+    /^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host) ||
+    /^127\./.test(host) || /^10\./.test(host) || /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) || /^0\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
+  ) {
+    throw new Error(`出于安全限制拒绝内网或回环地址：${host}`);
+  }
+  return parsed.toString();
+}
+
 export function defaultOffPeakConfig(): OffPeakConfig {
   return { mode: "off", checkpointMinutes: 5, stopMinutes: 1, startBufferSec: 5 };
 }

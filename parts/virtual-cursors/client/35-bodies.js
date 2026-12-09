@@ -13,6 +13,44 @@ function isImagePath(p) {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(String(p || ""));
 }
 
+function safeLinkHref(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "#";
+  var cleaned = s.replace(/[\u0000-\u0020]+/g, "");
+  if (/^(?:javascript|data|vbscript):/i.test(cleaned)) return "#";
+  return s;
+}
+function renderMarkdownLinks(text) {
+  var s = String(text || "");
+  var re = /\[([^\]]+)\]\(([^)]+)\)/g;
+  var out = [];
+  var last = 0;
+  var m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) out.push(s.slice(last, m.index));
+    var href = safeLinkHref(m[2]);
+    out.push(href === "#" ? m[1] : h("a", { key: "ml-" + m.index, href: href, target: "_blank", rel: "noreferrer", style: { color: C.link } }, m[1]));
+    last = re.lastIndex;
+  }
+  if (!out.length) return s;
+  if (last < s.length) out.push(s.slice(last));
+  return out;
+}
+var EVENT_ACTION_LABELS = {
+  "ticket.dispatched": "派单", "ticket.started": "开工", "ticket.released": "开闸", "ticket.submitted": "交卷",
+  "ticket.completed": "结单", "ticket.reworked": "返工", "ticket.intervene": "插话", "qa.reviewed": "验收",
+  "plan.drafted": "草稿", "blueprint.updated": "蓝图", "preview.updated": "沙盘", "preview.approved": "定稿",
+  "question.opened": "待裁决", "question.resolved": "已裁决", "worktree.merged": "合入", "worktree.conflict": "冲突",
+  "agent.sync": "同步", "mobile.updated": "移动伴侣", "dropin.changed": "热零件", "remote.updated": "远控"
+};
+function humanizeEventText(ev) {
+  if (!ev) return "系统事件";
+  var rawKind = String(ev.kind || ev.event || "").trim();
+  var rawSummary = String(ev.summary || "").trim();
+  var label = EVENT_ACTION_LABELS[rawKind] || "";
+  if (!rawSummary || rawSummary === rawKind) return label || rawKind || "系统事件";
+  return label && rawSummary.indexOf(label) < 0 ? ("[" + label + "] " + rawSummary) : rawSummary;
+}
 function previewSrcFor(v) {
   return /^https?:\/\//i.test(String(v.filePath || ""))
     ? v.filePath
@@ -88,17 +126,17 @@ function previewBody(state) {
         }, "发送给主控")) : null,
       !compareMode ? h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("span", { className: "wb-muted" }, active.filePath),
-        h("a", { href: src, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
+        h("a", { href: safeLinkHref(src), target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 11 } }, "新窗口打开 ↗")) : null,
       compareMode
         ? h("div", { className: "wb-compare-grid", "data-preview-compare": "true" },
           [
             { key: "left", ver: leftV, field: "compareLeftId" },
-            { key: "right", ver: rightV, field: "compareRightId" },
+            { key: "right", ver: rightV, field: "compareRightId" }
           ].map(function (slot) {
             return h("div", { key: slot.key, className: "wb-compare-cell" },
               h("select", {
                 className: "wb-input", value: slot.ver.versionId,
-                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); },
+                onChange: function (e) { var p = {}; p[slot.field] = e.target.value; store.set(p); }
               }, versions.map(function (v) { return h("option", { key: v.versionId, value: v.versionId }, v.label || v.versionId); })),
               previewBox(slot.ver, "wb-preview-frame"));
           }))
@@ -108,8 +146,8 @@ function previewBody(state) {
   if (p && (p.url || p.path)) {
     return h("div", { className: "wb-card", "data-cursor-anchor": "preview" },
       h("h4", { className: "wb-card-title" }, "定稿原型：" + (p.label || "未命名")),
-      h("a", { href: p.url || p.path, target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 12, wordBreak: "break-all" } }, p.url || p.path),
-      p.note ? h("p", { className: "wb-muted" }, String(p.note)) : null);
+      h("a", { href: safeLinkHref(p.url || p.path), target: "_blank", rel: "noreferrer", style: { color: C.link, fontSize: 12, wordBreak: "break-all" } }, p.url || p.path),
+      p.note ? h("p", { className: "wb-muted" }, renderMarkdownLinks(p.note)) : null);
   }
   return h("div", { "data-cursor-anchor": "preview" },
     emptyState("🏔", "原型沙盘", "还没有定稿原型。让主控代理注册 HTML / 图片 / Markdown 后，会在这里直接交互预览。"));
@@ -140,13 +178,14 @@ function liveCursorForTicket(state, ticketId) {
 function renderTicketCard(state, t) {
   var cur = liveCursorForTicket(state, t.ticketId);
   var roleTag = t.roleId ? String(t.roleId).replace(/^worker\./, "") : "";
-  return h("button", {
-    key: t.ticketId, type: "button", className: "wb-ticket",
+  return h("div", {
+    key: t.ticketId, role: "button", tabIndex: 0, className: "wb-ticket",
     "data-sel": state.selectedTicketId === t.ticketId ? "true" : "false",
     "data-role": t.roleId || "worker.dev",
     "data-cursor-anchor": "ticket:" + t.ticketId,
     title: (t.title || t.ticketId) + (t.roleId ? " (" + t.roleId + ")" : ""),
     onClick: function () { openMiniTicket(t.ticketId); },
+    onKeyDown: function (e) { if (e && (e.key === "Enter" || e.key === " ")) { if (e.preventDefault) e.preventDefault(); openMiniTicket(t.ticketId); } }
   },
   h("span", { className: "wb-ticket-id" },
     h("span", { className: "wb-row", style: { gap: 5, flexWrap: "nowrap", minWidth: 0 } },
@@ -203,12 +242,7 @@ function questionsBar(state) {
     }));
 }
 function boardBody(state) {
-  var cols = [
-    { key: "backlog", label: "待派" },
-    { key: "inProgress", label: "施工中" },
-    { key: "inReview", label: "待验" },
-    { key: "done", label: "已完成" },
-  ];
+  var cols = [{ key: "backlog", label: "待派" }, { key: "inProgress", label: "施工中" }, { key: "inReview", label: "待验" }, { key: "done", label: "已完成" }];
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
@@ -216,11 +250,7 @@ function boardBody(state) {
   var bpGroups = {};
   var bpNodesById = {};
   ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
-  tickets.forEach(function (t) {
-    var k = t.nodeId || "quick";
-    if (!bpGroups[k]) bpGroups[k] = [];
-    bpGroups[k].push(t);
-  });
+  tickets.forEach(function (t) { var k = t.nodeId || "quick"; if (!bpGroups[k]) bpGroups[k] = []; bpGroups[k].push(t); });
   return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
@@ -228,32 +258,21 @@ function boardBody(state) {
         tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
       h("div", { className: "wb-row" },
         typeof offpeakBoardChip === "function" ? offpeakBoardChip(state) : null,
-        questions.length > 0 ? h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); },
-        }, "🔔 待人类裁决 (" + questions.length + ")") : null,
-        heldCount > 0 ? h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true",
-          onClick: function () { releaseTickets(); },
-        }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "🔔 待人类裁决 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "▶ 全部开闸 (" + heldCount + ")") : null)),
     typeof fleetMiniBar === "function" ? fleetMiniBar(state) : null,
     questionsBar(state),
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
         var bpNode = bpNodesById[nid];
         var groupLabel = nid === "quick" ? "轻量直派 (quick)" : (bpNode ? (bpNode.title + " (" + nid + ")") : ("蓝图节点：" + nid));
-        return h("div", { key: nid, className: "wb-card" },
-          h("div", { className: "wb-col-title" }, groupLabel),
-          bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+        return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {
         var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-        return h("div", {
-          key: col.key, className: "wb-col", "data-col": col.key,
-          "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key,
-        },
-        h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-        list.map(function (t) { return renderTicketCard(state, t); }));
+        return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
+          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
+          list.map(function (t) { return renderTicketCard(state, t); }));
       })),
     tickets.length
       ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
@@ -266,14 +285,13 @@ function eventsBody(state, panelRect) {
   return h("div", { style: { display: "grid", gap: 4 }, "data-cursor-anchor": "events" }, state.events.slice(0, 40).map(function (ev, i) {
     return h("div", { key: ev.id || i, className: "wb-event" },
       h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.at)),
-      h("span", null, h("b", null, ev.actor || "系统"), " · " + (ev.summary || ev.event)));
+      h("span", null, h("b", null, ev.actor || "系统"), " · " + humanizeEventText(ev)));
   }));
 }
 
 function settingsBody(state) {
   return h("div", { style: { display: "grid", gap: 10 } },
-    h("div", { className: "wb-card" },
-      h("h4", { className: "wb-card-title" }, "⚙ 设置与零件"),
+    h("div", { className: "wb-card" }, h("h4", { className: "wb-card-title" }, "⚙ 设置与零件"),
       h("p", { className: "wb-muted" }, "与 DSH 原生「设置 → 工作台」是同一套开关：停用零件会同步从原生工具表注销（0 残留）。")),
     controlsBody(state, true));
 }
@@ -283,23 +301,13 @@ function pluginPanelBody(id) {
   var rawUrl = spec && typeof spec.entryUrl === "string" ? spec.entryUrl.trim() : "";
   if (rawUrl && /^\/(?!\/)/.test(rawUrl)) {
     var fullUrl = withContextQuery(rawUrl.indexOf(API) === 0 ? rawUrl : (API + rawUrl));
-    return h("iframe", {
-      src: fullUrl, title: (spec && spec.title) || id,
-      className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id,
-      sandbox: "allow-scripts allow-forms",
-    });
+    return h("iframe", { src: fullUrl, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-frame": id, sandbox: "allow-scripts allow-forms" });
   }
   var view = spec && spec.view;
   if (view && typeof view.html === "string" && view.html.trim()) {
-    return h("iframe", {
-      srcDoc: view.html, title: (spec && spec.title) || id,
-      className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id,
-      sandbox: "allow-scripts",
-    });
+    return h("iframe", { srcDoc: view.html, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id, sandbox: "allow-scripts" });
   }
-  if (view && typeof view.text === "string" && view.text.trim()) {
-    return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
-  }
+  if (view && typeof view.text === "string" && view.text.trim()) return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
   return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
 }
 

@@ -298,7 +298,7 @@ rl.on("line", async (line) => {
     expect(text).toContain("MODEL=model-beta");
     expect(text).toContain("IMGS=1");
     expect(text).toContain("MCP=dsh-workbench-v2");
-    expect(text).toContain("ENV=DSH_WORKBENCH_API,DSH_WORKBENCH_HOME,DSH_WORKBENCH_WORKSPACE");
+    expect(text).toContain("ENV=DSH_WORKBENCH_API,DSH_WORKBENCH_HOME,DSH_WORKBENCH_ROLE,DSH_WORKBENCH_SESSION_ID,DSH_WORKBENCH_WORKSPACE");
     expect(text).toContain("P1=allow");
     expect(text).toContain("P2=deny");
     expect(text).toContain("P3=deny");
@@ -544,5 +544,73 @@ setTimeout(() => {
     expect(String(pyContent[0].text)).not.toContain('"base64"');
     expect(String(pyContent[0].text)).toContain("imagesMeta");
     expect(pyContent[1]).toEqual({ type: "image", data: "AAAA", mimeType: "image/png" });
+
+    // 3) Dynamic state.roles + extends + .workbench/parts/* hot-swap drop-in tool discovery
+    const dynHome = makeTempDir();
+    const dynTools: Array<Record<string, unknown>> = [
+      { name: "wb_plan", description: "Plan", roles: ["coordinator"], parameters: {} },
+      { name: "wb_mobile", description: "Mobile", roles: ["worker"], parameters: {} },
+      { name: "wb_submit", description: "Submit", roles: ["worker"], parameters: {} },
+      { name: "wb_review", description: "Review", roles: ["qa"], parameters: {} },
+      { name: "wb_vault", description: "Vault", roles: ["coordinator", "worker", "qa"], parameters: {} },
+      { name: "custom_dropin_tool", description: "Dropin", roles: ["coordinator", "worker", "qa"], parameters: {} },
+    ];
+    let lastDynCall: Record<string, unknown> | null = null;
+    const dynSrv = createServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (url.pathname === "/api/workbench-v2/state") {
+        res.end(JSON.stringify({
+          workspaceDir: targetWs,
+          roles: [
+            { id: "coordinator", category: "coordinator", builtin: true, tools: { allow: ["wb_plan", "wb_ticket"] } },
+            { id: "worker.errand", category: "worker", builtin: true, tools: { allow: ["wb_mobile", "wb_submit"], deny: ["wb_plan"] } },
+            { id: "worker.custom", category: "worker", extends: "worker.errand", builtin: false, tools: { allow: ["wb_vault"], deny: ["wb_mobile"] } },
+            { id: "qa.custom_perf", category: "qa", builtin: false },
+          ],
+          tools: dynTools,
+        }));
+        return;
+      }
+      if (url.pathname === "/api/workbench-v2/tool") {
+        let body = "";
+        req.on("data", (c) => { body += String(c); });
+        req.on("end", () => {
+          lastDynCall = JSON.parse(body);
+          res.end(JSON.stringify({ ok: true, echoedRole: lastDynCall?.roleId }));
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((r) => dynSrv.listen(0, "127.0.0.1", r));
+    const dynPort = (dynSrv.address() as { port: number }).port;
+    writeFileSync(join(dynHome, "runtime-endpoint.json"), JSON.stringify({ apiBase: `http://127.0.0.1:${dynPort}/api/workbench-v2` }), "utf8");
+    const coordRes = await callBridge(
+      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "COORDINATOR" },
+      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
+    );
+    const customWorkerRes = await callBridge(
+      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "WORKER.CUSTOM" },
+      [
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wb_vault", arguments: { action: "search", query: "perf" } } },
+      ],
+    );
+    // Hot-swap a new drop-in tool into /state and verify custom QA role picks it up immediately
+    dynTools.push({ name: "hot_dropin_probe", description: "Hot probe", roles: ["qa"], parameters: {} });
+    const customQaRes = await callBridge(
+      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "qa.custom_perf" },
+      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
+    );
+    dynSrv.close();
+
+    const coordTools = ((coordRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(coordTools).toEqual(["wb_plan", "custom_dropin_tool"]);
+    const customTools = ((customWorkerRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(customTools).toEqual(["wb_submit", "wb_vault"]);
+    expect(lastDynCall).toMatchObject({ name: "wb_vault", role: "WORKER.CUSTOM", roleId: "WORKER.CUSTOM" });
+    const qaTools = ((customQaRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(qaTools).toEqual(["wb_review", "wb_vault", "custom_dropin_tool", "hot_dropin_probe"]);
   });
 });

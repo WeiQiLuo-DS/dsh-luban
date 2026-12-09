@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { resolveTicketsRoot, type IsolationDriver, type IsolationHandle, type PartDefinition } from "../../core/contracts.ts";
 import { createGitWorktreeDriver, samePath, tryAttachBranch } from "./git-driver.ts";
 import { safeMergeWorktree } from "./safe-merge.ts";
@@ -74,11 +74,22 @@ export const worktreeIsolationPart: PartDefinition = {
         throw new Error(`隔离驱动 "${requested}" 在工作区 "${workspaceDir}" 不可用，无法准备工单 ${ticketId}`);
       }
       let handle: IsolationHandle | undefined;
-      if (requested === "git-worktree" && slotDir) {
+      if (slotDir) {
         const diskMeta = findTicketMetaInWorkspace(workspaceDir, ticketId);
         const existingBranch = typeof diskMeta.branch === "string" ? diskMeta.branch.trim() : "";
-        if (existingBranch && !existsSync(slotDir)) {
-          handle = await tryAttachBranch(ticketId, workspaceDir, existingBranch, slotDir);
+        const resolvedSlot = resolve(slotDir);
+        if (requested === "git-worktree") {
+          if (existsSync(resolvedSlot) && existsSync(join(resolvedSlot, ".git")) && existingBranch) {
+            handle = { workDir: resolvedSlot, driverId: "git-worktree", meta: { branch: existingBranch, workspaceDir, ticketId } };
+          } else if (existingBranch && !existsSync(resolvedSlot)) {
+            handle = await tryAttachBranch(ticketId, workspaceDir, existingBranch, resolvedSlot);
+          }
+        } else if (requested === "shadow-dir" && existsSync(resolvedSlot)) {
+          const baselineFiles = Array.isArray(diskMeta.baselineFiles)
+            ? diskMeta.baselineFiles.filter((item): item is string => typeof item === "string")
+            : [];
+          shadowDriver.restoreBaseline(resolvedSlot, workspaceDir, baselineFiles);
+          handle = { workDir: resolvedSlot, driverId: "shadow-dir", meta: { workspaceDir, ticketId, baselineFiles } };
         }
       }
       handle ??= await chosen.prepare(ticketId, workspaceDir, slotDir ? { targetWorkDir: slotDir } : undefined);

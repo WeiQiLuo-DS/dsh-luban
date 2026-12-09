@@ -18,11 +18,13 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   let swapRev = 0;
   let inFlight = 0;
   let swapping = false;
+  let pendingSwaps = 0;
   let startPromise = null;
   const drainWaiters = [];
   const callQueue = [];
   const webServers = new Set();
   const bridgeDisposers = new Set();
+  let swapQueue = Promise.resolve();
 
   const readPointer = () => {
     if (existsSync(activeFile)) return JSON.parse(readFileSync(activeFile, "utf8"));
@@ -36,7 +38,7 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
       return;
     }
     mkdirSync(dirname(activeFile), { recursive: true });
-    const tmp = `${activeFile}.tmp.${Date.now()}`;
+    const tmp = `${activeFile}.${process.pid}.${Date.now()}.${++swapRev}.tmp`;
     writeFileSync(tmp, JSON.stringify(ptr, null, 2) + "\n", "utf8");
     renameSync(tmp, activeFile);
   };
@@ -73,40 +75,66 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
   }
 
   async function swapTo(targetBundlePath) {
+    pendingSwaps += 1;
     swapping = true;
-    await drainInFlight();
-    const prevKernel = currentKernel;
-    const prevController = currentController;
-    const prevPath = currentPath;
-    try {
-      if (prevController) prevController.abort();
-      if (prevKernel) await prevKernel.dispose();
-      const loaded = await loadBundle(targetBundlePath);
-      currentKernel = loaded.kernel;
-      currentController = loaded.controller;
-      currentPath = targetBundlePath;
-      bindWebServers(currentKernel);
-      const existingPtr = readPointer();
-      const nextPrev = prevPath && prevPath !== targetBundlePath ? prevPath : (existingPtr.prev ?? null);
-      writePointer({ current: targetBundlePath, prev: nextPrev });
-      if (onKernelReady) onKernelReady(currentKernel);
-      return { ok: true, rolledBack: false, active: currentPath };
-    } catch (err) {
-      const fallback = prevPath ?? readPointer().prev;
-      if (fallback) {
-        const restored = await loadBundle(fallback);
-        currentKernel = restored.kernel;
-        currentController = restored.controller;
-        currentPath = fallback;
+    const run = async () => {
+      await drainInFlight();
+      const prevKernel = currentKernel;
+      const prevController = currentController;
+      const prevPath = currentPath;
+      let prevDisposed = false;
+      try {
+        // Boot replacement first so getKernel() never exposes a dead kernel mid-swap.
+        const loaded = await loadBundle(targetBundlePath);
+        if (prevController) prevController.abort();
+        if (prevKernel) {
+          prevDisposed = true;
+          await prevKernel.dispose();
+        }
+        currentKernel = loaded.kernel;
+        currentController = loaded.controller;
+        currentPath = targetBundlePath;
         bindWebServers(currentKernel);
+        const existingPtr = readPointer();
+        const nextPrev = prevPath && prevPath !== targetBundlePath ? prevPath : (existingPtr.prev ?? null);
+        writePointer({ current: targetBundlePath, prev: nextPrev });
         if (onKernelReady) onKernelReady(currentKernel);
+        return { ok: true, rolledBack: false, active: currentPath };
+      } catch (err) {
+        let rolledBack = false;
+        if (!prevDisposed && prevKernel) {
+          currentKernel = prevKernel;
+          currentController = prevController;
+          currentPath = prevPath;
+          rolledBack = Boolean(prevPath);
+        } else {
+          const candidates = [prevPath, readPointer().prev].filter((v, i, a) => typeof v === "string" && v && a.indexOf(v) === i);
+          for (const fallback of candidates) {
+            try {
+              const restored = await loadBundle(fallback);
+              currentKernel = restored.kernel;
+              currentController = restored.controller;
+              currentPath = fallback;
+              bindWebServers(currentKernel);
+              if (onKernelReady) onKernelReady(currentKernel);
+              rolledBack = true;
+              break;
+            } catch { /* try next rollback candidate */ }
+          }
+        }
+        if (onRollback) onRollback(err, currentPath);
+        return { ok: false, rolledBack, active: currentPath, error: String(err) };
+      } finally {
+        pendingSwaps = Math.max(0, pendingSwaps - 1);
+        if (pendingSwaps === 0) {
+          swapping = false;
+          flushQueue();
+        }
       }
-      if (onRollback) onRollback(err, currentPath);
-      return { ok: false, rolledBack: Boolean(fallback), active: currentPath, error: String(err) };
-    } finally {
-      swapping = false;
-      flushQueue();
-    }
+    };
+    const next = swapQueue.then(run, run);
+    swapQueue = next.catch(() => {});
+    return next;
   }
 
   async function reload(nextBootOptions = {}) {

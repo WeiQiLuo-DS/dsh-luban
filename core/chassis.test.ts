@@ -97,7 +97,7 @@ describe("createKernel (part assembly & self-describing manifest)", () => {
       ],
     });
 
-    expect(await kernel.handleTool("ping", {})).toBe("pong");
+    expect(await kernel.handleTool("ping", {}, { role: "coordinator" })).toBe("pong");
     expect(kernel.listParts().map((p) => [p.id, p.status])).toEqual([
       ["active-part", "active"],
       ["unready-part", "not-ready"],

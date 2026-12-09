@@ -127,6 +127,8 @@ function scanColumn(
     const isolationDriver = strField(meta, "isolationDriver");
     const held = meta.held === true;
     const urgent = meta.urgent === true;
+    const skipQa = meta.skipQa === true;
+    const tier = strField(meta, "tier");
     const dependsOn = Array.isArray(meta.dependsOn)
       ? meta.dependsOn.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim())
       : undefined;
@@ -139,6 +141,8 @@ function scanColumn(
       ...(reuseFrom ? { reuseFrom } : {}),
       ...(held ? { held: true } : {}),
       ...(urgent ? { urgent: true } : {}),
+      ...(skipQa ? { skipQa: true } : {}),
+      ...(tier ? { tier } : {}),
       ...(dependsOn?.length ? { dependsOn } : {}),
       ...(branch ? { branch } : {}),
       ...(slotId ? { slotId } : {}),

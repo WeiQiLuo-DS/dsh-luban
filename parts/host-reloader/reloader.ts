@@ -16,9 +16,9 @@ import {
   writeJsonFile,
   type LaunchPlan,
 } from "./launch-plan.ts";
-import { dryRunPath, handoffPath, launchPlanPath } from "./handoff.ts";
+import { dryRunPath, launchPlanPath } from "./handoff.ts";
 import { evaluateIdle, readBusySnapshot, type BusySnapshot, type IdleVerdict } from "./idle.ts";
-import { buildHandoff, executeSilentRestart, spawnCommand } from "./restart.ts";
+import { executeSilentRestart, writeDryRunPreview } from "./restart.ts";
 import { performHotSwap } from "./hot.ts";
 import { renderStatus } from "./status.ts";
 import { ChassisLink } from "./chassis.ts";
@@ -147,38 +147,52 @@ export class HostReloader {
     });
   }
 
-  /** Tier 1: ask every open page to swap its bundle in place. Never touches the process. */
-  hot(mode: ReloadMode = "hot"): Record<string, unknown> {
-    const result = performHotSwap({
+  private activeWorkspaceDir(): string {
+    const getter = this.config.getWorkspaceDir;
+    const raw = typeof getter === "function" ? (getter as () => unknown)() : this.workspaceDir;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : this.workspaceDir;
+  }
+
+  /** Tier 1: reload every workspace kernel and broadcast the fresh browser bundle. Never kills the host. */
+  async hot(mode: ReloadMode = "hot"): Promise<Record<string, unknown>> {
+    const reloadKernels = typeof this.config.reloadKernels === "function"
+      ? (this.config.reloadKernels as () => Promise<unknown>)
+      : undefined;
+    const result = await performHotSwap({
       hash: this.clientHash(),
       shellDirty: this.shellDirty,
       mode,
       now: this.now(),
       emit: (event, payload) => this.emitEvent(event, payload),
+      reloadKernels,
     });
     if (result.ok === true) this.tier = "hot";
     return result;
   }
 
-  handle(raw: ReloadRequest): Record<string, unknown> {
+  async handle(raw: ReloadRequest): Promise<Record<string, unknown>> {
     const requested = typeof raw.mode === "string" ? raw.mode.trim().toLowerCase() : "auto";
     const mode = (MODES.includes(requested as ReloadMode) ? requested : "auto") as ReloadMode;
     if (mode === "status") return { ...this.status(), mode: "status" };
     if (mode === "cancel") return this.cancel();
     if (mode === "hot") return this.hot("hot");
     if (mode === "restart") return this.arm(raw, "restart");
-    // auto: 99% of edits only need the bundle; the shell is the only reason to arm.
+    // auto: 99% of edits only need the bundle + kernel reload; the shell is the only reason to arm.
     return this.shellDirty ? this.arm(raw, "auto") : this.hot("auto");
   }
 
   /** Arm the silent restart (or dry-run it): validate the plan before anything can be killed. */
   arm(raw: ReloadRequest, mode: ReloadMode): Record<string, unknown> {
     const now = this.now();
+    const wsDir = this.activeWorkspaceDir();
     this.mode = mode;
+    if (raw.dryRun === true && (this.phase === "counting" || this.phase === "armed")) {
+      return { ...this.status(), ok: false, error: "当前已有倒计时中的真实重启，请先 cancel 再 dryRun" };
+    }
     this.quietWindowSec = clampNumber(raw.quietWindowSec, Number.isFinite(this.quietWindowSec) ? this.quietWindowSec : DEFAULT_QUIET_SEC, 0, 600);
     this.countdownSec = clampNumber(raw.countdownSec, Number.isFinite(this.countdownSec) ? this.countdownSec : DEFAULT_COUNTDOWN_SEC, 0, 60);
     this.dryRun = raw.dryRun === true;
-    this.enableParts = cleanPartIds(raw.enableParts);
+    if (Array.isArray(raw.enableParts)) this.enableParts = cleanPartIds(raw.enableParts);
     if (this.phase === "counting" || this.phase === "armed") {
       // Re-arming with a shorter countdown (the UI's [立即]) must actually move the deadline.
       if (this.phase === "counting") this.countingUntil = now + this.countdownSec * 1000;
@@ -205,25 +219,16 @@ export class HostReloader {
     this.lastActivityAt = now;
     this.countingUntil = null;
     if (this.dryRun) {
-      const runId = `hr-preview-${now}`;
-      const handoff = buildHandoff({
-        runId,
-        workspaceDir: this.workspaceDir,
+      const previewPath = dryRunPath(this.homeDir);
+      writeJsonFile(previewPath, writeDryRunPreview({
+        plan,
+        homeDir: this.homeDir,
+        workspaceDir: wsDir,
         coordinatorSessionId: this.coordinatorId(),
         enableParts: this.enableParts,
-        requestedAt: new Date(now).toISOString(),
-        oldPid: plan.pid,
-        planPath: launchPlanPath(this.homeDir),
-      });
-      const previewPath = dryRunPath(this.homeDir);
-      writeJsonFile(previewPath, {
-        dryRun: true,
-        wouldKillPid: plan.pid,
-        plan,
-        handoff,
-        spawnCommand: spawnCommand(plan, handoffPath(this.homeDir), launchPlanPath(this.homeDir)),
-        at: new Date(now).toISOString(),
-      });
+        now,
+        previewPath,
+      }));
       this.phase = "dry-run";
       this.publish();
       return { ...this.status(), ok: true, tier: "restart", dryRun: true, previewPath, plan };
@@ -260,6 +265,7 @@ export class HostReloader {
 
   /** One scheduler beat. Exposed so tests drive time without real timers. */
   tick(nowMs?: number): Record<string, unknown> {
+    if (this.dryRun) return this.status();
     const now = Number.isFinite(nowMs) ? Number(nowMs) : this.now();
     if (this.phase === "armed") {
       const idle = this.idle(now);
@@ -283,6 +289,7 @@ export class HostReloader {
   }
 
   private fire(now: number): Record<string, unknown> {
+    if (this.dryRun) return this.status();
     const plan = this.plan;
     if (!plan) {
       this.phase = "failed";
@@ -300,7 +307,7 @@ export class HostReloader {
     const outcome = executeSilentRestart({
       plan,
       homeDir: this.homeDir,
-      workspaceDir: this.workspaceDir,
+      workspaceDir: this.activeWorkspaceDir(),
       coordinatorSessionId: this.coordinatorId(),
       enableParts: this.enableParts,
       runId: this.runId,

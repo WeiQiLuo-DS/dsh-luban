@@ -18,13 +18,17 @@ function useStoreTick() {
  * store is user-visible state (open windows, drafts, expanded sections, popovers) and is carried
  * over wholesale — a hand-maintained whitelist is exactly how a note draft gets dropped.
  */
-var HOT_SWAP_SKIP_KEYS = { busyId: 1, bridgeBusy: 1, manualLoading: 1, capsuleDragging: 1, dragging: 1, resizing: 1 };
+var HOT_SWAP_SKIP_KEYS = {
+  busyId: 1, bridgeBusy: 1, manualLoading: 1, remoteLoading: 1, remoteBusy: 1, fleetRehearsing: 1, capsuleDragging: 1, dragging: 1, resizing: 1
+};
 
 /** Tear this bundle instance down without touching the DOM the new instance is about to own. */
 function disposeRuntime() {
   if (runtimeDisposed) return true;
   runtimeDisposed = true;
   try { disconnectEvents(); } catch (e) {}
+  try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
+  try { if (typeof disposeIframeCursorBridge === "function") disposeIframeCursorBridge(); } catch (e) {}
   try { disarmCursorExpiry(); } catch (e) {}
   try { stopReloadTicker(); } catch (e) {}
   try { if (typeof stopFleetDemo === "function") stopFleetDemo(); } catch (e) {}

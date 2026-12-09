@@ -97,6 +97,10 @@ export interface RemoteConfig {
   webhookSecret: string;
   notify: RemoteNotifyPrefs;
   token: string;
+  feishuAllowedSenders?: string[];
+  allowPrivateWebhook?: boolean;
+  lanPort?: number;
+  errandRoleId?: string;
   updatedAt: string;
 }
 
@@ -116,17 +120,42 @@ export interface RemoteCommandInput {
   text: string;
   workspaceDir?: string;
   idempotencyKey?: string;
+  contextMode?: "life" | "engineering";
+  tier?: "auto" | "l1_web" | "errand_no_qa" | "l3_main";
+  escalateToMainBrain?: boolean;
+  stripL1DraftAdvice?: boolean;
+  facts?: string[] | Record<string, unknown>;
+  ownerQuotes?: string[];
+  l1Draft?: string;
+  taskId?: string;
+  directWorker?: boolean;
+  roleId?: string;
 }
 
 export interface RemoteCommandResult {
   ok: boolean;
-  mode: "local" | "coordinator" | "duplicate" | "unhandled";
+  mode: "local" | "coordinator" | "errand" | "duplicate" | "unhandled";
   reply: string;
   action?: string;
+  contractVersion?: number;
+  effectiveTier?: "l1_web" | "errand_no_qa" | "l3_main";
+  strippedL1Draft?: boolean;
+  downgradedRefused?: boolean;
+  ticketId?: string;
   data?: unknown;
 }
 
+export interface MobileDevicePresence {
+  online: boolean;
+  deviceId?: string;
+  deviceName?: string;
+  capabilities?: string[];
+  guardState: "normal" | "captcha_or_login" | "payment_blocked";
+  lastSeenAt?: string;
+}
+
 export interface RemotePublicState {
+  contractVersion: number;
   enabled: boolean;
   paused: boolean;
   imAvailable: boolean;
@@ -136,6 +165,14 @@ export interface RemotePublicState {
   notify: RemoteNotifyPrefs;
   hasToken: boolean;
   tokenHint: string;
+  lanPort: number;
+  lanListening: boolean;
+  lanError?: string;
+  errandRoleId: string;
+  candidateUrls: string[];
+  latestSeq: number;
+  mobileDevice: MobileDevicePresence;
+  pendingMobileActions: Array<Record<string, unknown>>;
   recentDeliveries: DeliveryLogItem[];
   feishuActiveBots: string[];
   commandEndpoint: string;

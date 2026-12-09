@@ -1,8 +1,9 @@
-/** Access gates, JSON body parser, board snapshot reader, and safe public state builder. */
+/** Access gates, private-IP firewall, JSON body parser, board snapshot reader, and public state builder. */
 import { basename, join } from "node:path";
 import type { WorkbenchChassis } from "../../core/contracts.ts";
 import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
+import type { MobileCompanionHub } from "./mobile-hub.ts";
 import { isWorkspacePaused, maskToken, type RemoteConfigStore } from "./store.ts";
 import type { BoardStatusSnapshot, DshImLike, OpenQuestionSummary, RemotePublicState } from "./types.ts";
 
@@ -12,6 +13,8 @@ export interface ReqLike {
   body?: unknown;
   socket?: { remoteAddress?: string };
   connection?: { remoteAddress?: string };
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  off?: (event: string, listener: (...args: unknown[]) => void) => void;
   [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
 }
 
@@ -28,6 +31,7 @@ export interface RouterDeps {
   store: RemoteConfigStore;
   dispatcher: RemoteDispatcher;
   feishuIntake: FeishuIntakeManager;
+  mobileHub?: MobileCompanionHub;
   getDshIm: () => DshImLike | null | undefined;
   getCoordinatorSessionId: () => string;
   sendToCoordinator: (sessionId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
@@ -44,9 +48,11 @@ export interface RouterDeps {
     error?: string;
   }>;
   getApiBase: () => string;
+  getLanStatus?: () => { lanPort: number; lanListening: boolean; lanError?: string; candidateUrls: string[] };
+  onConfigUpdated?: (enabled: boolean) => void;
 }
 
-function headerValue(req: ReqLike, name: string): string {
+export function headerValue(req: ReqLike, name: string): string {
   const headers = req?.headers ?? {};
   const wanted = name.toLowerCase();
   for (const key of Object.keys(headers)) {
@@ -58,14 +64,56 @@ function headerValue(req: ReqLike, name: string): string {
   return "";
 }
 
+function normalizeIp(raw: unknown): string {
+  return String(raw ?? "").trim().replace(/%\S+$/, "").replace(/^::ffff:/i, "").toLowerCase();
+}
+
 export function isLoopbackPeer(req: ReqLike): boolean {
-  const raw = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
-  if (!raw) return true;
-  const addr = raw.replace(/^::ffff:/i, "").toLowerCase();
+  const addr = normalizeIp(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "");
   return addr === "127.0.0.1" || addr === "::1";
 }
 
-function hasProxyHop(req: ReqLike): boolean {
+export function isPrivateOrLoopbackPeer(rawAddr?: string): boolean {
+  const addr = normalizeIp(rawAddr ?? "");
+  if (!addr) return false;
+  if (addr === "::1" || addr.startsWith("fe80:") || addr.startsWith("fc") || addr.startsWith("fd")) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 127 || a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+export function isDisallowedWebhookHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").replace(/%\S+$/, "").toLowerCase();
+  if (!host || host === "localhost" || host === "0.0.0.0" || host === "::" || host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  return isPrivateOrLoopbackPeer(host);
+}
+
+export function validateWebhookUrl(raw: string, allowPrivate = false): string {
+  const clean = raw.trim();
+  if (!clean) return "";
+  let parsed: URL;
+  try { parsed = new URL(clean); } catch {
+    throw new Error("推送地址格式不对，请填写以 http:// 或 https:// 开头的完整网址（或留空）。");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("推送地址仅支持 http:// 或 https:// 协议。");
+  }
+  if (!allowPrivate && isDisallowedWebhookHost(parsed.hostname)) {
+    throw new Error(`出于防内网探测（SSRF）限制，拒绝回环或内网地址：${parsed.hostname}`);
+  }
+  return parsed.toString();
+}
+
+export function hasProxyHop(req: ReqLike): boolean {
   return ["x-forwarded-for", "x-real-ip", "forwarded"].some((h) => headerValue(req, h) !== "");
 }
 
@@ -92,7 +140,7 @@ export function checkRemoteAccess(
   if (/^Bearer\s+/i.test(auth)) {
     const token = auth.replace(/^Bearer\s+/i, "").trim();
     if (opts.loopbackOnly && (!isLoopbackPeer(req) || hasProxyHop(req))) {
-      return { ok: false, status: 403, message: "出于安全保护，查看或重置访问密钥只能在本机电脑操作。" };
+      return { ok: false, status: 403, message: "出于安全保护，查看密钥或修改系统配置只能在本机电脑操作。" };
     }
     if (store.verifyToken(token)) return { ok: true, status: 200, message: "ok" };
     return { ok: false, status: 401, message: "访问密钥不对，请在电脑端「手机遥控」里复制最新的密钥。" };
@@ -117,14 +165,23 @@ export function sendJson(res: ResLike, status: number, body: unknown): void {
   res.end?.(JSON.stringify(body ?? null));
 }
 
-export async function readJsonBody(req: ReqLike): Promise<Record<string, unknown>> {
+export async function readJsonBody(req: ReqLike, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
   let text = "";
   if (req.body !== undefined) {
     text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-  } else if (typeof req?.[Symbol.asyncIterator] === "function") {
-    for await (const chunk of req as AsyncIterable<unknown>) {
-      text += typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`请求体超过上限（${maxBytes} bytes）`);
     }
+  } else if (typeof req?.[Symbol.asyncIterator] === "function") {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req as AsyncIterable<unknown>) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(typeof chunk === "string" ? chunk : (chunk as Uint8Array));
+      total += buf.length;
+      if (total > maxBytes) throw new Error(`请求体超过上限（${maxBytes} bytes）`);
+      chunks.push(buf);
+    }
+    text = Buffer.concat(chunks).toString("utf8");
   }
   if (!text.trim()) return {};
   const parsed: unknown = JSON.parse(text);
@@ -145,12 +202,8 @@ export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: strin
     if (typeof contributions.questions === "function") rawQuestions = contributions.questions();
   } catch { /* ignore */ }
 
-  const cols = (rawTickets?.columns && typeof rawTickets.columns === "object"
-    ? rawTickets.columns
-    : {}) as Record<string, unknown[]>;
-  const counts = (rawTickets?.counts && typeof rawTickets.counts === "object"
-    ? rawTickets.counts
-    : {}) as Record<string, number>;
+  const cols = (rawTickets?.columns && typeof rawTickets.columns === "object" ? rawTickets.columns : {}) as Record<string, unknown[]>;
+  const counts = (rawTickets?.counts && typeof rawTickets.counts === "object" ? rawTickets.counts : {}) as Record<string, number>;
   const backlogList = Array.isArray(cols.backlog) ? cols.backlog : [];
   const inProgressList = Array.isArray(cols.inProgress) ? cols.inProgress : [];
   const inReviewList = Array.isArray(cols.inReview) ? cols.inReview : [];
@@ -190,7 +243,14 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
   const cfg = deps.store.getConfig();
   const apiBase = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const im = deps.getDshIm?.();
+  const lan = deps.getLanStatus?.() ?? { lanPort: cfg.lanPort ?? 8952, lanListening: false, candidateUrls: [] };
+  const resolvedLanPort = cfg.lanPort === 0 && lan.lanListening && lan.lanPort > 0
+    ? lan.lanPort
+    : (cfg.lanPort ?? lan.lanPort ?? 8952);
+  const allEvents = deps.chassis.timeline.readAll?.() ?? [];
+  const latestSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
   return {
+    contractVersion: 2,
     enabled: cfg.enabled,
     paused: isWorkspacePaused(deps.workspaceDir),
     imAvailable: Boolean(im && (typeof im.send === "function" || typeof im.listBots === "function")),
@@ -200,6 +260,14 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
     notify: cfg.notify,
     hasToken: Boolean(cfg.token),
     tokenHint: maskToken(cfg.token),
+    lanPort: resolvedLanPort,
+    lanListening: lan.lanListening,
+    ...(lan.lanError ? { lanError: lan.lanError } : {}),
+    errandRoleId: cfg.errandRoleId || "worker.errand",
+    candidateUrls: lan.candidateUrls,
+    latestSeq,
+    mobileDevice: deps.mobileHub?.getPresence() ?? { online: false, guardState: "normal" },
+    pendingMobileActions: deps.mobileHub?.peekPendingActions() ?? [],
     recentDeliveries: deps.store.getRecentDeliveries(),
     feishuActiveBots: deps.feishuIntake.activeBots(),
     commandEndpoint: `${apiBase}/remote/command`,

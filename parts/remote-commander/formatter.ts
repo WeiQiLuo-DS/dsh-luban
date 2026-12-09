@@ -161,7 +161,7 @@ export function formatAlertCard(
   }
   return [
     `⚠️ 代理运行出现异常${prefix}`,
-    clipText(payload.error || payload.reason || payload.summary || "任务执行意外中断。", 160),
+    clipText(payload.message || payload.detail || payload.error || payload.reason || payload.summary || "任务执行意外中断。", 160),
     "👉 可回复「进度」查看现状，或「继续」尝试恢复。",
   ].join("\n");
 }

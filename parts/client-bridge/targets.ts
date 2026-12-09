@@ -196,10 +196,17 @@ export function linkTarget(opts: BridgeTargetOptions & { targetId: string }): Br
 
   const targetSkillPath = skillFilePath(before.skillDir);
   const targetScriptPath = scriptFilePath(before.skillDir);
+  const doctorSource = join(resolvePkgRoot(opts), "scripts", "doctor.mjs");
+  const targetDoctorPath = join(before.skillDir, "scripts", "doctor.mjs");
+  const written = [targetSkillPath, targetScriptPath];
   try {
     mkdirSync(join(before.skillDir, "scripts"), { recursive: true });
     writeFileSync(targetSkillPath, renderSkillMarkdown(), "utf8");
     copyFileSync(scriptSource, targetScriptPath);
+    if (existsSync(doctorSource)) {
+      copyFileSync(doctorSource, targetDoctorPath);
+      written.push(targetDoctorPath);
+    }
   } catch (error) {
     return {
       ok: false,
@@ -220,7 +227,7 @@ export function linkTarget(opts: BridgeTargetOptions & { targetId: string }): Br
     action: "link",
     status: after.status,
     target: after,
-    written: [targetSkillPath, targetScriptPath],
+    written,
     removed: [],
     retained: after.extras,
     message:
@@ -262,7 +269,8 @@ export function unlinkTarget(opts: BridgeTargetOptions & { targetId: string }): 
   }
 
   const removed: string[] = [];
-  for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir)]) {
+  const doctorCopy = join(before.skillDir, "scripts", "doctor.mjs");
+  for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir), doctorCopy]) {
     if (!existsSync(file)) continue;
     try {
       rmSync(file, { force: true });

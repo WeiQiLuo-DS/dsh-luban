@@ -1,23 +1,22 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { KnowledgeHit, KnowledgeSource, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
+import type { KnowledgeHit, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
+import { computeCorpusFingerprint, ftsSearch, multiTermLikeSearch, type CorpusDirRef } from "./fts.ts";
 import { registerVaultTool } from "./tool.ts";
 
 const MEMORY_SOURCE = "builtin.memory";
 const DEFAULT_USER_MAX = 4_000, DEFAULT_JOURNAL_MAX = 8_000, DEFAULT_WINDOW_HOURS = 48, DEFAULT_TOP_K = 8;
-export interface CorpusDir { id: string; name: string; dir: string }
+export type CorpusDir = CorpusDirRef;
 export interface BootSnapshotOptions { now?: Date; userMaxChars?: number; journalMaxChars?: number; windowHours?: number }
 export interface JournalInput { topic: string; summary: string; tags?: string[]; recordedAt?: string }
 export interface JournalEntry { topic: string; summary: string; tags: string[]; recordedAt: string }
 interface DocRow { group: string; title: string; body: string; locator: string }
+
 function clip(text: string, max: number): string {
   if (max <= 0) return "";
   if (text.length <= max) return text;
   return max === 1 ? "…" : `${text.slice(0, max - 1)}…`;
-}
-function escapeLike(term: string): string {
-  return term.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 function readText(path: string): string | undefined {
   try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); } catch { return undefined; }
@@ -34,23 +33,7 @@ function walk(dir: string, visit: (full: string, rel: string) => void, rel = "")
       if (entry.isDirectory()) walk(full, visit, next);
       else if (entry.isFile()) visit(full, next);
     }
-  } catch { /* missing or unreadable directory: nothing to index */ }
-}
-
-function ftsMatch(term: string): string {
-  const tokens = term.match(/[\p{L}\p{N}_]+/gu) ?? [];
-  return tokens.map((token) => `"${token.replace(/"/g, '""')}"`).join(" OR ");
-}
-
-function makeSnippet(text: string, term: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  const at = flat.toLowerCase().indexOf(term.toLowerCase());
-  if (at < 0) return clip(flat, 160);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, at + term.length + 80);
-  const before = flat.slice(start, at);
-  const after = flat.slice(at + term.length, end);
-  return `${start > 0 ? "…" : ""}${before}[${flat.slice(at, at + term.length)}]${after}${end < flat.length ? "…" : ""}`;
+  } catch { /* missing directory */ }
 }
 
 function normalizeCorpusDirs(value: unknown): CorpusDir[] {
@@ -67,18 +50,26 @@ function normalizeCorpusDirs(value: unknown): CorpusDir[] {
   return out;
 }
 
-/** Plain-text personal memory plus a disposable SQLite FTS5 retrieval index. */
+/** Plain-text personal memory plus a disposable SQLite FTS5 trigram retrieval index. */
 export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: CorpusDir[] }) {
   const memoryDir = opts.memoryDir;
   const corpusDirs = opts.corpusDirs ?? [];
   const indexPath = join(memoryDir, "index.sqlite");
   let db: DatabaseSync | undefined;
+  let lastFingerprint = "";
+  let opChain: Promise<void> = Promise.resolve();
 
-  function close(): void {
-    if (!db) return;
-    const handle = db;
-    db = undefined;
-    try { handle.close(); } catch { /* close is idempotent */ }
+  const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = opChain.then(fn, fn);
+    opChain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+
+  function closeHandle(handle?: DatabaseSync): void {
+    const target = handle ?? db;
+    if (!target) return;
+    if (target === db) db = undefined;
+    try { target.close(); } catch { /* close is idempotent */ }
   }
 
   function pushFile(out: DocRow[], full: string, group: string, locator: string): void {
@@ -107,7 +98,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
           group: MEMORY_SOURCE, title: topic || `journal line ${index + 1}`,
           body: [topic, summary, tags.join(" ")].filter(Boolean).join(" · "), locator: `journal.jsonl:${index + 1}`,
         });
-      } catch { /* malformed journal lines must not poison the index */ }
+      } catch { /* ignore */ }
     }
     for (const corpus of corpusDirs) {
       walk(corpus.dir, (full, rel) => {
@@ -117,8 +108,8 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
     return out;
   }
 
-  async function rebuildIndex(): Promise<void> {
-    close();
+  function rebuildIndexSync(): void {
+    closeHandle();
     mkdirSync(memoryDir, { recursive: true });
     for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(indexPath + suffix, { force: true });
     const handle = new DatabaseSync(indexPath);
@@ -127,8 +118,8 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
     handle.exec("CREATE TABLE docs (id INTEGER PRIMARY KEY, source_group TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, locator TEXT NOT NULL)");
     let useFts = true;
     try {
-      handle.exec("CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, content='docs', content_rowid='id', tokenize='unicode61')");
-    } catch { useFts = false; /* older Node builds without FTS5 use LIKE */ }
+      handle.exec("CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, content='docs', content_rowid='id', tokenize=trigram)");
+    } catch { useFts = false; }
     const insertDoc = handle.prepare("INSERT INTO docs (source_group, title, body, locator) VALUES (?, ?, ?, ?)");
     const insertFts = useFts ? handle.prepare("INSERT INTO docs_fts (rowid, title, body) VALUES (?, ?, ?)") : undefined;
     handle.exec("BEGIN");
@@ -138,56 +129,29 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
         insertFts?.run(result.lastInsertRowid, doc.title, doc.body);
       }
       handle.exec("COMMIT");
+      lastFingerprint = computeCorpusFingerprint(memoryDir, corpusDirs);
     } catch (error) {
       handle.exec("ROLLBACK");
       throw error;
-    } finally { close(); }
+    } finally { closeHandle(handle); }
   }
 
-  function ftsSearch(term: string, topK: number, group?: string): KnowledgeHit[] {
-    const match = ftsMatch(term);
-    if (!db || !match) return [];
-    try {
-      const rows = db.prepare(
-        `SELECT d.source_group AS source_group, d.locator AS locator,
-                snippet(docs_fts, 1, '[', ']', '…', 24) AS snippet, bm25(docs_fts) AS rank
-         FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
-         WHERE docs_fts MATCH ? AND (? IS NULL OR d.source_group = ?)
-         ORDER BY rank LIMIT ?`,
-      ).all(match, group ?? null, group ?? null, topK);
-      return rows.map((row) => {
-        const rank = Number(row.rank ?? 0);
-        return { snippet: String(row.snippet ?? ""), source: String(row.source_group ?? ""),
-          locator: String(row.locator ?? ""), score: rank < 0 ? -rank : 0.5 };
-      });
-    } catch { return []; }
-  }
+  const rebuildIndex = (): Promise<void> => serialized(async () => rebuildIndexSync());
 
-  function likeSearch(term: string, topK: number, group?: string): KnowledgeHit[] {
-    if (!db) return [];
-    const pattern = `%${escapeLike(term)}%`;
-    const rows = db.prepare(
-      `SELECT source_group, locator, title, body FROM docs
-       WHERE (? IS NULL OR source_group = ?) AND (body LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')
-       ORDER BY id LIMIT ?`,
-    ).all(group ?? null, group ?? null, pattern, pattern, topK);
-    return rows.map((row) => ({
-      snippet: makeSnippet(String(row.body ?? row.title ?? ""), term), source: String(row.source_group ?? ""),
-      locator: String(row.locator ?? ""), score: 0.5,
-    }));
-  }
-
-  async function query(q: string, queryOpts: { topK?: number; sourceGroup?: string } = {}): Promise<KnowledgeHit[]> {
-    const term = (q ?? "").trim();
-    if (!term) return [];
-    const topK = Math.min(50, Math.max(1, Math.floor(queryOpts.topK ?? DEFAULT_TOP_K) || DEFAULT_TOP_K));
-    if (!existsSync(indexPath)) await rebuildIndex();
-    db = new DatabaseSync(indexPath);
-    try {
-      const hits = ftsSearch(term, topK, queryOpts.sourceGroup);
-      return hits.length > 0 ? hits : likeSearch(term, topK, queryOpts.sourceGroup);
-    } finally { close(); }
-  }
+  const query = (q: string, queryOpts: { topK?: number; sourceGroup?: string } = {}): Promise<KnowledgeHit[]> =>
+    serialized(async () => {
+      const term = (q ?? "").trim();
+      if (!term) return [];
+      const topK = Math.min(50, Math.max(1, Math.floor(queryOpts.topK ?? DEFAULT_TOP_K) || DEFAULT_TOP_K));
+      const fp = computeCorpusFingerprint(memoryDir, corpusDirs);
+      if (!existsSync(indexPath) || (lastFingerprint && fp !== lastFingerprint) || !lastFingerprint) rebuildIndexSync();
+      const handle = new DatabaseSync(indexPath);
+      db = handle;
+      try {
+        const hits = ftsSearch(handle, term, topK, queryOpts.sourceGroup);
+        return hits.length > 0 ? hits : multiTermLikeSearch(handle, term, topK, queryOpts.sourceGroup);
+      } finally { closeHandle(handle); }
+    });
 
   async function getBootSnapshot(snapOpts: BootSnapshotOptions = {}): Promise<{ userMd: string; recentJournal: string; totalChars: number }> {
     const now = (snapOpts.now ?? new Date()).getTime();
@@ -246,7 +210,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
           needsNewline = buf[0] !== 0x0a;
         } finally { closeSync(fd); }
       }
-    } catch { /* first entry: journal does not exist yet */ }
+    } catch { /* first entry */ }
     appendFileSync(file, `${needsNewline ? "\n" : ""}${JSON.stringify(record)}\n`, "utf8");
     return record;
   }
@@ -261,14 +225,14 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
     return entries.map(([rel, title]) => `- ${rel} — ${title}`).join("\n");
   }
 
-  return { getBootSnapshot, appendJournal, rebuildIndex, query, getWikiIndex, close };
+  return { getBootSnapshot, appendJournal, rebuildIndex, query, getWikiIndex, close: () => closeHandle() };
 }
 
 /** Single self-describing part: personal memory + per-corpus knowledge sources. */
 export const knowledgeVaultPart: PartDefinition = {
   id: "knowledge-vault",
   name: "纯文本知识库",
-  summary: "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 一次性全文索引与原生 wb_vault 工具。",
+  summary: "人类可直接编辑的纯文本记忆（USER.md、wiki 笔记、日志），配合 Node 24 原生 SQLite FTS5 trigram 全文索引与原生 wb_vault 工具。",
   requires: [],
   provides: ["tool:wb_vault", "knowledge:memory", "knowledge:corpus"],
   standalone: true,
@@ -311,10 +275,7 @@ export const knowledgeVaultPart: PartDefinition = {
         .then(() => vault.rebuildIndex())
         .catch(() => {});
     });
-    const onAbort = () => {
-      offQa();
-      vault.close();
-    };
+    const onAbort = () => { offQa(); vault.close(); };
     if (chassis.signal.aborted) onAbort();
     else chassis.signal.addEventListener("abort", onAbort, { once: true });
   },

@@ -1,7 +1,8 @@
 /** Atomic configuration, Bearer token, pause flag, delivery log, and idempotency storage. */
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { validateWebhookUrl } from "./auth.ts";
 import type {
   DeliveryLogItem,
   RemoteCommandResult,
@@ -103,9 +104,18 @@ export function setWorkspacePaused(workspaceDir: string, paused: boolean, reason
   return false;
 }
 
+function normalizeLanPort(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || (raw !== 0 && (raw < 1024 || raw > 65535))) {
+    throw new Error("lanPort 必须是 0 或 1024..65535 之间的整数");
+  }
+  return raw;
+}
+
 export class RemoteConfigStore {
   readonly filePath: string;
   private config: RemoteConfig;
+  private lastMtimeMs = -1;
   private readonly deliveries: DeliveryLogItem[] = [];
   private readonly idempotency = new Map<string, { at: number; result: RemoteCommandResult }>();
 
@@ -114,11 +124,20 @@ export class RemoteConfigStore {
     this.config = this.loadOrInit();
   }
 
+  private syncFromDisk(): void {
+    try {
+      if (!existsSync(this.filePath)) return;
+      const mtime = statSync(this.filePath).mtimeMs;
+      if (mtime !== this.lastMtimeMs) this.config = this.loadOrInit();
+    } catch { /* keep memory copy */ }
+  }
+
   private loadOrInit(): RemoteConfig {
     let parsed: Record<string, unknown> = {};
     let loadedFromDisk = false;
     if (existsSync(this.filePath)) {
       try {
+        this.lastMtimeMs = statSync(this.filePath).mtimeMs;
         const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
           parsed = raw as Record<string, unknown>;
@@ -130,10 +149,17 @@ export class RemoteConfigStore {
     }
     const existingToken = typeof parsed.token === "string" ? parsed.token.trim() : "";
     const token = existingToken || randomBytes(16).toString("hex");
-    const webhookUrl =
-      typeof parsed.webhookUrl === "string" && isValidWebhookUrl(parsed.webhookUrl)
-        ? parsed.webhookUrl.trim()
-        : "";
+    const allowPrivateWebhook = parsed.allowPrivateWebhook === true;
+    let webhookUrl = "";
+    if (typeof parsed.webhookUrl === "string" && parsed.webhookUrl.trim()) {
+      try { webhookUrl = validateWebhookUrl(parsed.webhookUrl, allowPrivateWebhook); } catch { webhookUrl = ""; }
+    }
+    const feishuAllowedSenders = Array.isArray(parsed.feishuAllowedSenders)
+      ? parsed.feishuAllowedSenders.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
+      : undefined;
+    let lanPort: number | undefined;
+    try { lanPort = normalizeLanPort(parsed.lanPort); } catch { lanPort = undefined; }
+    const errandRoleId = typeof parsed.errandRoleId === "string" && parsed.errandRoleId.trim() ? parsed.errandRoleId.trim() : undefined;
     const cfg: RemoteConfig = {
       version: 1,
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : false,
@@ -142,6 +168,10 @@ export class RemoteConfigStore {
       webhookSecret: typeof parsed.webhookSecret === "string" ? parsed.webhookSecret : "",
       notify: normalizeNotify(parsed.notify, DEFAULT_NOTIFY),
       token,
+      ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
+      ...(allowPrivateWebhook ? { allowPrivateWebhook: true } : {}),
+      ...(lanPort !== undefined ? { lanPort } : {}),
+      ...(errandRoleId ? { errandRoleId } : {}),
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : new Date().toISOString(),
     };
     if (!loadedFromDisk || !existingToken) {
@@ -155,13 +185,16 @@ export class RemoteConfigStore {
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     renameSync(tmp, this.filePath);
+    try { this.lastMtimeMs = statSync(this.filePath).mtimeMs; } catch { /* ignore */ }
   }
 
   getConfig(): RemoteConfig {
+    this.syncFromDisk();
     return {
       ...this.config,
       targets: this.config.targets.map((t) => ({ ...t })),
       notify: { ...this.config.notify },
+      ...(this.config.feishuAllowedSenders ? { feishuAllowedSenders: [...this.config.feishuAllowedSenders] } : {}),
     };
   }
 
@@ -171,15 +204,27 @@ export class RemoteConfigStore {
     webhookUrl?: unknown;
     webhookSecret?: unknown;
     notify?: unknown;
+    feishuAllowedSenders?: unknown;
+    allowPrivateWebhook?: unknown;
+    lanPort?: unknown;
+    errandRoleId?: unknown;
   }): RemoteConfig {
+    this.syncFromDisk();
     const cur = this.config;
+    const allowPrivate = typeof patch.allowPrivateWebhook === "boolean" ? patch.allowPrivateWebhook : Boolean(cur.allowPrivateWebhook);
     let webhookUrl = cur.webhookUrl;
     if (typeof patch.webhookUrl === "string") {
-      if (!isValidWebhookUrl(patch.webhookUrl)) {
-        throw new Error("推送地址格式不对，请填写以 http:// 或 https:// 开头的完整网址（或留空）。");
-      }
-      webhookUrl = patch.webhookUrl.trim();
+      webhookUrl = validateWebhookUrl(patch.webhookUrl, allowPrivate);
     }
+    const feishuAllowedSenders = patch.feishuAllowedSenders !== undefined
+      ? (Array.isArray(patch.feishuAllowedSenders)
+          ? patch.feishuAllowedSenders.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
+          : undefined)
+      : cur.feishuAllowedSenders;
+    const lanPort = patch.lanPort !== undefined ? normalizeLanPort(patch.lanPort) : cur.lanPort;
+    const errandRoleId = patch.errandRoleId !== undefined
+      ? (typeof patch.errandRoleId === "string" && patch.errandRoleId.trim() ? patch.errandRoleId.trim() : undefined)
+      : cur.errandRoleId;
     const next: RemoteConfig = {
       version: 1,
       enabled: typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled,
@@ -188,6 +233,10 @@ export class RemoteConfigStore {
       webhookSecret: typeof patch.webhookSecret === "string" ? patch.webhookSecret.trim() : cur.webhookSecret,
       notify: patch.notify !== undefined ? normalizeNotify(patch.notify, cur.notify) : { ...cur.notify },
       token: cur.token,
+      ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
+      ...(allowPrivate ? { allowPrivateWebhook: true } : {}),
+      ...(lanPort !== undefined ? { lanPort } : {}),
+      ...(errandRoleId ? { errandRoleId } : {}),
       updatedAt: new Date().toISOString(),
     };
     this.saveConfig(next);
@@ -196,10 +245,12 @@ export class RemoteConfigStore {
   }
 
   revealToken(): string {
+    this.syncFromDisk();
     return this.config.token;
   }
 
   rotateToken(): string {
+    this.syncFromDisk();
     const token = randomBytes(16).toString("hex");
     const next: RemoteConfig = {
       ...this.config,
@@ -212,6 +263,7 @@ export class RemoteConfigStore {
   }
 
   verifyToken(candidate: string): boolean {
+    this.syncFromDisk();
     const clean = candidate.trim();
     const expected = this.config.token;
     if (!clean || !expected) return false;

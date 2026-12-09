@@ -22,7 +22,14 @@ export class TimelineStore implements TimelineReaderWriter {
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      events.push(JSON.parse(trimmed) as TimelineEvent);
+      try {
+        const parsed = JSON.parse(trimmed) as TimelineEvent;
+        if (parsed && typeof parsed === "object" && typeof parsed.seq === "number") {
+          events.push(parsed);
+        }
+      } catch {
+        // Skip partial or corrupt trailing JSONL lines without breaking the timeline spine.
+      }
     }
     return events;
   }
@@ -89,8 +96,10 @@ export class TimelineStore implements TimelineReaderWriter {
   traceHistory(eventId: string): TimelineEvent[] {
     const byId = new Map(this.readAll().map((e) => [e.id, e]));
     const chain: TimelineEvent[] = [];
+    const seen = new Set<string>();
     let cursor = byId.get(eventId);
-    while (cursor) {
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
       chain.push(cursor);
       cursor = cursor.supersedes ? byId.get(cursor.supersedes) : undefined;
     }

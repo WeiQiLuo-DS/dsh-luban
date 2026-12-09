@@ -4,7 +4,8 @@ import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
 import { wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, wakeCoordinatorOnSessionFailure, type WakeContext } from "./coordinator-wake.ts";
-import { buildDiskRecoveryContext, moveTicketToBacklog, scanBacklogTickets, updateTicketMeta } from "./tickets.ts";
+import { dispatchStartedTicket, handleErrandCompleted, pauseWorkerForOffPeak } from "./errand.ts";
+import { buildDiskRecoveryContext, scanBacklogTickets } from "./tickets.ts";
 import { messageOf, readNumber, readString } from "./util.ts";
 import { dispatchBacklogTicket, type DispatchContext } from "./worker-dispatch.ts";
 import { completeReviewedTicket, handleTicketRework, releaseWorkerSlotForTicket, syncQaReviewTickets, type QaSyncState } from "./worker-lifecycle.ts";
@@ -209,6 +210,22 @@ export class SessionOrchestrator {
     return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnHumanSync(payload, this.wakeContext()));
   }
 
+  handleTicketStarted(payload: unknown): Promise<SyncResult> {
+    if (this.disposed || !this.hostAttached) return Promise.resolve({ spawned: [], notified: [], failed: [] });
+    return this.serialized(() => this.store.withLock(async () => {
+      const result: SyncResult = { spawned: [], notified: [], failed: [] };
+      await dispatchStartedTicket(payload, this.dispatchContext(), result);
+      return result;
+    }));
+  }
+
+  handleTicketCompleted(payload: unknown): Promise<SyncResult> {
+    if (this.disposed || !this.hostAttached) return Promise.resolve({ spawned: [], notified: [], failed: [] });
+    return this.serialized(() =>
+      this.store.withLock(() => handleErrandCompleted(payload, this.dispatchContext(), this.wakeContext(), () => this.syncLocked())),
+    );
+  }
+
   startWatching(): void { /* Event-driven; no polling interval. */ }
   stopWatching(): void { /* No-op. */ }
   dispose(): void { this.disposed = true; }
@@ -248,20 +265,9 @@ export class SessionOrchestrator {
   }
 
   async pauseWorkerTicketForOffPeak(sessionId: string, roleId: string, ticketId: string): Promise<void> {
-    await this.serialized(() => this.store.withLock(async () => {
-      const target = resolveDriverTarget(roleId, { getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [] });
-      if (!("failure" in target)) await target.driver.stop(sessionId).catch(() => {});
-      const binding = this.store.getSession(sessionId);
-      if (binding) {
-        const completed = [...(binding.completedTickets ?? [])];
-        if (!completed.includes(ticketId)) completed.push(ticketId);
-        this.store.updateSession(sessionId, { status: "idle", activeTicketId: undefined, completedTickets: completed });
-        this.save();
-      }
-      moveTicketToBacklog(this.ticketsRoot, this.options.workspaceDir, ticketId);
-      updateTicketMeta(this.ticketsRoot, this.options.workspaceDir, ticketId, { reuseFrom: ticketId, offpeakPaused: true });
-      this.record("session.bound", { sessionId, roleId, ticketId, offpeakPaused: true }, `峰时安全暂停 ${ticketId}，下个谷时将从原槽位热续跑`);
-    }));
+    await this.serialized(() => this.store.withLock(() =>
+      pauseWorkerForOffPeak(sessionId, roleId, ticketId, this.dispatchContext(), (data, summary) => this.record("session.bound", data, summary)),
+    ));
   }
 
   private dispatchContext(): DispatchContext {
@@ -298,35 +304,19 @@ export class SessionOrchestrator {
   }
 
   private save(): string | undefined {
-    try {
-      this.store.save();
-      return undefined;
-    } catch (error) {
-      return `持久化会话状态失败 ${this.store.path}：${messageOf(error)}`;
-    }
+    try { this.store.save(); return undefined; } catch (error) { return `持久化会话状态失败 ${this.store.path}：${messageOf(error)}`; }
   }
 
   private announceSpawn(record: SessionRecord, source: string): void {
     const data = {
-      sessionId: record.sessionId,
-      roleId: record.roleId,
-      driverId: record.driverId,
-      source,
-      model: record.model,
-      ...(record.slotId ? { slotId: record.slotId } : {}),
-      ...(record.activeTicketId ? { activeTicketId: record.activeTicketId } : {}),
+      sessionId: record.sessionId, roleId: record.roleId, driverId: record.driverId, source, model: record.model,
+      ...(record.slotId ? { slotId: record.slotId } : {}), ...(record.activeTicketId ? { activeTicketId: record.activeTicketId } : {}),
     };
     this.record("session.bound", data, `已绑定会话 ${record.sessionId} 到 ${record.roleId}`);
     this.record("session.spawned", data, `已通过 ${record.driverId ?? "unknown"} 拉起 ${record.roleId}`);
   }
 
-  private failure(
-    roleId: string,
-    phase: SessionFailure["phase"],
-    message: string,
-    driverId?: string,
-    sessionId?: string,
-  ): SessionFailure {
+  private failure(roleId: string, phase: SessionFailure["phase"], message: string, driverId?: string, sessionId?: string): SessionFailure {
     return { roleId, phase, message, ...(driverId ? { driverId } : {}), ...(sessionId ? { sessionId } : {}) };
   }
 

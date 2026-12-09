@@ -3,6 +3,7 @@
  * Resolves host `@deepseek-ai/dsh-tools`, manages per-workspace kernels,
  * syncs native tools/LLM adapters/systemPrompt sections, and bridges webServer.
  */
+import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -183,13 +184,18 @@ export function apply(ctx, config = {}) {
   };
 
   const onBeforeSpawn = (info) => {
-    if (!info?.roleId) return;
-    pendingSpawns.push({
+    if (!info?.roleId) return undefined;
+    const rec = {
       roleId: info.roleId,
       workspaceDir: resolveMainWorkspace(info.cwd) || pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       spawnCwd: typeof info.cwd === "string" && info.cwd.trim() ? normalizeWorkspaceKey(info.cwd.trim()) : "",
       createdAt: Date.now(),
-    });
+    };
+    pendingSpawns.push(rec);
+    return () => {
+      const idx = pendingSpawns.indexOf(rec);
+      if (idx >= 0) pendingSpawns.splice(idx, 1);
+    };
   };
 
   const resolveSessionRuntime = () => {
@@ -236,8 +242,14 @@ export function apply(ctx, config = {}) {
       ...(cfg.maxConcurrentWorkers !== undefined ? { maxConcurrentWorkers: cfg.maxConcurrentWorkers } : {}),
       deferRepeatToHost: true,
       ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
+      ...(cfg.corpusDirs ? { corpusDirs: cfg.corpusDirs } : {}),
+      ...(cfg.memoryDir ? { memoryDir: cfg.memoryDir } : {}),
       pkgRoot: PKG_ROOT,
       getApiBase: resolveApiBase,
+      reloadKernels: () => {
+        const diskCfg = configPath ? readUserConfig(configPath) : cfg;
+        return pool.reloadAll((targetWs) => buildBootOpts(targetWs, diskCfg, targetWs === pool.primary.workspaceDir));
+      },
       /* host-reloader facts: live host shape, shell freshness, idle snapshot, bound coordinator. */
       hostFacts: readHostFacts,
       getShellDirty: readShellDirty,
@@ -344,15 +356,13 @@ export function apply(ctx, config = {}) {
           hostBridge.confineAlreadyLiveBoundAgents(kernel);
           warmBootMemory(kernel, wsDir);
           kernel.getChassis?.()?.on?.("qa.reviewed", () => warmBootMemory(kernel, wsDir));
+          kernel.getChassis?.()?.on?.("dropin.changed", () => hostBridge.syncHostTools(kernel));
         },
         webServerHandlers: isPrimary ? webServerHandlers : {},
       }),
     onPrimaryKernelReady: (kernel) => {
       hostBridge.syncHostTools(kernel);
       hostBridge.syncHostLlmAdapters(kernel);
-      kernel.getChassis?.()?.on?.("dropin.changed", () => hostBridge.syncHostTools(kernel));
-      warmBootMemory(kernel, initialWorkspaceDir);
-      kernel.getChassis?.()?.on?.("qa.reviewed", () => warmBootMemory(kernel, initialWorkspaceDir));
     },
   });
 
@@ -488,11 +498,19 @@ export function apply(ctx, config = {}) {
       const entry = pool.resolveEntry({ sessionId: typeof sid === "string" ? sid : undefined });
       const k = entry.loader.getKernel();
       const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
-      const args = exec?.args ?? exec?.input ?? exec?.params ?? {};
-      const role = typeof sid === "string" ? k?.resolveRoleForSession?.(sid) : undefined;
-      if (role && k && typeof k.checkToolCall === "function") {
+      const args = exec?.arguments ?? exec?.args ?? exec?.input ?? exec?.params ?? {};
+      const boundRole = typeof sid === "string" ? k?.resolveRoleForSession?.(sid) : undefined;
+      const cachedRoleId = !boundRole && typeof sid === "string" ? sessionRoleCache.get(sid) : undefined;
+      const role = boundRole ?? (cachedRoleId ? k?.getChassis?.()?.getRoles?.().find((r) => r.id === cachedRoleId) : undefined);
+      const execCwd = targetAgent?.session?.cwd ?? targetAgent?.session?.header?.cwd;
+      const inWbDir = typeof execCwd === "string" && execCwd.trim() ? hasWorkbenchDir(resolveMainWorkspace(execCwd)) : false;
+      const cmdRaw = String(args?.command ?? args?.cmd ?? args?.CommandLine ?? args?.script ?? args?.code ?? args?.text ?? "");
+      const hasDangerSignal = toolName === "wb_python" || toolName === "terminal_signal" || /\b(stop-process|taskkill|tskill|pkill|killall|spps|kill|terminate|wmic)\b/i.test(cmdRaw);
+      if ((role || inWbDir || hasDangerSignal) && k && typeof k.checkToolCall === "function") {
         const decision = await k.checkToolCall(String(sid), toolName, args, {
           roleCategory: role?.category,
+          roleId: role?.id,
+          ...(typeof execCwd === "string" && execCwd.trim() ? { cwd: execCwd.trim() } : {}),
           workspaceDir: entry.workspaceDir,
           requestApproval: (req) => hostBridge.requestHostApproval(req, targetAgent),
           signal: exec?.signal,
@@ -548,10 +566,10 @@ export function apply(ctx, config = {}) {
 
     ctx.on("tools/post-execute", async (exec, _result, next) => {
       const downstream = typeof next === "function" ? await next() : undefined;
-      const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? lastHostSessionId ?? "";
+      const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? "";
       const k = pool.resolveEntry({ sessionId: typeof sid === "string" && sid ? sid : undefined }).loader.getKernel();
       const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
-      const args = exec?.args ?? exec?.input ?? {};
+      const args = exec?.arguments ?? exec?.args ?? exec?.input ?? {};
       const role = typeof sid === "string" && sid ? k?.resolveRoleForSession?.(sid) : undefined;
       if (role && k && sid) {
         const orchSnap = k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)];
@@ -569,6 +587,7 @@ export function apply(ctx, config = {}) {
         sessionId: String(sid || "default"),
         actor: String(sid || role?.id || "coordinator"),
         role: role?.category,
+        roleId: role?.id,
         toolName,
         args,
       });
@@ -580,6 +599,7 @@ export function apply(ctx, config = {}) {
       const injected = Array.isArray(wrapped?.additionalContexts) && wrapped.additionalContexts.length
         ? wrapped.additionalContexts
         : extras.map((text) => ({
+            id: randomUUID(),
             role: "user",
             source: { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" },
             content: [{ type: "text", text }],
@@ -587,7 +607,11 @@ export function apply(ctx, config = {}) {
       return { ...(downstream && typeof downstream === "object" ? downstream : {}), additionalContexts: [...existing, ...injected] };
     });
 
-    ctx.on("dispose", () => { hostBridge.disposeHostLlmAdapters(); void pool.stopAll(); });
+    ctx.on("dispose", () => {
+      hostBridge.disposeHostLlmAdapters();
+      globalThis[STABLE_TOOLS_KEY]?.clear?.();
+      void pool.stopAll();
+    });
   }
   process.once("beforeExit", () => { hostBridge.disposeHostLlmAdapters(); void pool.stopAll(); });
 
@@ -619,7 +643,11 @@ export function apply(ctx, config = {}) {
           if (!role) return "";
           if (!sessionFrozenMemory.has(sid)) {
             const wsKey = normalizeWorkspaceKey(entry.workspaceDir || "");
-            sessionFrozenMemory.set(sid, (warmedBootMemory.get(wsKey) ?? "").trim());
+            if (warmedBootMemory.has(wsKey)) {
+              sessionFrozenMemory.set(sid, (warmedBootMemory.get(wsKey) ?? "").trim());
+            } else {
+              return formatRolePromptSection(role, "");
+            }
           }
           const frozen = sessionFrozenMemory.get(sid);
           return formatRolePromptSection(role, frozen);

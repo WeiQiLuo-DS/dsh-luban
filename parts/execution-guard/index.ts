@@ -14,10 +14,17 @@ import { resolveWorkbenchDir, type PartDefinition, type ToolGuardContext, type W
 
 const GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 
-const SHELL_TOOLS = new Set(["bash", "pwsh", "powershell", "shell", "ops_bash", "run_command", "exec", "exec_command", "terminal"]);
-const WRITE_TOOLS = new Set(["write", "edit", "write_file", "edit_file", "create_file", "apply_patch", "multi_edit", "ops_write"]);
-const QA_INSPECT_TOOLS = new Set(["read", "read_file", "view_file", "grep", "glob", "search_files"]);
-const KILL_CMD_RE = /\b(stop-process|taskkill|tskill|pkill|killall)\b|(^|[\s;&|])kill\s+(-\d+|-[A-Z]+|\d+)|\bwmic\b[\s\S]*\bprocess\b[\s\S]*\bdelete\b/i;
+const SHELL_TOOLS = new Set([
+  "bash", "pwsh", "powershell", "shell", "ops_bash", "run_command", "exec", "exec_command", "terminal",
+  "terminal_send", "terminal_signal", "terminal_close", "run_code", "script",
+]);
+const WRITE_TOOLS = new Set([
+  "write", "edit", "write_file", "edit_file", "create_file", "apply_patch", "multi_edit", "ops_write", "str_replace_editor",
+]);
+const QA_INSPECT_TOOLS = new Set(["read", "read_file", "view_file", "grep", "glob", "search_files", "str_replace_editor"]);
+const KILL_CMD_RE = /\b(stop-process|taskkill|tskill|pkill|killall|spps|pskill)\b|(^|[\s;&|(])kill\s+(-\d+|-[A-Z]+|\d+|\$[A-Za-z_]\w*)|\.kill\s*\(|\bwmic\b[\s\S]*\bprocess\b[\s\S]*\b(?:delete|call\s+terminate)\b|invoke-cimmethod[\s\S]*\bterminate\b|\bterminateprocess\b|\b(?:os|process)\.kill\s*\(/i;
+const QA_SHELL_READ_RE = /\b(?:get-content|gc|cat|type|more|less|head|tail|findstr|rg|grep|select-string|open\s*\(|readfilesync|read_file|path\s*\()\b/i;
+const QA_SOURCE_PATH_RE = /(?:^|[\s"'`(/\\])(?:parts|core|loader|scripts|src)(?:[/\\]|$)|\bpackage\.json\b|\btsconfig[^/\s]*\.json\b|\.tsx?\b/i;
 const CODE_EXTS = new Set([".json", ".js", ".mjs", ".cjs", ".py"]);
 const QA_BLOCK_REASON =
   "黑盒 QA 物理边界：禁止读取业务源码目录，请仅查看 .workbench/（工单、蓝图、原型预览）或运行隔离测试环境。";
@@ -37,11 +44,21 @@ export const RECOVERY_MESSAGE =
   "检测到上次会话因异常重启被中断，请继续未完成的工作。若存在结果未知的工具调用，先核查实际磁盘状态后再决定是否继续。";
 
 function shellText(args: Record<string, unknown>): string {
-  for (const key of ["command", "cmd", "CommandLine", "script", "scripts"]) {
+  for (const key of ["command", "cmd", "commandLine", "CommandLine", "shell_command", "script", "scripts", "code", "text"]) {
     const v = args[key];
     if (typeof v === "string" && v.trim()) return v;
   }
   return "";
+}
+
+function normalizedKillScanText(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === "terminal_signal") {
+    const sig = String(args.signal ?? args.sig ?? "");
+    return sig ? `kill -${sig}` : "";
+  }
+  if (!SHELL_TOOLS.has(toolName) && toolName !== "wb_python") return "";
+  const raw = shellText(args);
+  return raw ? raw.replace(/`/g, "") : "";
 }
 
 function normCase(p: string): string {
@@ -77,12 +94,24 @@ function isAllowedQaPath(rawTarget: string, wsRoot: string): boolean {
 }
 
 function checkQaSourceBoundary(toolName: string, args: Record<string, unknown>, guardCtx?: ToolGuardContext): GuardDecision | null {
-  if (guardCtx?.roleCategory !== "qa" || !QA_INSPECT_TOOLS.has(toolName)) return null;
+  if (guardCtx?.roleCategory !== "qa") return null;
+  if (SHELL_TOOLS.has(toolName) || toolName === "wb_python") {
+    const cmd = shellText(args);
+    if (cmd && QA_SHELL_READ_RE.test(cmd) && QA_SOURCE_PATH_RE.test(cmd)) {
+      return { allow: false, rule: "qa-source-boundary", mode: "deny", reason: QA_BLOCK_REASON };
+    }
+    return null;
+  }
+  if (!QA_INSPECT_TOOLS.has(toolName)) return null;
+  if (toolName === "str_replace_editor" && String(args.command ?? "") !== "view") return null;
   const wsRoot = resolve(guardCtx.workspaceDir || process.cwd());
   const rawArg = args.file_path ?? args.path ?? args.Path ?? args.dir ?? "";
   let rawTarget = typeof rawArg === "string" ? rawArg.trim() : "";
+  const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
+  if (pattern && pattern.includes("..")) {
+    return { allow: false, rule: "qa-source-boundary", mode: "deny", reason: QA_BLOCK_REASON };
+  }
   if (!rawTarget && (toolName === "glob" || toolName === "grep" || toolName === "search_files")) {
-    const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
     if (pattern && !pattern.startsWith("*")) rawTarget = pattern.split(/[*?{[]/, 1)[0] || ".";
     else rawTarget = ".";
   }
@@ -96,7 +125,8 @@ function checkQaSourceBoundary(toolName: string, args: Record<string, unknown>, 
 function runCheck(cmd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolveDone) => {
     execFile(cmd, args, { timeout: 6000, windowsHide: true, env }, (err, stdout, stderr) => {
-      if (!err || (err as NodeJS.ErrnoException).code === "ENOENT") {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (!err || code === "ENOENT" || code === 9009) {
         resolveDone(null);
         return;
       }
@@ -106,15 +136,22 @@ function runCheck(cmd: string, args: string[], env?: NodeJS.ProcessEnv): Promise
 }
 
 /** Pre-write syntax check: blocks genuine syntax errors only; zero friction on valid files. */
-export async function checkSyntaxBeforeWrite(toolName: string, args: Record<string, unknown>): Promise<string | null> {
+export async function checkSyntaxBeforeWrite(
+  toolName: string,
+  args: Record<string, unknown>,
+  guardCtx?: Pick<ToolGuardContext, "cwd" | "workspaceDir">,
+): Promise<string | null> {
   if (!WRITE_TOOLS.has(toolName)) return null;
-  const fp = String(args.file_path ?? args.path ?? args.Path ?? "");
-  const ext = extname(fp).toLowerCase();
-  if (!fp || !CODE_EXTS.has(ext)) return null;
+  const rawFp = String(args.file_path ?? args.path ?? args.Path ?? "");
+  const ext = extname(rawFp).toLowerCase();
+  if (!rawFp || !CODE_EXTS.has(ext)) return null;
+  const baseDir = guardCtx?.cwd || guardCtx?.workspaceDir || process.cwd();
+  const fp = isAbsolute(rawFp) ? rawFp : resolve(baseDir, rawFp);
 
   let content: string | null = null;
   if (typeof args.content === "string") content = args.content;
   else if (typeof args.Content === "string") content = args.Content;
+  else if (typeof args.file_text === "string") content = args.file_text;
   else if (typeof args.old_string === "string" && typeof args.new_string === "string") {
     try {
       const before = readFileSync(fp, "utf8");
@@ -129,6 +166,7 @@ export async function checkSyntaxBeforeWrite(toolName: string, args: Record<stri
   if (content === null || Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) return null;
 
   if (ext === ".json") {
+    if (/tsconfig[^/\\]*\.json$/i.test(fp)) return null;
     try {
       JSON.parse(content);
       return null;
@@ -161,9 +199,8 @@ export class ExecutionGuard {
     const name = String(toolName || "");
 
     // 1. Absolute process-kill safety gate (real-time human approval required; fail-closed otherwise)
-    if (SHELL_TOOLS.has(name)) {
-      const cmd = shellText(args);
-      if (cmd && KILL_CMD_RE.test(cmd)) {
+    const cmd = normalizedKillScanText(name, args);
+    if (cmd && KILL_CMD_RE.test(cmd)) {
         const reason = `【防误杀硬红线】检测到终止进程命令，必须经人类当场确认：${cmd.slice(0, 200)}`;
         if (guardCtx?.requestApproval) {
           try {
@@ -201,7 +238,6 @@ export class ExecutionGuard {
           mode: "deny",
           reason: "【防误杀硬红线】检测到试图关闭/结束系统进程的命令，必须经人类实时审批确认后方可执行。",
         };
-      }
     }
 
     // 2. Black-box QA source firewall
@@ -209,7 +245,7 @@ export class ExecutionGuard {
     if (qaDecision) return qaDecision;
 
     // 3. Real syntax check before writing code files (.json / .js / .mjs / .cjs / .py)
-    const syntaxErr = await checkSyntaxBeforeWrite(name, args);
+    const syntaxErr = await checkSyntaxBeforeWrite(name, args, guardCtx);
     if (syntaxErr) {
       return {
         allow: false,

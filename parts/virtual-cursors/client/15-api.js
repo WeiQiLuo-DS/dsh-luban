@@ -6,19 +6,19 @@ function setHostContext(ctx) {
   if (ctx && typeof ctx.get === "function") hostCtx = ctx;
 }
 var SSE_EVENT_NAMES = [
-  "agent.cursor", "ticket.draft.field", "surface.changed", "surface.cursor", "surface.draft",
+  "agent.cursor", "surface.changed", "surface.cursor", "surface.draft",
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
-  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated",
-  "bridge.updated", "remote.updated", "remote.notify", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated",
+  "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
+  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
-  "ticket.draft.field", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
-  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.reworked", "ticket.intervene",
+  "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
+  "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "bridge.updated", "remote.updated", "offpeak.updated",
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "mobile.updated", "offpeak.updated"
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -60,7 +60,9 @@ function withContextQuery(baseUrl) {
 
 function fetchJson(url, opts) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
-  return fetch(url, opts).then(function (r) {
+  var base = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+  base.headers = Object.assign({ "x-workbench-client": "1" }, base.headers || {});
+  return fetch(url, base).then(function (r) {
     return r.json().then(function (data) {
       if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status));
       return data;
@@ -68,7 +70,7 @@ function fetchJson(url, opts) {
   });
 }
 function postJson(url, body) {
-  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return fetchJson(url, { method: "POST", headers: { "content-type": "application/json", "x-workbench-client": "1" }, body: JSON.stringify(body) });
 }
 function postSurface(body) {
   if (typeof fetch !== "function") return Promise.resolve({ ok: false });
@@ -96,11 +98,17 @@ function applyHostSession(sid) {
   if (hadPrev) { connectEvents(); loadState(); loadParts(); }
 }
 
+var sessionUnsub = null;
+function unsubscribeSessions() {
+  if (typeof sessionUnsub === "function") { try { sessionUnsub(); } catch (e) {} }
+  sessionUnsub = null;
+}
 function subscribeSessions(ctx) {
-  if (!ctx || typeof ctx.get !== "function") return;
+  unsubscribeSessions();
+  if (!ctx || typeof ctx.get !== "function") return function () {};
   var s = null;
-  try { s = ctx.get("sessions"); } catch (e) { return; }
-  if (!s) return;
+  try { s = ctx.get("sessions"); } catch (e) { return function () {}; }
+  if (!s) return function () {};
   var next = function (v) {
     if (v && typeof v === "object") {
       if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
@@ -111,23 +119,26 @@ function subscribeSessions(ctx) {
   };
   if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
   applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
+  var rawUnsub = null;
   try {
-    if (typeof s.subscribe === "function") s.subscribe(next);
-    else if (typeof s.on === "function") s.on("contextPressure", next);
+    if (typeof s.subscribe === "function") rawUnsub = s.subscribe(next);
+    else if (typeof s.on === "function") rawUnsub = s.on("contextPressure", next);
   } catch (e) {}
+  sessionUnsub = function () {
+    if (typeof rawUnsub === "function") { try { rawUnsub(); } catch (e) {} }
+    else if (typeof s.off === "function") { try { s.off("contextPressure", next); } catch (e) {} }
+    else if (typeof s.removeListener === "function") { try { s.removeListener("contextPressure", next); } catch (e) {} }
+    rawUnsub = null;
+  };
+  return unsubscribeSessions;
 }
-
 function hydrateTimeline(tail) {
   if (!Array.isArray(tail)) return [];
   return tail.slice().reverse().map(function (ev, idx) {
     return {
-      id: ev.id || ("tl-" + String(ev.seq || idx)),
-      event: ev.kind || "system",
-      kind: ev.kind || "system",
-      topic: ev.topic || "",
-      actor: ev.actor || "系统",
-      summary: ev.summary || ev.topic || ev.kind || "系统事件",
-      at: ev.recordedAt || ev.validFrom || new Date().toISOString(),
+      id: ev.id || ("tl-" + String(ev.seq || idx)), event: ev.kind || "system", kind: ev.kind || "system",
+      topic: ev.topic || "", actor: ev.actor || "系统", summary: ev.summary || ev.topic || ev.kind || "系统事件",
+      at: ev.recordedAt || ev.validFrom || new Date().toISOString()
     };
   });
 }
@@ -158,31 +169,26 @@ function loadState() {
     } else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
     else if (fullSnap) { patch.tickets = []; patch.ticketsSnapshot = EMPTY_SNAP; }
     if (b.blueprint && typeof b.blueprint === "object") {
+      var bp = b.blueprint;
       patch.blueprint = {
-        version: b.blueprint.version || 1, updatedAt: b.blueprint.updatedAt || "",
-        title: typeof b.blueprint.title === "string" ? b.blueprint.title : "",
-        overview: typeof b.blueprint.overview === "string" ? b.blueprint.overview : "",
-        principles: Array.isArray(b.blueprint.principles) ? b.blueprint.principles : [],
-        previewVersionId: typeof b.blueprint.previewVersionId === "string" ? b.blueprint.previewVersionId : "",
-        nodes: Array.isArray(b.blueprint.nodes) ? b.blueprint.nodes : [],
-        scratchpad: Array.isArray(b.blueprint.scratchpad) ? b.blueprint.scratchpad : [],
+        version: bp.version || 1, updatedAt: bp.updatedAt || "",
+        title: typeof bp.title === "string" ? bp.title : "", overview: typeof bp.overview === "string" ? bp.overview : "",
+        principles: Array.isArray(bp.principles) ? bp.principles : [], previewVersionId: typeof bp.previewVersionId === "string" ? bp.previewVersionId : "",
+        nodes: Array.isArray(bp.nodes) ? bp.nodes : [], scratchpad: Array.isArray(bp.scratchpad) ? bp.scratchpad : []
       };
     } else if (fullSnap) patch.blueprint = EMPTY_BP;
     if (b.previews && typeof b.previews === "object") {
       patch.previews = {
         currentVersionId: b.previews.currentVersionId || null,
         approvedVersionId: b.previews.approvedVersionId || null,
-        versions: Array.isArray(b.previews.versions) ? b.previews.versions : [],
+        versions: Array.isArray(b.previews.versions) ? b.previews.versions : []
       };
       var newest = patch.previews.currentVersionId;
       var prevNewest = cur.previews ? cur.previews.currentVersionId : null;
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
-    } else if (fullSnap) {
-      patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] };
-      patch.selectedPreviewId = null;
-    }
+    } else if (fullSnap) { patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] }; patch.selectedPreviewId = null; }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
     if (Array.isArray(b.questions)) patch.questions = b.questions;
     else if (fullSnap) patch.questions = [];
@@ -195,18 +201,14 @@ function loadState() {
       patch.panels = keptPanels;
     }
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
-    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) {
-      patch.coordinatorSessionId = b.coordinatorSessionId || "";
-    }
+    if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) patch.coordinatorSessionId = b.coordinatorSessionId || "";
     if (b.clientBridge && typeof b.clientBridge === "object") {
       patch.clientBridge = {
         targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
-        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "",
+        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : ""
       };
     }
-    if (b.remoteCommander && typeof b.remoteCommander === "object") {
-      patch.remoteCommander = b.remoteCommander;
-    }
+    if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
@@ -226,11 +228,7 @@ function loadParts() {
   }).catch(function () { store.set({ partsLoaded: true }); });
   fetchJson(withContextQuery(URLS.config)).then(function (c) {
     if (!c || typeof c !== "object") return;
-    var patch = {
-      workspaceDir: c.workspaceDir || store.get().workspaceDir,
-      roleModels: c.roleModels || {},
-      availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [],
-    };
+    var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {}, availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [] };
     if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
     store.set(patch);
   }).catch(function () {});
@@ -238,11 +236,7 @@ function loadParts() {
 function togglePart(partId, enabled) {
   store.set({ busyId: partId, notice: "" });
   postJson(withContextQuery(URLS.toggle), { partId: partId, enabled: enabled }).then(function (res) {
-    store.set({
-      busyId: null,
-      parts: res && Array.isArray(res.parts) ? res.parts : store.get().parts,
-      notice: (enabled ? "已启用零件：" : "已停用零件并同步注销工具：") + partId,
-    });
+    store.set({ busyId: null, parts: res && Array.isArray(res.parts) ? res.parts : store.get().parts, notice: (enabled ? "已启用零件：" : "已停用零件并同步注销工具：") + partId });
   }).catch(function (err) { store.set({ busyId: null, notice: "切换失败：" + String((err && err.message) || err) }); });
 }
 function bindCurrentProject(force) {
@@ -256,10 +250,8 @@ function bindCurrentProject(force) {
     var denied = res && res.confined && typeof res.confined.deniedCount === "number" ? res.confined.deniedCount : 0;
     var confTip = res && res.confined && res.confined.applied ? (" · 已物理收口工具面（隐藏 " + denied + " 个无关工具）") : "";
     store.set({
-      busyId: null,
-      sessionId: (res && res.sessionId) || store.get().sessionId,
-      workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
-      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常",
+      busyId: null, sessionId: (res && res.sessionId) || store.get().sessionId, workspaceDir: (res && res.workspaceDir) || store.get().workspaceDir,
+      notice: res && res.ok ? ("已绑定当前工程主控会话：" + (res.sessionId || "") + confTip) : "绑定返回异常"
     });
     if (res && res.ok) { connectEvents(); loadState(); }
   }).catch(function (err) { store.set({ busyId: null, notice: "绑定失败：" + String((err && err.message) || err) }); });
@@ -289,13 +281,7 @@ function refreshExternalModels() {
     loadParts();
   }).catch(function (err) { store.set({ busyId: null, notice: "刷新外部模型失败：" + String((err && err.message) || err) }); });
 }
-
-var api = {
-  postSurface: postSurface,
-  loadState: loadState,
-  loadParts: loadParts,
-  refreshExternalModels: refreshExternalModels,
-};
+var api = { postSurface: postSurface, loadState: loadState, loadParts: loadParts, refreshExternalModels: refreshExternalModels };
 var eventSource = null;
 var eventSourceUrl = "";
 var refreshTimer = null;

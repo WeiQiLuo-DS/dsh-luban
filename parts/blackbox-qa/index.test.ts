@@ -346,7 +346,7 @@ describe("submitBlackboxReview", () => {
     expect(blocked.mergeDetail).toContain("Merge conflict");
     expect(existsSync(source)).toBe(true);
     expect(existsSync(join(ticketsRoot, "done", "w7-merge"))).toBe(false);
-    expect(emitted).toEqual([]);
+    expect(emitted).toEqual(["qa.reviewed"]);
     const parsedBlocked = parseReviewMarkdown(readFileSync(join(source, "review.md"), "utf8"));
     expect(parsedBlocked.report).toContain("与蓝图 node-1 一致");
     expect(parsedBlocked.report).toContain("CONFLICT (content)");
@@ -367,7 +367,7 @@ describe("submitBlackboxReview", () => {
     expect(passed.merged).toBe(true);
     expect(existsSync(source)).toBe(false);
     expect(existsSync(join(ticketsRoot, "done", "w7-merge", "review.md"))).toBe(true);
-    expect(emitted).toEqual(["qa.reviewed"]);
+    expect(emitted).toEqual(["qa.reviewed", "qa.reviewed"]);
   });
 });
 
@@ -439,10 +439,14 @@ describe("blackboxQaPart / wb_review", () => {
     });
     kernels.push(kernel);
 
+    await expect(
+      kernel.handleTool("wb_review", { ticketId: "w7-default", verdict: "pass", report: "x" }, { actor: "w", role: "worker" }),
+    ).rejects.toThrow(/not available to role/);
+
     const result = (await kernel.handleTool(
       "wb_review",
       { ticketId: "w7-default", verdict: "pass", report: "默认目录下全部通过。" },
-      { actor: "qa" },
+      { actor: "qa", role: "qa" },
     )) as { moved: boolean };
 
     expect(result.moved).toBe(true);

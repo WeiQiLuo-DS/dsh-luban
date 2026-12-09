@@ -6,8 +6,9 @@ import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts
 /** A prototype preview reference embedded verbatim into a worker packet. */
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
 export interface CompilePacketInput { node: BlueprintNode; roleId: string; title?: string; task?: string; principles?: string[]; previewRef?: string | PreviewRef; extraNote?: string; }
-export interface DispatchInput { nodeId: string; roleId: string; title?: string; task?: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; }
-export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; }
+export type TicketTier = "standard" | "errand_no_qa";
+export interface DispatchInput { nodeId: string; roleId?: string; title?: string; task?: string; extraNote?: string; actor?: string; previewRef?: string | PreviewRef; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; skipQa?: boolean; tier?: TicketTier; }
+export interface QuickDispatchInput { title: string; goal: string; roleId?: string; verifyHint?: string; extraNote?: string; actor?: string; reuseFrom?: string; hold?: boolean; urgent?: boolean; dependsOn?: string[]; skipQa?: boolean; tier?: TicketTier; }
 export interface TicketMeta {
   ticketId: string;
   nodeId: string;
@@ -17,6 +18,8 @@ export interface TicketMeta {
   createdAt: string;
   ticketPath: string;
   quick?: boolean;
+  skipQa?: boolean;
+  tier?: TicketTier;
   reuseFrom?: string;
   hold?: boolean;
   held?: boolean;
@@ -38,6 +41,8 @@ export interface TicketCard {
   ticketPath: string;
   held?: boolean;
   urgent?: boolean;
+  skipQa?: boolean;
+  tier?: TicketTier;
   dependsOn?: string[];
   unmetDeps?: string[];
   workerSessionId?: string;
@@ -47,7 +52,7 @@ export interface TicketCard {
 }
 export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
 export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
-export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; }
+export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; isRoleSkipQa?: (roleId: string) => boolean; }
 export interface InterveneDelivery { delivered: boolean; sessionId?: string; reason?: string; }
 export interface InterveneResult extends InterveneDelivery { ticketId: string; at: string; line: string; ticketPath: string; }
 

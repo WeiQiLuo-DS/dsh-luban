@@ -11,12 +11,24 @@ import { parsePythonDropinHeader, runPythonDropin, seedDropinExamples, type Drop
 export { parsePythonDropinHeader, seedDropinExamples, type DropinModule };
 
 const DROPIN_KEY = Symbol.for("dsh-workbench-v2.dropin-parts");
+const CORE_PART_IDS = new Set([
+  "worktree-isolation", "python-runtime", "knowledge-vault", "temporal-pulse",
+  "role-confinement", "blueprint-board", "blackbox-qa", "session-orchestrator",
+  "dropin-parts", "execution-guard", "overlay-drawer", "virtual-cursors",
+  "external-router", "client-bridge", "host-reloader", "remote-commander",
+]);
 
 export interface DropinRegistry {
   dirs: string[];
   list: () => MountedPartReport[];
   seedExamples: (targetDir?: string) => string[];
   rescan: () => Promise<MountedPartReport[]>;
+}
+
+interface MountedDropinEntry {
+  id: string;
+  mtimeMs: number;
+  cleanup: () => void;
 }
 
 function resolveDropinDirs(env: PartEnv): string[] {
@@ -49,19 +61,35 @@ async function loadDropinFile(
   chassis: WorkbenchChassis,
   env: PartEnv,
   disabled: Set<string>,
-): Promise<{ report: MountedPartReport; toolNames: string[] } | null> {
+): Promise<{ report: MountedPartReport; cleanup: () => void } | null> {
   const ext = extname(filePath).toLowerCase();
   const base = basename(filePath);
   if (base.startsWith("_") || base.startsWith(".") || base.includes(".test.")) return null;
 
+  const childAbort = new AbortController();
+  const parentAbort = () => childAbort.abort();
+  chassis.signal.addEventListener("abort", parentAbort, { once: true });
+
+  const disposers: Array<() => void> = [() => chassis.signal.removeEventListener("abort", parentAbort)];
+  const cleanup = () => {
+    childAbort.abort();
+    while (disposers.length > 0) {
+      try { disposers.pop()!(); } catch { /* ignore */ }
+    }
+  };
+
   if (ext === ".py") {
     const header = parsePythonDropinHeader(filePath, readFileSync(filePath, "utf8"));
-    if (!header) return null;
+    if (!header) { cleanup(); return null; }
+    if (CORE_PART_IDS.has(header.id)) {
+      cleanup();
+      throw new Error(`外挂零件 ID "${header.id}" 与内置核心零件重名，已拒绝加载`);
+    }
     const meta = {
       id: header.id, name: header.name, summary: header.summary,
       requires: ["python"], provides: [`tool:${header.toolName}`, "dropin:python"], standalone: true,
     };
-    if (disabled.has(header.id)) return { report: { ...meta, status: "disabled" }, toolNames: [] };
+    if (disabled.has(header.id)) { cleanup(); return { report: { ...meta, status: "disabled" }, cleanup: () => {} }; }
     const pythonBin = typeof env.config.pythonBin === "string" ? env.config.pythonBin : "";
     const timeoutMs = typeof env.config.dropinTimeoutMs === "number" ? env.config.dropinTimeoutMs : 30_000;
     chassis.registerTool({
@@ -71,35 +99,69 @@ async function loadDropinFile(
       parameters: header.parameters,
       execute: (args, callCtx) => runPythonDropin(filePath, header.func, args, callCtx, pythonBin, timeoutMs),
     });
-    return { report: { ...meta, status: "active" }, toolNames: [header.toolName] };
+    disposers.push(() => chassis.unregisterTool?.(header.toolName));
+    return { report: { ...meta, status: "active" }, cleanup };
   }
 
   if (ext === ".mjs" || ext === ".ts") {
     const mod = (await import(`${pathToFileURL(filePath).href}?dropin=${mtimeMs}`)) as { default?: DropinModule };
     const def = mod.default;
-    if (!def || typeof def !== "object" || typeof def.id !== "string" || !def.id.trim()) return null;
+    if (!def || typeof def !== "object" || typeof def.id !== "string" || !def.id.trim()) { cleanup(); return null; }
+    const cleanId = def.id.trim();
+    if (CORE_PART_IDS.has(cleanId)) {
+      cleanup();
+      throw new Error(`外挂零件 ID "${cleanId}" 与内置核心零件重名，已拒绝加载`);
+    }
     const tools = [...(def.tool ? [def.tool] : []), ...(Array.isArray(def.tools) ? def.tools : [])];
     const meta = {
-      id: def.id.trim(),
-      name: (def.name || def.id).trim(),
+      id: cleanId,
+      name: (def.name || cleanId).trim(),
       summary: (def.summary || `用户单文件零件（${base}）`).trim(),
       requires: [],
       provides: [...tools.map((t) => `tool:${t.name}`), "dropin:js"],
       standalone: true,
     };
-    if (disabled.has(meta.id)) return { report: { ...meta, status: "disabled" }, toolNames: [] };
-    const toolNames: string[] = [];
+    if (disabled.has(meta.id)) { cleanup(); return { report: { ...meta, status: "disabled" }, cleanup: () => {} }; }
     const trackedChassis: WorkbenchChassis = {
       ...chassis,
+      signal: childAbort.signal,
       registerTool(t: WorkbenchToolDef) {
-        toolNames.push(t.name);
         chassis.registerTool(t);
+        disposers.push(() => chassis.unregisterTool?.(t.name));
+      },
+      registerPanel(p) {
+        chassis.registerPanel(p);
+        disposers.push(() => chassis.unregisterPanel?.(p.id));
+      },
+      registerRoute(suffix, handler, opts) {
+        chassis.registerRoute?.(suffix, handler, opts);
+        disposers.push(() => chassis.unregisterRoute?.(suffix));
+      },
+      contributeState(key, fn) {
+        chassis.contributeState?.(key, fn);
+        disposers.push(() => chassis.uncontributeState?.(key));
+      },
+      on(event, listener) {
+        const off = chassis.on(event, listener);
+        disposers.push(off);
+        return off;
+      },
+      onToolResult(hook) {
+        const off = chassis.onToolResult?.(hook) ?? (() => {});
+        disposers.push(off);
+        return off;
       },
     };
-    for (const tool of tools) trackedChassis.registerTool(tool);
-    if (typeof def.mount === "function") await def.mount(trackedChassis, env);
-    return { report: { ...meta, status: "active" }, toolNames };
+    try {
+      for (const tool of tools) trackedChassis.registerTool(tool);
+      if (typeof def.mount === "function") await def.mount(trackedChassis, env);
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+    return { report: { ...meta, status: "active" }, cleanup };
   }
+  cleanup();
   return null;
 }
 
@@ -115,16 +177,12 @@ export const dropinPartsPart: PartDefinition = {
     const disabled = new Set(
       Array.isArray(env.config.disabledParts) ? env.config.disabledParts.filter((x): x is string => typeof x === "string") : [],
     );
-    const mountedFiles = new Map<string, { id: string; mtimeMs: number; toolNames: string[] }>();
+    const mountedFiles = new Map<string, MountedDropinEntry>();
     const reportsById = new Map<string, MountedPartReport>();
     const watchersByDir = new Map<string, FSWatcher>();
     let scanQueue: Promise<MountedPartReport[]> = Promise.resolve([]);
     let debounceTimer: NodeJS.Timeout | undefined;
     let initialDone = false;
-
-    const unregisterTools = (names: string[]) => {
-      for (const name of names) chassis.unregisterTool?.(name);
-    };
 
     const runScan = async (): Promise<MountedPartReport[]> => {
       let changed = false;
@@ -142,10 +200,19 @@ export const dropinPartsPart: PartDefinition = {
             const mtimeMs = Math.trunc(st.mtimeMs);
             const prev = mountedFiles.get(full);
             if (prev && prev.mtimeMs === mtimeMs) continue;
-            if (prev) unregisterTools(prev.toolNames);
+            if (prev) {
+              prev.cleanup();
+              reportsById.delete(prev.id);
+              mountedFiles.delete(full);
+            }
             const loaded = await loadDropinFile(full, mtimeMs, chassis, env, disabled);
-            if (!loaded || (!prev && reportsById.has(loaded.report.id))) continue;
-            mountedFiles.set(full, { id: loaded.report.id, mtimeMs, toolNames: loaded.toolNames });
+            if (!loaded) continue;
+            if (reportsById.has(loaded.report.id)) {
+              loaded.cleanup();
+              chassis.emit("dropin.error", { file: full, message: `重复的外挂零件 ID "${loaded.report.id}"` });
+              continue;
+            }
+            mountedFiles.set(full, { id: loaded.report.id, mtimeMs, cleanup: loaded.cleanup });
             reportsById.set(loaded.report.id, loaded.report);
             changed = true;
           } catch (err) {
@@ -155,7 +222,7 @@ export const dropinPartsPart: PartDefinition = {
       }
       for (const [file, info] of [...mountedFiles.entries()]) {
         if (seenFiles.has(file)) continue;
-        unregisterTools(info.toolNames);
+        info.cleanup();
         mountedFiles.delete(file);
         reportsById.delete(info.id);
         changed = true;
@@ -195,6 +262,10 @@ export const dropinPartsPart: PartDefinition = {
         if (watchersByDir.has(dir)) continue;
         try {
           const w = watch(dir, { persistent: false }, scheduleRescan);
+          w.on("error", () => {
+            try { w.close(); } catch { /* ignore */ }
+            watchersByDir.delete(dir);
+          });
           w.unref?.();
           watchersByDir.set(dir, w);
         } catch { /* watching is best-effort */ }
@@ -207,6 +278,9 @@ export const dropinPartsPart: PartDefinition = {
 
     chassis.signal.addEventListener("abort", () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      for (const info of mountedFiles.values()) info.cleanup();
+      mountedFiles.clear();
+      reportsById.clear();
       for (const w of watchersByDir.values()) { try { w.close(); } catch { /* ignore */ } }
       watchersByDir.clear();
     }, { once: true });

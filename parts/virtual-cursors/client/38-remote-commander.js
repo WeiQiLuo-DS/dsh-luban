@@ -5,14 +5,19 @@ function remotePostJson(url, body) {
   if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
   return fetch(withContextQuery(url), {
     method: "POST",
-    headers: { "content-type": "application/json", "x-workbench-remote": "1" },
-    body: JSON.stringify(body || {}),
+    headers: { "content-type": "application/json", "x-workbench-remote": "1", "x-workbench-client": "1" },
+    body: JSON.stringify(body || {})
   }).then(function (r) {
     return r.json().then(function (d) {
       if (!r.ok) throw new Error((d && (d.message || d.error)) || ("HTTP " + r.status));
       return d;
     });
   });
+}
+function resolveRemoteEndpointUrl(raw, fallbackPath, apiOrigin) {
+  var val = String(raw || "").trim() || fallbackPath;
+  if (/^https?:\/\//i.test(val)) return val;
+  return apiOrigin ? (apiOrigin + val) : val;
 }
 function remoteLoadDiscovery() {
   if (typeof fetch !== "function") return Promise.resolve(null);
@@ -194,6 +199,27 @@ function remoteDshImSection(state, rc, busy) {
         }) : h("p", { className: "wb-muted" }, "在手机给这个机器人发一句「你好」，再到「设置 → IM 机器人」保存联系人目标即可勾选。"));
     }));
 }
+function remoteCompanionCard(state, rc) {
+  var mob = rc.mobileDevice || {};
+  var mobOnline = mob.online === true;
+  var mobText = mobOnline ? ("📱 移动伴侣在线 · " + (mob.deviceName || mob.deviceId || "已就绪")) : "📱 移动伴侣待连接";
+  var urls = Array.isArray(rc.candidateUrls) ? rc.candidateUrls : [];
+  var portVal = rc.lanPort != null ? rc.lanPort : 0;
+  var lanState = rc.lanListening ? ("端口 " + portVal + " 监听中") : ("端口 " + portVal + " 未监听");
+  if (rc.lanError) lanState += "（" + rc.lanError + "）";
+  return h("div", { className: "wb-card", "data-remote-companion": "true" },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣网关（Joint Contract v2）"),
+      h("span", { className: "wb-chip", style: { color: mobOnline ? C.ok : C.muted } }, mobText)),
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("span", { className: "wb-muted" }, "局域网服务：" + lanState),
+      rc.errandRoleId ? h("span", { className: "wb-muted" }, "外勤角色：" + rc.errandRoleId) : null),
+    urls.length ? h("div", { style: { display: "grid", gap: 4 } }, urls.slice(0, 4).map(function (u) {
+      return h("div", { key: u, className: "wb-row", style: { justifyContent: "space-between", background: C.bgSoft, padding: "3px 6px", borderRadius: 6 } },
+        h("code", { style: { fontSize: 11, wordBreak: "break-all" } }, u),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(u, "已复制无线接入地址"); } }, "复制"));
+    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"));
+}
 function remoteCommanderBody(state, compact) {
   var rc = remoteStateOf(state);
   var isCompact = compact === true;
@@ -206,11 +232,8 @@ function remoteCommanderBody(state, compact) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
           h("h4", { className: "wb-card-title" }, "📱 手机遥控与远程通知"),
-          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：让 AI 按你的习惯把微信 / QQ / 飞书 / Telegram / 推送 App 或手机网页接进来。")),
-        h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link",
-          onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); },
-        }, "打开配置向导")));
+          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持移动伴侣客户端或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); } }, "打开配置向导")));
   }
   var enabled = rc.enabled === true;
   var targets = Array.isArray(rc.targets) ? rc.targets : [];
@@ -219,34 +242,25 @@ function remoteCommanderBody(state, compact) {
   var deliveries = Array.isArray(rc.recentDeliveries) ? rc.recentDeliveries : [];
   var devOpen = state.remoteDevOpen === true;
   var apiOrigin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
-  var fullUiUrl = apiOrigin ? (apiOrigin + (rc.mobileUiUrl || (API + "/remote/ui"))) : (rc.mobileUiUrl || (API + "/remote/ui"));
-  var fullGuideUrl = apiOrigin ? (apiOrigin + (rc.guideEndpoint || (API + "/remote/guide")) + "?format=markdown") : ((rc.guideEndpoint || (API + "/remote/guide")) + "?format=markdown");
+  var fullUiUrl = resolveRemoteEndpointUrl(rc.mobileUiUrl, API + "/remote/ui", apiOrigin);
+  var guideBase = resolveRemoteEndpointUrl(rc.guideEndpoint, API + "/remote/guide", apiOrigin);
+  var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
+  var webhookVal = state.remoteWebhookDraft !== undefined ? state.remoteWebhookDraft : (rc.webhookUrl || "");
+  var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (rc.lanPort != null ? String(rc.lanPort) : "0");
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
       h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),
-      h("p", { className: "wb-muted" }, "微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会问你 2 个简单问题帮你全配好。"),
+      h("p", { className: "wb-muted" }, "移动伴侣客户端、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
       h("div", { className: "wb-row" },
-        h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link",
-          onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); },
-        }, "✨ 帮我选最省事的遥控方式"),
-        h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); },
-        }, "💬 接我自己的机器人 / 推送链接"),
-        h("button", {
-          type: "button", className: "wb-btn",
-          onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); },
-        }, "📱 教我用手机网页 / 快捷指令"))),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "📱 教我用手机网页 / 快捷指令"))),
+    remoteCompanionCard(state, rc),
     h("div", { className: "wb-card" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("span", { className: "wb-chip", style: { color: enabled ? C.ok : C.muted } },
-          enabled ? ("● 远程提醒已开启（" + targets.length + " 个内置目标）") : "○ 远程提醒未开启"),
+        h("span", { className: "wb-chip", style: { color: enabled ? C.ok : C.muted } }, enabled ? ("● 远程提醒已开启（" + targets.length + " 个内置目标）") : "○ 远程提醒未开启"),
         h("div", { className: "wb-row" },
-          h("button", {
-            type: "button", className: "wb-btn", "data-tone": enabled ? "plain" : "link", disabled: busy,
-            onClick: function () { remoteSaveConfig({ enabled: !enabled }, enabled ? "已暂停远程提醒" : "已开启远程提醒"); },
-          }, enabled ? "暂停提醒" : "开启提醒"),
+          h("button", { type: "button", className: "wb-btn", "data-tone": enabled ? "plain" : "link", disabled: busy, onClick: function () { remoteSaveConfig({ enabled: !enabled }, enabled ? "已暂停远程提醒" : "已开启远程提醒"); } }, enabled ? "暂停提醒" : "开启提醒"),
           h("button", { type: "button", className: "wb-btn", disabled: state.remoteLoading, onClick: remoteLoadDiscovery }, state.remoteLoading ? "刷新中…" : "刷新状态"))),
       rc.paused ? h("div", { className: "wb-row", style: { justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, background: C.bgSoft } },
         h("span", { style: { fontSize: 12, color: C.warn } }, "⏸ 自动派单已暂停，新任务只排队不启动"),
@@ -262,10 +276,7 @@ function remoteCommanderBody(state, compact) {
           h("h4", { className: "wb-card-title" }, "🌐 自带手机网页教具（免装任何插件）"),
           h("p", { className: "wb-muted" }, "同一 Wi-Fi 或 Tailscale 下用手机浏览器直接点开；手机上也支持发「进度」「1」「新建：xxx」「暂停/继续」。")),
         h("div", { className: "wb-row" },
-          h("button", {
-            type: "button", className: "wb-btn", "data-tone": "link",
-            onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); },
-          }, "打开遥控网页"),
+          h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); } }, "打开遥控网页"),
           h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(fullUiUrl, "已复制手机网页地址"); } }, "复制地址")))),
     remoteDshImSection(state, rc, busy),
     deliveries.length ? h("div", { className: "wb-card" },
@@ -275,10 +286,8 @@ function remoteCommanderBody(state, compact) {
           (d.ok ? "✅ " : "⚠ ") + tsLabel(d.at) + " · " + d.summary + (d.hint ? "（" + d.hint + "）" : ""));
       })) : null,
     h("div", { className: "wb-card" },
-      h("button", {
-        type: "button", className: "wb-link", style: { textAlign: "left", padding: 0 },
-        onClick: function () { store.set({ remoteDevOpen: !devOpen }); },
-      }, (devOpen ? "▾ " : "▸ ") + "开发者 / 活接入指南 / 单文件教具样板（新手不用管）"),
+      h("button", { type: "button", className: "wb-link", style: { textAlign: "left", padding: 0 }, onClick: function () { store.set({ remoteDevOpen: !devOpen }); } },
+        (devOpen ? "▾ " : "▸ ") + "开发者 / 活接入指南 / 单文件教具样板（新手不用管）"),
       devOpen ? h("div", { style: { display: "grid", gap: 7, marginTop: 6 } },
         h("div", { className: "wb-row" },
           h("button", { type: "button", className: "wb-btn", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullGuideUrl, "_blank"); } }, "查看活接入指南 /remote/guide"),
@@ -290,14 +299,30 @@ function remoteCommanderBody(state, compact) {
             h("button", { type: "button", className: "wb-btn", onClick: function () { remoteRevealOrRotate("reveal"); } }, "显示并复制"),
             h("button", { type: "button", className: "wb-btn", onClick: function () { remoteRevealOrRotate("rotate"); } }, "重置密钥"))),
         h("div", { className: "wb-row" },
+          h("span", { className: "wb-muted" }, "无线伴侣端口："),
           h("input", {
-            className: "wb-input", style: { flex: 1 },
-            value: state.remoteWebhookDraft || rc.webhookUrl || "",
-            placeholder: "可选外部 Webhook 网址（如 https://...）",
-            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); },
+            type: "number", min: 0, max: 65535, className: "wb-input", style: { width: 120 }, "data-remote-lan-port": "true",
+            value: portDraftVal, placeholder: "0=自动或1024-65535",
+            onChange: function (e) { store.set({ remoteLanPortDraft: e.target.value }); }
           }),
           h("button", {
-            type: "button", className: "wb-btn",
-            onClick: function () { remoteSaveConfig({ webhookUrl: state.remoteWebhookDraft || "" }, "已更新 Webhook 地址"); },
+            type: "button", className: "wb-btn", "data-remote-lan-port-save": "true", disabled: busy,
+            onClick: function () {
+              var p = parseInt(String(portDraftVal).trim(), 10);
+              if (isNaN(p) || (p !== 0 && (p < 1024 || p > 65535))) { flash("端口需为 0（自动）或 1024..65535"); return; }
+              remoteSaveConfig({ lanPort: p }, "已更新无线伴侣端口配置").then(function (r) { if (r) store.set({ remoteLanPortDraft: undefined }); });
+            }
+          }, "保存端口")),
+        h("div", { className: "wb-row" },
+          h("input", {
+            className: "wb-input", style: { flex: 1 }, "data-remote-webhook-input": "true",
+            value: webhookVal, placeholder: "可选外部 Webhook 网址（如 https://...）",
+            onChange: function (e) { store.set({ remoteWebhookDraft: e.target.value }); }
+          }),
+          h("button", {
+            type: "button", className: "wb-btn", "data-remote-webhook-save": "true", disabled: busy,
+            onClick: function () {
+              remoteSaveConfig({ webhookUrl: webhookVal }, "已更新 Webhook 地址").then(function (r) { if (r) store.set({ remoteWebhookDraft: undefined }); });
+            }
           }, "保存"))) : null));
 }

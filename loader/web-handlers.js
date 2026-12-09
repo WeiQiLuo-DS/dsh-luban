@@ -94,7 +94,11 @@ export function createWebServerHandlers({
       return entry.loader.getKernel()?.listParts?.() ?? [];
     },
     handleSurface: (body, _req, url) =>
-      pool.resolveEntryForUrl(url).loader.callTool("wb_surface", body, { actor: "ui", role: "coordinator" }),
+      pool.resolveEntryForUrl(url).loader.callTool(
+        "wb_surface",
+        { ...(body && typeof body === "object" ? body : {}), force: body?.force === true },
+        { actor: "ui", role: "coordinator" },
+      ),
     invokeTool: async (body, _req, url) => {
       const wsDir = typeof body.workspaceDir === "string" ? body.workspaceDir : url?.searchParams?.get("workspaceDir") || undefined;
       const sid = typeof body.sessionId === "string" ? body.sessionId : url?.searchParams?.get("sessionId") || undefined;
@@ -102,8 +106,20 @@ export function createWebServerHandlers({
       const name = typeof body.name === "string" ? body.name : "";
       const args = body.args && typeof body.args === "object" ? body.args : {};
       const actor = typeof body.actor === "string" ? body.actor : "external";
-      const role = typeof body.role === "string" ? body.role : undefined;
-      return { ok: true, data: await target.loader.callTool(name, args, { actor, role, ...(sid ? { sessionId: sid } : {}) }) };
+      const k = target.loader.getKernel?.();
+      const boundRole = sid && typeof k?.resolveRoleForSession === "function" ? k.resolveRoleForSession(sid) : undefined;
+      let role;
+      let roleId;
+      if (boundRole) {
+        role = boundRole.category;
+        roleId = boundRole.id;
+      } else if (body.role !== undefined || body.roleId !== undefined) {
+        role = typeof body.role === "string" ? body.role.trim() : "";
+        roleId = typeof body.roleId === "string" && body.roleId.trim() ? body.roleId.trim() : undefined;
+      } else {
+        role = "coordinator";
+      }
+      return { ok: true, data: await target.loader.callTool(name, args, { actor, role, ...(roleId ? { roleId } : {}), ...(sid ? { sessionId: sid } : {}) }) };
     },
     onClientsChanged: (count) => pool.setActiveClients(count),
     emitEvent: (event, payload, url) => {
@@ -254,8 +270,12 @@ export function createWebServerHandlers({
       }
       if (mode === "hot" || (mode === "auto" && !shell.shellDirty)) {
         if (!hash) return { ok: false, mode, ...shell, error: "磁盘上还没有构建产物：请先跑 npm run build" };
+        if (configPath) {
+          const diskCfg = readUserConfig(configPath);
+          await pool.reloadAll((wsDir) => buildBootOpts(wsDir, diskCfg, wsDir === pool.primary.workspaceDir));
+        }
         const sent = broadcastClientReload(mode === "hot" ? "manual-hot" : "auto-hot");
-        return { ok: true, mode, ...shell, clientBundleHash: hash, broadcast: true, reached: sent.reached, at: sent.at };
+        return { ok: true, mode, ...shell, clientBundleHash: hash, kernelReloaded: true, broadcast: true, reached: sent.reached, at: sent.at };
       }
       if (mode === "restart") {
         return {

@@ -109,11 +109,11 @@ describe("dsh-workbench-v2 full end-to-end integration (all 16 parts)", () => {
       )) as { ticketId: string };
       expect(dispatched.ticketId).toBeTruthy();
 
-      await kernel.handleTool("wb_ticket", { action: "start", ticketId: dispatched.ticketId }, { actor: "worker-1" });
+      await kernel.handleTool("wb_ticket", { action: "start", ticketId: dispatched.ticketId }, { actor: "worker-1", role: "coordinator" });
       await kernel.handleTool(
         "wb_ticket",
         { action: "intervene", ticketId: dispatched.ticketId, text: "Include ppm chemical shift column" },
-        { actor: "user" },
+        { actor: "user", role: "coordinator" },
       );
 
       // 4. Cross-agent sync + tail <sync-pulse>
