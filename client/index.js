@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "033b0bab9ad6";
+      var CLIENT_BUNDLE_HASH = "6d055f8e8a25";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -1052,6 +1052,7 @@ var store = (function () {
     fleetView: "graph",
     fleetRehearsing: false,
     roleChatTarget: null,
+    sessionActivity: {},
   };
   var subs = [];
   function set(patch) {
@@ -1125,8 +1126,9 @@ var store = (function () {
     if (type === "coordinator.presence") {
       next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
     }
+    if (type === "session.activity" && typeof applySessionActivityEvent === "function") next.sessionActivity = applySessionActivityEvent(state, raw);
     if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed" &&
-        type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence") {
+        type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence" && type !== "session.activity") {
       var summary = raw.summary || raw.message || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");
       var d = raw.data && typeof raw.data === "object" ? Object.assign({}, raw.data) : {};
@@ -1234,7 +1236,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
-  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
+  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -1432,6 +1434,7 @@ function loadState() {
     if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion;
     else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
+    if (b.sessionActivity && typeof b.sessionActivity === "object") patch.sessionActivity = b.sessionActivity;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
       if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }
@@ -3234,6 +3237,224 @@ function capsule(state) {
   }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
 }
 
+/* Fleet Star-Map live tool telemetry dial, idle-unsubmitted warning, and single-slot recycle wrench (ES5). */
+var RECYCLE_URL = API + "/sessions/recycle";
+
+function cloneActivityEntry(ev) {
+  return {
+    sessionId: String(ev.sessionId || ""),
+    roleId: ev.roleId ? String(ev.roleId) : "",
+    ticketId: ev.ticketId ? String(ev.ticketId) : "",
+    activeTool: ev.activeTool && typeof ev.activeTool === "object" ? Object.assign({}, ev.activeTool) : null,
+    lastTool: ev.lastTool && typeof ev.lastTool === "object" ? Object.assign({}, ev.lastTool) : null,
+    turnState: ev.turnState ? String(ev.turnState) : "idle",
+    updatedAt: ev.updatedAt ? String(ev.updatedAt) : new Date().toISOString(),
+  };
+}
+
+function applySessionActivityEvent(s, ev) {
+  var prev = (s && s.sessionActivity && typeof s.sessionActivity === "object") ? s.sessionActivity : {};
+  var next = Object.assign({}, prev);
+  if (!ev || typeof ev !== "object") return next;
+  if (ev.sessionActivity && typeof ev.sessionActivity === "object") {
+    Object.keys(ev.sessionActivity).forEach(function (k) {
+      var item = ev.sessionActivity[k];
+      if (item && typeof item === "object") next[k] = cloneActivityEntry(Object.assign({ sessionId: k }, item));
+    });
+    return next;
+  }
+  if (ev.sessionId) next[String(ev.sessionId)] = cloneActivityEntry(ev);
+  return next;
+}
+
+function scoreActivityEntry(entry) {
+  if (!entry) return -1;
+  if (entry.activeTool && entry.activeTool.name) return 3;
+  if (entry.turnState === "idle_unsubmitted") return 2;
+  if (entry.lastTool && entry.lastTool.name) return 1;
+  return 0;
+}
+
+function resolveSessionActivity(state, roleKey, ticketId, sessionId) {
+  var map = (state && state.sessionActivity && typeof state.sessionActivity === "object") ? state.sessionActivity : {};
+  var sid = String(sessionId || "").trim();
+  if (sid && map[sid]) return map[sid];
+  var tid = String(ticketId || "").trim();
+  var rk = String(roleKey || "").trim();
+  var keys = Object.keys(map);
+  var best = null;
+  var bestScore = -1;
+  var i, entry, sc;
+  if (tid) {
+    for (i = 0; i < keys.length; i += 1) {
+      entry = map[keys[i]];
+      if (!entry || String(entry.ticketId || "") !== tid) continue;
+      sc = scoreActivityEntry(entry);
+      if (sc > bestScore) { best = entry; bestScore = sc; }
+    }
+    if (best) return best;
+  }
+  if (rk) {
+    var rkLow = rk.toLowerCase();
+    for (i = 0; i < keys.length; i += 1) {
+      entry = map[keys[i]];
+      if (!entry) continue;
+      if (tid && entry.ticketId && String(entry.ticketId) !== tid) continue;
+      var er = String(entry.roleId || "").toLowerCase();
+      var match = er === rkLow || (rkLow.indexOf("qa") === 0 && er.indexOf("qa") === 0);
+      if (!match) continue;
+      sc = scoreActivityEntry(entry);
+      if (sc > bestScore) { best = entry; bestScore = sc; }
+    }
+  }
+  return best;
+}
+
+function formatElapsedShort(isoAt) {
+  var ms = typeof isoAt === "string" ? Date.parse(isoAt) : NaN;
+  if (isNaN(ms)) return "0s";
+  var sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60) return sec + "s";
+  var min = Math.floor(sec / 60);
+  var rem = sec % 60;
+  if (min < 60) return min + "m" + (rem < 10 ? "0" : "") + rem + "s";
+  return Math.floor(min / 60) + "h" + (min % 60) + "m";
+}
+
+function fleetNodeTelemetrySub(state, roleKey, ticketId, fallbackSub) {
+  var act = resolveSessionActivity(state, roleKey, ticketId, "");
+  if (act && act.activeTool && act.activeTool.name) {
+    return "🛠️ " + act.activeTool.name + " · " + formatElapsedShort(act.activeTool.startedAt);
+  }
+  if (act && act.turnState === "idle_unsubmitted") {
+    return "⏸️ 已停轮次·未交单";
+  }
+  if (act && act.lastTool && act.lastTool.name) {
+    return (act.lastTool.ok === false ? "⚠️ 失败 " : "✓ ") + act.lastTool.name + " · " + fallbackSub;
+  }
+  return fallbackSub;
+}
+
+function fleetNodeTelemetryTone(state, roleKey, ticketId) {
+  var act = resolveSessionActivity(state, roleKey, ticketId, "");
+  if (!act) return "";
+  if (act.activeTool && act.activeTool.name) return "active";
+  if (act.turnState === "idle_unsubmitted") return "warn";
+  return "";
+}
+
+function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
+  var act = resolveSessionActivity(state, roleKey, ticketId, sessionId);
+  if (!act) return null;
+  if (act.activeTool && act.activeTool.name) {
+    var sum = act.activeTool.summary && act.activeTool.summary !== act.activeTool.name ? (" · " + act.activeTool.summary) : "";
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "active",
+      style: { padding: "4px 10px", fontSize: 11, background: "rgba(51,112,255,.08)", color: C.link, borderBottom: "1px solid " + C.border },
+    }, "🛠️ " + act.activeTool.name + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
+  }
+  if (act.turnState === "idle_unsubmitted") {
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "idle_unsubmitted",
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.12)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.28)" },
+    }, "⏸️ 已停轮次·未交单（可点右上角「🔄 重拉工位」保留代码换新会话续接）");
+  }
+  if (act.lastTool && act.lastTool.name) {
+    var lastSum = act.lastTool.summary ? (" · " + act.lastTool.summary) : "";
+    var fail = act.lastTool.ok === false;
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "last",
+      style: { padding: "4px 10px", fontSize: 11, background: fail ? "rgba(220,38,38,.08)" : C.bgSoft, color: fail ? C.danger : C.muted, borderBottom: "1px solid " + C.border },
+    }, (fail ? "⚠️ 失败 " : "✓ ") + act.lastTool.name + lastSum);
+  }
+  return null;
+}
+
+function isCoordinatorTarget(opts) {
+  var rk = String((opts && opts.roleKey) || "").trim().toLowerCase();
+  var tg = String((opts && opts.target) || "").trim().toLowerCase();
+  return rk === "coordinator" || tg === "@coordinator";
+}
+
+function triggerSlotRecycle(opts) {
+  opts = opts || {};
+  if (isCoordinatorTarget(opts)) return Promise.resolve(null);
+  var tid = String(opts.ticketId || "").trim();
+  var rk = String(opts.roleKey || "").trim();
+  var sid = String(opts.sessionId || "").trim();
+  if (!tid && !rk && !sid) {
+    flash("缺少工单或角色标识，无法重拉工位");
+    return Promise.resolve(null);
+  }
+  if (typeof fetch !== "function") return Promise.resolve(null);
+  var key = tid || sid || rk;
+  store.set({ busyId: "recycle:" + key });
+  var payload = { reason: "人类从工作台面板触发保留现场单槽位重拉" };
+  if (tid) payload.ticketId = tid;
+  if (rk) payload.roleId = rk;
+  if (sid) payload.sessionId = sid;
+  return postJson(withContextQuery(RECYCLE_URL), payload).then(function (res) {
+    store.set({ busyId: null });
+    var newSid = (res && res.newSessionId) || "";
+    flash("已保留现场重拉会话 → " + (newSid || "新会话已就绪"));
+    if (typeof loadState === "function") loadState();
+    if (tid && typeof fetchTicketDetail === "function") fetchTicketDetail(tid);
+    if (typeof fetchRoleDialogue === "function" && (opts.target || tid)) {
+      fetchRoleDialogue(opts.target || ("@" + tid), tid);
+    }
+    return res;
+  }).catch(function (err) {
+    store.set({ busyId: null });
+    flash("重拉工位失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+
+function renderRecycleButton(opts) {
+  opts = opts || {};
+  if (isCoordinatorTarget(opts)) return null;
+  var tid = String(opts.ticketId || "").trim();
+  var rk = String(opts.roleKey || "").trim();
+  var sid = String(opts.sessionId || "").trim();
+  if (!tid && !rk && !sid) return null;
+  var key = tid || sid || rk;
+  var busy = store.get().busyId === ("recycle:" + key);
+  return h("button", {
+    type: "button", className: "wb-btn", "data-slot-recycle": "true",
+    "data-recycle-target": tid || rk || sid, "data-tone": "warn",
+    disabled: busy ? true : undefined,
+    title: "中止当前卡住会话，完整保留 Worktree 半成品代码并换新会话续接",
+    style: { padding: "2px 8px", fontSize: 10.5 },
+    onClick: function (e) {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      triggerSlotRecycle(opts);
+    },
+  }, busy ? "重拉中…" : "🔄 重拉工位");
+}
+
+function renderStarMapRecycleBar(state) {
+  var map = (state && state.sessionActivity && typeof state.sessionActivity === "object") ? state.sessionActivity : {};
+  var slots = [];
+  Object.keys(map).forEach(function (sid) {
+    var act = map[sid];
+    if (!act || isCoordinatorTarget({ roleKey: act.roleId })) return;
+    if (!(act.activeTool && act.activeTool.name) && act.turnState !== "idle_unsubmitted") return;
+    slots.push(act);
+  });
+  if (!slots.length) return null;
+  return h("div", { className: "wb-row", "data-starmap-recycle-bar": "true", style: { marginTop: 6, gap: 6, flexWrap: "wrap" } },
+    slots.slice(0, 4).map(function (act) {
+      var warn = act.turnState === "idle_unsubmitted";
+      var lbl = (act.ticketId || act.roleId || act.sessionId) + " · " + (warn ? "⏸️ 已停轮次·未交单" : ("🛠️ " + act.activeTool.name));
+      return h("div", {
+        key: act.sessionId, className: "wb-row",
+        style: { padding: "2px 6px", borderRadius: 999, background: warn ? "rgba(217,119,6,.16)" : "rgba(56,189,248,.12)", border: "1px solid " + (warn ? "rgba(217,119,6,.45)" : "rgba(56,189,248,.3)"), gap: 6 },
+      },
+      h("span", { style: { fontSize: 10.5, color: warn ? "#fbbf24" : "#bae6fd" } }, lbl),
+      renderRecycleButton({ ticketId: act.ticketId, roleKey: act.roleId, sessionId: act.sessionId }));
+    }));
+}
+
 /* Living sectioned blueprint: overview, principles, section tree, inline notes, and per-section floating draft popovers. */
 function toggleSectionCollapse(secId) {
   var next = Object.assign({}, store.get().collapsedSections || {});
@@ -3768,8 +3989,10 @@ function roleChatWindow(state) {
       h("strong", { style: { fontSize: 12.5 } }, "💬 " + rc.label),
       h("span", { className: "wb-chip" }, rc.target)),
     h("div", { className: "wb-panel-actions" },
+      typeof renderRecycleButton === "function" ? renderRecycleButton({ roleKey: rc.roleKey, ticketId: rc.ticketId, sessionId: rc.sessionId, target: rc.target }) : null,
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新对话", onClick: function () { fetchRoleDialogue(rc.target, rc.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", "data-role-chat-close": "true", title: "关闭", onClick: closeRoleChat }, "×"))),
+  typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, rc.roleKey, rc.ticketId, rc.sessionId) : null,
   h("div", { className: "wb-mini-body", style: { display: "flex", flexDirection: "column", overflow: "hidden" } },
     roleChatView(state, { target: rc.target, ticketId: rc.ticketId, label: rc.label, draft: rc.draft, sendTarget: rc.sendTarget, sending: rc.sending, onPatch: setRc })));
 }
@@ -4220,6 +4443,9 @@ function ticketMiniWindow(state) {
   };
   var d = mt.data || {};
   var meta = d.meta || {};
+  var tk = (state.tickets || []).find(function (x) { return x && x.ticketId === mt.ticketId; }) || {};
+  var tkRole = tk.assigneeRole || tk.roleId || meta.assigneeRole || meta.roleId || "";
+  var tkSid = meta.workerSessionId || "";
   var colLabel = COL_LABELS[d.column] || "工单";
   var canRework = d.column === "in-review" || d.column === "done";
   var effPrefix = String(mt.customPrefix || "").trim() || mt.prefix || "用户追加";
@@ -4266,6 +4492,7 @@ function ticketMiniWindow(state) {
       meta.slotId ? h("span", { className: "wb-muted" }, meta.slotId) : null,
       meta.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + meta.reworkCount) : null),
     h("div", { className: "wb-panel-actions" },
+      typeof renderRecycleButton === "function" ? renderRecycleButton({ ticketId: mt.ticketId, roleKey: tkRole, sessionId: tkSid }) : null,
       h("button", {
         type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
         "aria-pressed": maxed ? "true" : "false",
@@ -4274,6 +4501,7 @@ function ticketMiniWindow(state) {
       }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
+  typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, tkRole, mt.ticketId, tkSid) : null,
   h("div", { className: "wb-mini-tabs" },
     tabBtn("💬 双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
     tabBtn("📋 实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),
@@ -4545,6 +4773,99 @@ function clientBridgeBody(state, compact) {
     h("span", { className: "wb-bridge-pill" }, "✓ 受管标记校验、1 键 0 残留收回")));
 }
 
+/* Zero-firewall phone companion outbound scan & :8953 pairing controls (ES5). */
+var MOBILE_DISCOVER_URL = API + "/remote/mobile/discover";
+var MOBILE_PAIR_URL = API + "/remote/mobile/pair";
+
+function companionDiscover() {
+  if (typeof fetch !== "function") return Promise.resolve(null);
+  store.set({ remoteBusy: "mobile-discover" });
+  return remotePostJson(MOBILE_DISCOVER_URL, {}).then(function (res) {
+    var firstHost = (res && res.phoneHost) || (res && Array.isArray(res.devices) && res.devices[0] && res.devices[0].host) || "";
+    var patch = { remoteBusy: "", companionScanResult: res || {} };
+    if (firstHost && !store.get().companionHostDraft) patch.companionHostDraft = String(firstHost);
+    store.set(patch);
+    flash((res && res.message) || (firstHost ? ("发现局域网手机：" + firstHost) : "局域网手机扫描完成"));
+    if (typeof loadState === "function") loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ remoteBusy: "" });
+    flash("扫描局域网手机失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+
+function companionPair(phoneHost, pairingCode) {
+  var host = String(phoneHost || "").trim();
+  var code = String(pairingCode || "").trim();
+  if (!host) {
+    flash("请输入手机 IP:8953（或先点击「🔍 扫描局域网手机」）");
+    return Promise.resolve(null);
+  }
+  if (typeof fetch !== "function") return Promise.resolve(null);
+  store.set({ remoteBusy: "mobile-pair" });
+  var payload = { phoneHost: host };
+  if (code) payload.pairingCode = code;
+  return remotePostJson(MOBILE_PAIR_URL, payload).then(function (res) {
+    store.set({ remoteBusy: "", companionHostDraft: "", companionCodeDraft: "" });
+    flash((res && res.message) || ("已直连配对手机伴侣：" + ((res && res.companionUrl) || host)));
+    if (typeof loadState === "function") loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ remoteBusy: "" });
+    flash("直连配对失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+
+function renderCompanionOutboundControls(state, mc) {
+  var ob = (mc && mc.outbound && typeof mc.outbound === "object") ? mc.outbound : {};
+  var active = ob.active === true;
+  var scanning = state && state.remoteBusy === "mobile-discover";
+  var pairing = state && state.remoteBusy === "mobile-pair";
+  var hostVal = state && state.companionHostDraft !== undefined ? state.companionHostDraft : "";
+  var codeVal = state && state.companionCodeDraft !== undefined ? state.companionCodeDraft : "";
+  var scan = state && state.companionScanResult && typeof state.companionScanResult === "object" ? state.companionScanResult : null;
+  var devs = scan && Array.isArray(scan.devices) ? scan.devices : [];
+  var badgeText = active ? "🟢 免防火墙直连 (:8953)" : "📡 自动探测局域网手机 (:8953 / UDP :8954)";
+  return h("div", {
+    style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 8, borderTop: "1px dashed " + C.border },
+    "data-companion-outbound": active ? "active" : "standby",
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center" } },
+    h("span", { className: "wb-chip", "data-companion-channel-badge": "true", style: { color: active ? C.ok : C.link } }, badgeText),
+    h("button", {
+      type: "button", className: "wb-btn", "data-companion-discover": "true",
+      disabled: scanning || pairing, onClick: companionDiscover,
+    }, scanning ? "扫描中…" : "🔍 扫描局域网手机")),
+  active && ob.companionUrl ? h("span", { className: "wb-muted" },
+    "直连地址：" + ob.companionUrl + (ob.paired ? " · 已配对" : "") + (typeof ob.relayedCount === "number" ? (" · 已中继 " + ob.relayedCount + " 次") : "")) : null,
+  ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + ob.error) : null,
+  devs.length ? h("div", { className: "wb-row", style: { gap: 4 } }, devs.slice(0, 3).map(function (d, idx) {
+    var hst = String((d && d.host) || d || "");
+    return h("button", {
+      key: hst || idx, type: "button", className: "wb-pill",
+      onClick: function () { store.set({ companionHostDraft: hst }); },
+    }, "📱 " + ((d && d.name) ? (d.name + " (" + hst + ")") : hst));
+  })) : null,
+  h("div", { className: "wb-row", style: { gap: 5 } },
+    h("input", {
+      className: "wb-input", style: { flex: 1, minWidth: 130 }, "data-companion-host-input": "true",
+      value: hostVal, placeholder: "手机 IP:8953（如 192.168.1.45:8953）",
+      onChange: function (e) { store.set({ companionHostDraft: e && e.target ? e.target.value : "" }); },
+    }),
+    h("input", {
+      className: "wb-input", style: { width: 96 }, "data-companion-code-input": "true",
+      value: codeVal, placeholder: "6位配对码(选填)",
+      onChange: function (e) { store.set({ companionCodeDraft: e && e.target ? e.target.value : "" }); },
+    }),
+    h("button", {
+      type: "button", className: "wb-btn", "data-tone": "link", "data-companion-pair": "true",
+      disabled: pairing || scanning,
+      onClick: function () { companionPair(hostVal, codeVal); },
+    }, pairing ? "配对中…" : "🔗 直连配对")));
+}
+
 /* Agent-guided remote setup + optional dsh-im reference adapter + /remote/guide & seeder. ES5 only. */
 var remoteAutoFetched = false;
 function remoteStateOf(state) { return (state && state.remoteCommander) || {}; }
@@ -4749,7 +5070,8 @@ function remoteCompanionCard(state, rc) {
       return h("div", { key: u, className: "wb-row", style: { justifyContent: "space-between", background: C.bgSoft, padding: "3px 6px", borderRadius: 6 } },
         h("code", { style: { fontSize: 11, wordBreak: "break-all" } }, u),
         h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(u, "已复制无线接入地址"); } }, "复制"));
-    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"));
+    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"),
+    typeof renderCompanionOutboundControls === "function" ? renderCompanionOutboundControls(state, mc) : null);
 }
 function remoteCommanderBody(state, compact) {
   var rc = remoteStateOf(state);
@@ -4958,10 +5280,10 @@ function buildFleetModel(state, panelRect) {
       midSpecs.push({
         id: "tk-" + t.ticketId, ticketId: t.ticketId, roleKey: t.roleId || "worker.dev",
         icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"),
-        label: t.ticketId, sub: trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
+        label: t.ticketId, sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, t.roleId || "worker.dev", t.ticketId, trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11)) : trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
         color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
         active: col === "inProgress" || hasCur || !!state.fleetRehearsing,
-        rework: Number(t.reworkCount || 0) > 0, skipQa: skipQa
+        rework: Number(t.reworkCount || 0) > 0, skipQa: skipQa, tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, t.roleId || "worker.dev", t.ticketId) : ""
       });
     });
   } else {
@@ -5016,8 +5338,8 @@ function buildFleetModel(state, panelRect) {
   var qa = {
     id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox",
     x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA",
-    sub: modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票"),
-    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing)
+    sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")) : (modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")),
+    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : ""
   };
   var ship = {
     id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入",
@@ -5038,7 +5360,7 @@ function buildFleetModel(state, panelRect) {
       id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa,
       x: wide ? Math.round(cw * 0.635) : lx,
       y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : (102 + i * 62),
-      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework
+      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone
     };
     nodes.push(wn);
     workerNodes.push(wn);
@@ -5109,24 +5431,25 @@ function renderFleetSvg(model) {
     var nx = Math.round(n.x - n.w / 2);
     var ny = Math.round(n.y - n.h / 2);
     var clickable = !!(n.ticketId || n.chatTarget);
+    var strokeColor = n.tone === "warn" ? C.warn : (n.active ? n.color : "rgba(148,163,184,.35)");
     return h("g", {
-      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id,
+      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id, "data-telemetry-tone": n.tone || "",
       "data-clickable": clickable ? "true" : "false",
       onClick: clickable ? function () { if (typeof openFleetNodeChat === "function") openFleetNodeChat(n); else if (n.ticketId) openMiniTicket(n.ticketId, "chat"); } : undefined,
     },
     clickable ? h("title", null, "点击打开「" + n.label + "」💬 双向对话") : null,
-    n.active ? h("rect", {
+    (n.active || n.tone === "warn") ? h("rect", {
       x: nx - 3, y: ny - 3, width: n.w + 6, height: n.h + 6, rx: 11,
-      fill: "none", stroke: n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura",
+      fill: "none", stroke: n.tone === "warn" ? C.warn : n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura",
     }) : null,
     h("rect", {
       x: nx, y: ny, width: n.w, height: n.h, rx: 9, className: "wb-fleet-node-box",
-      fill: "#111c33", stroke: n.active ? n.color : "rgba(148,163,184,.35)", strokeWidth: n.active ? "1.5" : "1",
+      fill: "#111c33", stroke: strokeColor, strokeWidth: (n.active || n.tone === "warn") ? "1.5" : "1",
     }),
-    h("rect", { x: nx, y: ny + 6, width: 3, height: n.h - 12, rx: 1.5, fill: n.color }),
+    h("rect", { x: nx, y: ny + 6, width: 3, height: n.h - 12, rx: 1.5, fill: n.tone === "warn" ? C.warn : n.color }),
     h("text", { x: nx + 11, y: ny + (model.wide ? 21 : 18), fill: "#f8fafc", fontSize: titleSize, fontWeight: "700" }, n.icon + " " + n.label),
     clickable ? h("text", { x: nx + n.w - 7, y: ny + (model.wide ? 17 : 15), textAnchor: "end", fill: "#93c5fd", fontSize: "8.5", className: "wb-fleet-node-hint" }, model.wide ? "💬 点击对话" : "💬") : null,
-    h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || ""));
+    h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: n.tone === "warn" ? "#fbbf24" : "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || ""));
   }));
 }
 
@@ -5175,7 +5498,7 @@ function fleetStreamBody(state, panelRect) {
       h("div", { className: "wb-fleet-canvas-head" },
         h("span", null, "AGENT FORMATION TOPOLOGY"),
         h("span", { className: "wb-fleet-live-pill" }, h("i", { className: "wb-fleet-live-dot" }), state.fleetRehearsing ? "LIVE CHOREOGRAPHY" : "TELEMETRY READY")),
-      renderFleetSvg(model)) : null,
+      renderFleetSvg(model), typeof renderStarMapRecycleBar === "function" ? renderStarMapRecycleBar(state) : null) : null,
     isGraph ? h("div", { className: "wb-fleet-stages" }, model.stages.map(function (s) {
       return h("div", { key: s.label, className: "wb-fleet-stage", "data-active": s.active ? "true" : "false" },
         h("i", { className: "wb-fleet-stage-dot" }),

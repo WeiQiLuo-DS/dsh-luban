@@ -234,6 +234,7 @@ export function apply(ctx, config = {}) {
     disabledParts: cfg.disabledParts,
     sessionRuntime: resolveSessionRuntime() ?? undefined,
     getSessionFeed: (sid) => (typeof sid === "string" ? [...(liveActivityCache.get(sid) ?? [])] : []),
+    getHostSessionTurnState: (sid) => hostBridge.getHostSessionTurnState(sid),
     readHumanMessages: (sid, sinceIso, maxChars) => readRecentHumanMessages(ctx, sid, sinceIso, maxChars),
     config: {
       ...config,
@@ -527,6 +528,7 @@ export function apply(ctx, config = {}) {
         // changing a hook shape costs a rebuild + pool.reloadAll instead of a whole-process restart.
         const kernelDecision = typeof k.buildPreExecuteCursor === "function"
           ? k.buildPreExecuteCursor({
+              sessionId: String(sid),
               toolName,
               args,
               role: { id: role.id, name: role.name, category: role.category },
@@ -535,7 +537,17 @@ export function apply(ctx, config = {}) {
             })
           : null;
         if (kernelDecision) {
-          if (kernelDecision.activity) recordLiveActivity(String(sid), kernelDecision.activity);
+          if (kernelDecision.activity) {
+            recordLiveActivity(String(sid), kernelDecision.activity);
+            k.recordToolActivity?.("start", {
+              sessionId: String(sid),
+              roleId: role.id,
+              ...(ticketId ? { ticketId } : {}),
+              toolName,
+              summary: kernelDecision.activity.summary,
+              at,
+            });
+          }
           if (kernelDecision.cursor) {
             const nowMs = Date.now();
             if (nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
@@ -546,12 +558,21 @@ export function apply(ctx, config = {}) {
         } else {
           // Fallback for a kernel that predates the hook downshift.
           const detail = typeof args?.filePath === "string" ? args.filePath : typeof args?.path === "string" ? args.path : typeof args?.action === "string" ? args.action : "";
+          const summary = `${role.name} 正在执行 ${toolName}${detail ? ` (${detail})` : ""}`;
           recordLiveActivity(String(sid), {
             at,
             tool: toolName,
             phase: "start",
-            summary: `${role.name} 正在执行 ${toolName}${detail ? ` (${detail})` : ""}`,
+            summary,
             ...(ticketId ? { ticketId } : {}),
+          });
+          k.recordToolActivity?.("start", {
+            sessionId: String(sid),
+            roleId: role.id,
+            ...(ticketId ? { ticketId } : {}),
+            toolName,
+            summary,
+            at,
           });
           const nowMs = Date.now();
           const cursorEvent = cursorEventFor(toolName, args, role, ticketId);
@@ -565,22 +586,44 @@ export function apply(ctx, config = {}) {
     });
 
     ctx.on("tools/post-execute", async (exec, _result, next) => {
-      const downstream = typeof next === "function" ? await next() : undefined;
       const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? "";
       const k = pool.resolveEntry({ sessionId: typeof sid === "string" && sid ? sid : undefined }).loader.getKernel();
       const toolName = String(exec?.tool?.name ?? exec?.name ?? exec?.toolName ?? "");
       const args = exec?.arguments ?? exec?.args ?? exec?.input ?? {};
-      const role = typeof sid === "string" && sid ? k?.resolveRoleForSession?.(sid) : undefined;
+      const boundRole = typeof sid === "string" && sid ? k?.resolveRoleForSession?.(sid) : undefined;
+      const cachedRoleId = !boundRole && typeof sid === "string" && sid ? sessionRoleCache.get(sid) : undefined;
+      const role = boundRole ?? (cachedRoleId ? k?.getChassis?.()?.getRoles?.().find((r) => r.id === cachedRoleId) : undefined);
       const orchSnap = role && k && sid ? k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)] : undefined;
       const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : orchSnap?.activeTicketId;
-      if (role && k && sid) {
-        recordLiveActivity(String(sid), {
-          at: new Date().toISOString(),
-          tool: toolName,
-          phase: "end",
-          summary: `完成 ${toolName}`,
-          ...(ticketId ? { ticketId } : {}),
-        });
+      let downstream;
+      let ok = exec?.error == null && exec?.isError !== true && _result?.isError !== true;
+      try {
+        downstream = typeof next === "function" ? await next() : undefined;
+        if (downstream?.isError === true) ok = false;
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        const at = new Date().toISOString();
+        if (k && sid && (role || k.getLiveActivity?.()?.[String(sid)])) {
+          const summary = ok ? `完成 ${toolName}` : `失败 ${toolName}`;
+          recordLiveActivity(String(sid), {
+            at,
+            tool: toolName,
+            phase: "end",
+            summary,
+            ...(ticketId ? { ticketId } : {}),
+          });
+          k.recordToolActivity?.("end", {
+            sessionId: String(sid),
+            ...(role?.id ? { roleId: role.id } : {}),
+            ...(ticketId ? { ticketId } : {}),
+            toolName,
+            summary,
+            ok,
+            at,
+          });
+        }
       }
       if (!role || !k || typeof k.collectToolResultContexts !== "function") return downstream;
       const extras = await k.collectToolResultContexts({

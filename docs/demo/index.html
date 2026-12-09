@@ -382,6 +382,24 @@
     ],
     clientBridge: { targets: [], wakePrompt: "" },
     mobileCompanion: null,
+    sessionActivity: {
+      "demo-worker-1": {
+        sessionId: "demo-worker-1",
+        roleId: "worker.dev",
+        ticketId: "T-0001",
+        activeTool: { name: "run_command", summary: "npm test", startedAt: new Date(Date.now() - 18000).toISOString() },
+        turnState: "running",
+        updatedAt: nowIso
+      },
+      "demo-worker-2": {
+        sessionId: "demo-worker-2",
+        roleId: "worker.research",
+        ticketId: "T-0002",
+        lastTool: { name: "wb_python", summary: "生成趋势图脚本", finishedAt: new Date(Date.now() - 45000).toISOString(), ok: true },
+        turnState: "idle_unsubmitted",
+        updatedAt: nowIso
+      }
+    },
     remoteCommander: {
       contractVersion: 2,
       enabled: true,
@@ -545,6 +563,62 @@
       }
       return okJson({ ok: true, offpeak: mockState.offpeak });
     }
+    if (u.indexOf("/api/workbench-v2/sessions/recycle") >= 0) {
+      var recTid = String(body.ticketId || "T-0002");
+      var recRole = String(body.roleId || (recTid === "T-0001" ? "worker.dev" : "worker.research"));
+      var newSid = "recycled-" + Date.now().toString(36).slice(-5);
+      var newAct = {
+        sessionId: newSid,
+        roleId: recRole,
+        ticketId: recTid,
+        activeTool: { name: "read_file", summary: "读取 Worktree 断点现场", startedAt: new Date().toISOString() },
+        turnState: "running",
+        updatedAt: new Date().toISOString()
+      };
+      Object.keys(mockState.sessionActivity || {}).forEach(function (k) {
+        var cur = mockState.sessionActivity[k];
+        if (cur && ((recTid && cur.ticketId === recTid) || (body.sessionId && k === body.sessionId))) {
+          delete mockState.sessionActivity[k];
+        }
+      });
+      mockState.sessionActivity[newSid] = newAct;
+      var recEv = {
+        id: "tl-rec-" + Date.now(), seq: mockState.timelineTail.length + 12, kind: "sync", topic: "dialogue.reply",
+        actor: recRole, to: "human", summary: "✅ 已中止卡住会话，保留 Worktree 半成品代码并拉起新会话续接！",
+        data: { ticketId: recTid, roleId: recRole, isReply: true }, recordedAt: new Date().toISOString()
+      };
+      mockState.timelineTail.push(recEv);
+      if (window.__DEMO_MOD__ && window.__DEMO_MOD__.__internals) {
+        window.__DEMO_MOD__.__internals.store.set({ sessionActivity: Object.assign({}, mockState.sessionActivity) });
+        window.__DEMO_MOD__.__internals.store.ingest(Object.assign({ event: "agent.sync" }, recEv));
+      }
+      return okJson({
+        ok: true, oldSessionId: body.sessionId || "demo-worker-2", newSessionId: newSid,
+        roleId: recRole, ticketId: recTid, workDir: "<workspace>/.worktrees/" + recTid, gitSummary: "M src/export.ts"
+      });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/mobile/discover") >= 0) {
+      return okJson({
+        ok: true, phoneHost: "192.168.1.88:8953",
+        devices: [{ host: "192.168.1.88:8953", name: "Pixel 9 (ShellMind :8953)" }],
+        message: "已探测到局域网手机伴侣 192.168.1.88:8953"
+      });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/mobile/pair") >= 0) {
+      var rawHost = String(body.phoneHost || "192.168.1.88:8953").trim().replace(/^https?:\/\//i, "");
+      var compUrl = "http://" + rawHost;
+      if (!mockState.mobileCompanion) {
+        mockState.mobileCompanion = {
+          contractVersion: 2, lanPort: 8952, lanListening: true,
+          candidateUrls: ["http://192.168.1.100:8952"],
+          mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "ShellMind :8953", lastSeenAt: new Date().toISOString() },
+          pendingMobileActions: []
+        };
+      }
+      mockState.mobileCompanion.mobileDevice.online = true;
+      mockState.mobileCompanion.outbound = { active: true, companionUrl: compUrl, paired: true, relayedCount: 1 };
+      return okJson({ ok: true, paired: true, companionUrl: compUrl, message: "🟢 已通过 :8953 免防火墙直连配对！" });
+    }
     if (u.indexOf("/api/workbench-v2/remote/discover") >= 0) {
       return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：可按需装入无线移动伴侣扩展零件"] });
     }
@@ -555,6 +629,7 @@
           lanPort: 8952,
           lanListening: true,
           candidateUrls: ["http://192.168.1.100:8952", "http://127.0.0.1:8952"],
+          outbound: { active: false, companionUrl: "", paired: false, relayedCount: 0 },
           mobileDevice: {
             online: true,
             deviceId: "companion-demo-01",

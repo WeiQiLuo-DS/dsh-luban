@@ -1,7 +1,7 @@
 /** Bidirectional dialogue router: addressing, 4-turn circuit breaker, busy/idle delivery, reply capture. */
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter } from "../../core/contracts.ts";
 import { isHumanAddress, normalizeAddressToken } from "../../core/pulse-hooks.ts";
-import { withTimeout } from "./driver.ts";
+import { BUILTIN_DRIVER_ID, withTimeout } from "./driver.ts";
 import { resolveDriverTarget, type SpawnContext } from "./spawn.ts";
 import type { SessionStateStore } from "./state.ts";
 import { locateTicketDir, readTicketMetaRecord } from "./tickets.ts";
@@ -35,6 +35,8 @@ export interface DialogueRouterContext {
   save: () => string | undefined;
   announceSpawn: (record: SessionRecord, source: string) => void;
   emit?: (event: string, payload: unknown) => void;
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
+  onTurnSettled?: (info: { sessionId: string; ticketId?: string; turnStamp: string; inFlightSends: number }) => Promise<void> | void;
 }
 
 function asRec(v: unknown): Record<string, unknown> {
@@ -59,8 +61,43 @@ async function sendWithFallback(
 export class DialogueRouter {
   private readonly inFlightSends = new Map<string, number>();
   private readonly circuitHops = new Map<string, { hops: number; lastAt: number }>();
+  private turnSeq = 0;
 
   constructor(private readonly ctx: DialogueRouterContext) {}
+
+  private async runTrackedSend(
+    driver: AgentRuntimeDriver,
+    driverId: string,
+    roleId: string,
+    sessionId: string,
+    content: string,
+    mode: "queue" | "steer",
+    ticketId?: string,
+  ): Promise<{ accepted: boolean; reply?: string } | undefined> {
+    const turnStamp = `dlg-${Date.now()}-${++this.turnSeq}`;
+    this.inFlightSends.set(sessionId, (this.inFlightSends.get(sessionId) ?? 0) + 1);
+    let settled = false;
+    try {
+      const res = await sendWithFallback(driver, sessionId, content, mode, this.ctx.spawnTimeoutMs);
+      settled = res?.accepted !== false;
+      return res;
+    } finally {
+      const left = (this.inFlightSends.get(sessionId) ?? 1) - 1;
+      if (left <= 0) this.inFlightSends.delete(sessionId);
+      else this.inFlightSends.set(sessionId, left);
+      if (settled && this.ctx.onTurnSettled && !roleId.startsWith("qa") && roleId !== "coordinator") {
+        const hostTurn = this.ctx.getHostSessionTurnState?.(sessionId) ?? "unknown";
+        if (hostTurn === "idle" || (hostTurn === "unknown" && driverId !== BUILTIN_DRIVER_ID)) {
+          await this.ctx.onTurnSettled({
+            sessionId,
+            ...(ticketId ? { ticketId } : {}),
+            turnStamp,
+            inFlightSends: this.inFlightSends.get(sessionId) ?? 0,
+          });
+        }
+      }
+    }
+  }
 
   resetForTicket(ticketId?: string): void {
     const tid = str(ticketId).toLowerCase();
@@ -161,17 +198,20 @@ export class DialogueRouter {
       `\n（如需回复或继续沟通，可调用 wb_sync(to: "${replyTo}"${effectiveTicket ? `, ticketId: "${effectiveTicket}"` : ""}, topic: "reply", message: "...") 直接回传至工作台对话气泡。）`,
     ].join("\n");
 
-    this.inFlightSends.set(target.sessionId, (this.inFlightSends.get(target.sessionId) ?? 0) + 1);
     try {
-      const res = await sendWithFallback(resolved.driver, target.sessionId, prompt, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      const res = await this.runTrackedSend(
+        resolved.driver,
+        resolved.driverId,
+        target.roleId,
+        target.sessionId,
+        prompt,
+        isBusy ? "steer" : "queue",
+        effectiveTicket,
+      );
       if (res?.reply?.trim()) this.captureReply(target, info.actor, res.reply, effectiveTicket);
       return res?.accepted !== false;
     } catch {
       return false;
-    } finally {
-      const left = (this.inFlightSends.get(target.sessionId) ?? 1) - 1;
-      if (left <= 0) this.inFlightSends.delete(target.sessionId);
-      else this.inFlightSends.set(target.sessionId, left);
     }
   }
 
@@ -215,7 +255,15 @@ export class DialogueRouter {
     const q = str(rec.question);
     const msg = [`[DSH 工作台 · 裁决结果已下达 | ${qid}]`, ...(q ? [`问题：${q}`] : []), `裁决：${answer}`, `关联工单：${ticketId}`, "请按此裁决继续推进当前工单。"].join("\n");
     try {
-      const res = await sendWithFallback(resolved.driver, worker.sessionId, msg, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      const res = await this.runTrackedSend(
+        resolved.driver,
+        resolved.driverId,
+        worker.roleId,
+        worker.sessionId,
+        msg,
+        isBusy ? "steer" : "queue",
+        ticketId,
+      );
       if (res?.reply?.trim()) this.captureReply({ sessionId: worker.sessionId, roleId: worker.roleId, ticketId }, "coordinator", res.reply, ticketId);
       return res?.accepted !== false;
     } catch {
@@ -248,7 +296,15 @@ export class DialogueRouter {
     const prefix = str(rec.prefix) || "用户实时干预";
     const msg = `[${prefix} | ${ticketId} | ${at}]\n${text}\n（已原文追加到 ${str(rec.ticketPath) || "ticket.md"}，请立即按此最新要求调整当前施工。）`;
     try {
-      const res = await sendWithFallback(resolved.driver, worker.sessionId, msg, isBusy ? "steer" : "queue", this.ctx.spawnTimeoutMs);
+      const res = await this.runTrackedSend(
+        resolved.driver,
+        resolved.driverId,
+        worker.roleId,
+        worker.sessionId,
+        msg,
+        isBusy ? "steer" : "queue",
+        ticketId,
+      );
       if (res?.accepted === false) return { delivered: false, sessionId: worker.sessionId, reason: "执行代理拒绝接收实时干预" };
       if (res?.reply?.trim()) this.captureReply({ sessionId: worker.sessionId, roleId: worker.roleId, ticketId }, "human", res.reply, ticketId);
       return { delivered: true, sessionId: worker.sessionId };

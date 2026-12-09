@@ -159,19 +159,20 @@ export function buildRemoteGuide(opts: {
     },
     dialogue: {
       http: `POST/GET ${env.apiBase}/dialogue`,
-      note: "桌面端星图节点/虚拟光标/工单点击直连 /dialogue 气泡聊天；跨角色 wb_sync 支持 @T-xxxx / @qa / @coordinator / needDecision 自动唤醒与 4 轮熔断。",
+      recycle: `POST ${env.apiBase}/sessions/recycle | wb_orchestrator(action="recycle")`,
+      note: "桌面端星图/气泡实时读取 state.sessionActivity；卡住可保留 worktree 原地重拉；跨角色 wb_sync 支持 @T-xxxx / @qa / @coordinator / needDecision 自动唤醒与 4 轮熔断。",
     },
   };
 
   const scenarios = [
     {
       id: "mobile-companion",
-      title: "1. 无线移动伴侣一键接入（ShellMind / :8952 局域网网关）",
-      fitFor: "想让电脑和手机副屏双向闭环（电脑下发 wb_mobile 外勤任务、手机长轮询/回传、免 QA 直结）的用户。",
+      title: "1. 无线移动伴侣一键接入（ShellMind / :8952 入站 + :8953 免防火墙直连）",
+      fitFor: "想让电脑和手机副屏双向闭环（电脑下发 wb_mobile 外勤任务、手机长轮询或反向 outbox/inbox 中继、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
-        "免改内核热挂载 :8952 网关（GET /remote/ping、POST /remote/mobile/{poll,result}）、wb_mobile 工具与 worker.errand（skipQa: true）",
-        "手机伴侣端用 candidateUrls 中的局域网/热点地址配合 Bearer Token 即可互联",
+        "免改内核热挂载 :8952 入站网关（/remote/ping、/remote/mobile/{poll,result}）、:8953 + UDP :8954 免防火墙反向引擎（/remote/mobile/{discover,pair} 直连 /companion/{ping,pair,exec,outbox,inbox}）、wb_mobile 与 worker.errand",
+        "若 Windows 防火墙拦住 :8952，直接点「🔍 扫描局域网手机」或输入 <phone-ip>:8953 配对即可走 outbox/inbox 双向中继",
       ],
     },
     {

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,12 +18,23 @@ import {
   BUILTIN_DRIVER_ID,
   SessionOrchestrator,
   SessionStateStore,
+  checkWorkerUnsubmittedIdle,
   createSessionOrchestrator,
   getSessionOrchestrator,
   sessionOrchestratorPart,
+  wakeCoordinatorOnSessionFailure,
   type SessionOrchestratorOptions,
 } from "./index.ts";
 import { createJumpCoordinatorHandler, inferClientTitle } from "./jump-coordinator.ts";
+
+function initGitRepo(dir: string): void {
+  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore", windowsHide: true });
+  execFileSync("git", ["config", "user.name", "wb-test"], { cwd: dir, stdio: "ignore", windowsHide: true });
+  execFileSync("git", ["config", "user.email", "test@workbench.local"], { cwd: dir, stdio: "ignore", windowsHide: true });
+  writeFileSync(join(dir, "README.md"), "# repo\n", "utf8");
+  execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "ignore", windowsHide: true });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore", windowsHide: true });
+}
 
 const roots: string[] = [];
 
@@ -179,6 +191,7 @@ function statePath(workspaceDir: string): string {
 function createChassisStub(roles: RoleProvider[], runtimes: AgentRuntimeDriver[] = [], prepHooks: WorkerPrepHook[] = []) {
   const controller = new AbortController();
   const tools: WorkbenchToolDef[] = [];
+  const routes = new Map<string, (ctx: { req: unknown; res: unknown; url: URL }) => Promise<void> | void>();
   const emitted: Array<{ event: string; payload: unknown }> = [];
   const listeners = new Map<string, Set<(p: unknown) => void>>();
   const { timeline } = memoryTimeline();
@@ -196,6 +209,7 @@ function createChassisStub(roles: RoleProvider[], runtimes: AgentRuntimeDriver[]
     registerIsolation: () => {},
     registerKnowledge: () => {},
     registerTool: (tool) => tools.push(tool),
+    registerRoute: (suffix, handler) => { routes.set(suffix, handler); },
     getWorkerPrepHooks: () => prepHooks,
     emit: (event, payload) => {
       emitted.push({ event, payload });
@@ -214,7 +228,7 @@ function createChassisStub(roles: RoleProvider[], runtimes: AgentRuntimeDriver[]
     getKnowledgeSources: () => [],
     getTools: () => tools,
   };
-  return { chassis, controller, tools, emitted, runtimes };
+  return { chassis, controller, tools, routes, emitted, runtimes };
 }
 
 describe("sessionOrchestratorPart", () => {
@@ -232,7 +246,8 @@ describe("sessionOrchestratorPart", () => {
       config: {},
     });
 
-    expect(stub.tools).toEqual([]);
+    expect(stub.tools.map((t) => t.name)).toEqual(["wb_orchestrator"]);
+    expect(stub.routes.has("/sessions/recycle")).toBe(true);
     const engine = getSessionOrchestrator(stub.chassis)!;
     expect(engine).toBeInstanceOf(SessionOrchestrator);
     const result = await engine.ensure({ sessionId: "host-1" });
@@ -614,8 +629,11 @@ describe("lazy QA, rework, and ticket-targeted intervention", () => {
     // On valid spawn, worker message never asks worker to call coordinator-only wb_ticket(action='start')
     failingDriver.spawnError = undefined;
     await ctx.engine.sync();
-    expect(failingDriver.sent[0].content).not.toContain("wb_ticket(action='start')");
-    expect(failingDriver.sent[0].content).toContain("wb_submit");
+    const hostWake = failingDriver.sent.find((m) => m.sessionId === "host-1");
+    expect(hostWake?.content).toContain("会话失败");
+    const workerMsg = failingDriver.sent.find((m) => m.sessionId !== "host-1");
+    expect(workerMsg?.content).not.toContain("wb_ticket(action='start')");
+    expect(workerMsg?.content).toContain("wb_submit");
   });
 });
 
@@ -897,5 +915,203 @@ describe("jump-coordinator route", () => {
     });
     const out = await run(handler, "POST", { action: "jump" });
     expect(out.json).toMatchObject({ ok: true, mode: "external", clientTitle: "Antigravity", activated: false });
+  });
+});
+
+describe("Step 1 reliability: failure wake, deterministic unsubmitted idle receipt, and slot recycle", () => {
+  it("wakeCoordinatorOnSessionFailure delivers to coordinator via driver.send and guards against coordinator self-recursion", async () => {
+    const workspaceDir = tempRoot();
+    const store = new SessionStateStore(workspaceDir);
+    store.setHostSession("host-1");
+    store.bind("host-1", "coordinator", undefined);
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    const wokenKeys = new Set<string>();
+    const wakeCtx = {
+      ticketsRoot: join(workspaceDir, ".workbench", "tickets"),
+      coordinatorRoleId: "coordinator",
+      store,
+      getRoles: baseRoles,
+      getRuntimes: () => [fake],
+      wokenKeys,
+      emit: (event: string, payload: unknown) => emitted.push({ event, payload }),
+    };
+
+    const workerOk = await wakeCoordinatorOnSessionFailure(
+      { roleId: "worker.dev", phase: "spawn", ticketId: "T-0001", message: "boom" },
+      wakeCtx,
+    );
+    expect(workerOk).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toMatchObject({ sessionId: "host-1", mode: "queue" });
+    expect(fake.sent[0].content).toContain("T-0001");
+
+    // Self-recursion guard: coordinator failure emits coordinator.wake WITHOUT calling driver.send
+    const coordOk = await wakeCoordinatorOnSessionFailure(
+      { roleId: "coordinator", phase: "bind", sessionId: "host-1", message: "coord fail" },
+      wakeCtx,
+    );
+    expect(coordOk).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+    expect(emitted.filter((e) => e.event === "coordinator.wake")).toHaveLength(2);
+  });
+
+  it("checkWorkerUnsubmittedIdle fires once on silent turn end and skips when open question or host turnOpen === true", async () => {
+    const workspaceDir = tempRoot();
+    const ticketsRoot = join(workspaceDir, ".workbench", "tickets");
+    const { timeline, events } = memoryTimeline();
+    const store = new SessionStateStore(workspaceDir);
+    store.setHostSession("host-1");
+    store.bind("host-1", "coordinator", undefined);
+    store.bind("w-1", "worker.dev", undefined, { status: "busy", activeTicketId: "T-0001", slotId: "slot-1" });
+    const tDir = join(ticketsRoot, "in-progress", "T-0001");
+    mkdirSync(tDir, { recursive: true });
+    writeFileSync(join(tDir, "ticket.md"), "# T-0001\n", "utf8");
+    writeFileSync(join(tDir, "meta.json"), JSON.stringify({ ticketId: "T-0001" }), "utf8");
+
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    const wokenKeys = new Set<string>();
+    let hostTurn: "running" | "idle" | "unknown" = "running";
+    const baseTurnCtx = {
+      workspaceDir,
+      ticketsRoot,
+      coordinatorRoleId: "coordinator",
+      store,
+      timeline,
+      wokenKeys,
+      save: () => { store.save(); return undefined; },
+      wakeContext: () => ({
+        ticketsRoot,
+        coordinatorRoleId: "coordinator",
+        store,
+        getRoles: baseRoles,
+        getRuntimes: () => [fake],
+        wokenKeys,
+        emit: (event: string, payload: unknown) => emitted.push({ event, payload }),
+      }),
+      emit: (event: string, payload: unknown) => emitted.push({ event, payload }),
+      getHostSessionTurnState: () => hostTurn,
+      hasActiveTool: () => false,
+    };
+
+    // 1. Does NOT fire when host turnOpen === true ("running")
+    expect(await checkWorkerUnsubmittedIdle({ sessionId: "w-1", ticketId: "T-0001", turnStamp: "turn-1" }, baseTurnCtx)).toBe(false);
+    expect(fake.sent).toHaveLength(0);
+
+    // 2. Does NOT fire when an open question exists for T-0001
+    hostTurn = "idle";
+    const qEv = timeline.append({ kind: "question", topic: "arch", actor: "worker.dev", summary: "Need?", data: { ticketId: "T-0001", questionId: "Q-1" } });
+    expect(await checkWorkerUnsubmittedIdle({ sessionId: "w-1", ticketId: "T-0001", turnStamp: "turn-1" }, baseTurnCtx)).toBe(false);
+
+    // Resolve question -> now fires ONCE
+    timeline.append({ kind: "decision", topic: "arch", actor: "human", summary: "Use A", supersedes: qEv.id, data: { questionId: "Q-1" } });
+    expect(await checkWorkerUnsubmittedIdle({ sessionId: "w-1", ticketId: "T-0001", turnStamp: "turn-1" }, baseTurnCtx)).toBe(true);
+    expect(store.getSession("w-1")?.status).toBe("idle");
+    expect(events.some((e) => e.topic === "worker.unsubmitted_idle")).toBe(true);
+    expect(emitted.some((e) => e.event === "session.turn" && (e.payload as { turnState: string }).turnState === "idle")).toBe(true);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0].content).toContain("T-0001");
+
+    // 3. Deduplicates same (sessionId, ticketId, turnStamp)
+    expect(await checkWorkerUnsubmittedIdle({ sessionId: "w-1", ticketId: "T-0001", turnStamp: "turn-1" }, baseTurnCtx)).toBe(false);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("recycleSession stops old session, preserves uncommitted files in workDir, spawns replacement with git summary, and rejects coordinator", async () => {
+    const workspaceDir = tempRoot();
+    initGitRepo(workspaceDir);
+    const slotWorkDir = join(workspaceDir, ".worktrees", "slot-1");
+
+    const roles = [
+      makeRole("coordinator", { category: "coordinator" }),
+      makeRole("worker.dev", { runtime: { isolation: "git-worktree" } }),
+      makeRole("qa.blackbox", { category: "qa" }),
+    ];
+    const prepHook: WorkerPrepHook = async ({ ticketId, slotDir }) => {
+      mkdirSync(slotDir!, { recursive: true });
+      return {
+        workDir: slotDir!,
+        driverId: "git-worktree",
+        branch: `worktree/${ticketId}`,
+      };
+    };
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const stub = createChassisStub(roles, [fake], [prepHook]);
+    await sessionOrchestratorPart.mount(stub.chassis, {
+      workspaceDir,
+      homeDir: tempRoot(),
+      config: { maxConcurrentWorkers: 2, spawnTimeoutMs: 200 },
+    });
+    const engine = getSessionOrchestrator(stub.chassis)!;
+    await engine.ensure({ sessionId: "host-1" });
+
+    createBacklogTicket(workspaceDir, "T-0001");
+    await engine.sync();
+    expect(fake.spawnCalls).toHaveLength(1);
+    initGitRepo(slotWorkDir);
+
+    // Create uncommitted modified + untracked files in slotWorkDir
+    writeFileSync(join(slotWorkDir, "README.md"), "# modified by worker\n", "utf8");
+    writeFileSync(join(slotWorkDir, "wip-notes.txt"), "half finished work\n", "utf8");
+
+    // Reject coordinator recycle via HTTP route -> 400
+    const recycleRoute = stub.routes.get("/sessions/recycle")!;
+    const badRes = { statusCode: 0, body: "", setHeader: () => {}, end: (b?: string) => { badRes.body = b ?? ""; } };
+    await recycleRoute({
+      req: { method: "POST", body: { roleId: "coordinator", reason: "invalid" } },
+      res: badRes,
+      url: new URL("http://127.0.0.1/api/workbench-v2/sessions/recycle"),
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    // Recycle worker via POST /sessions/recycle
+    const okRes = { statusCode: 0, body: "", setHeader: () => {}, end: (b?: string) => { okRes.body = b ?? ""; } };
+    await recycleRoute({
+      req: { method: "POST", body: { ticketId: "T-0001", reason: "context overflow" } },
+      res: okRes,
+      url: new URL("http://127.0.0.1/api/workbench-v2/sessions/recycle"),
+    });
+    expect(okRes.statusCode).toBe(200);
+    const body = JSON.parse(okRes.body) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      ok: true,
+      oldSessionId: "sess-1",
+      newSessionId: "sess-2",
+      roleId: "worker.dev",
+      ticketId: "T-0001",
+      slotId: "slot-1",
+      workDir: slotWorkDir,
+    });
+    expect(String(body.gitSummary)).toContain("README.md");
+    expect(String(body.gitSummary)).toContain("wip-notes.txt");
+
+    // Old session stopped & removed; uncommitted files preserved untouched; ticket meta updated
+    expect(fake.stopped).toEqual(["sess-1"]);
+    expect(engine.snapshot().sessions["sess-1"]).toBeUndefined();
+    expect(engine.snapshot().sessions["sess-2"]).toMatchObject({
+      roleId: "worker.dev",
+      slotId: "slot-1",
+      activeTicketId: "T-0001",
+    });
+    expect(readFileSync(join(slotWorkDir, "wip-notes.txt"), "utf8")).toBe("half finished work\n");
+    expect(readFileSync(join(slotWorkDir, "README.md"), "utf8")).toBe("# modified by worker\n");
+
+    const updatedMeta = JSON.parse(readFileSync(join(workspaceDir, ".workbench", "tickets", "in-progress", "T-0001", "meta.json"), "utf8"));
+    expect(updatedMeta.workerSessionId).toBe("sess-2");
+    expect(fake.spawnCalls[1].cwd).toBe(slotWorkDir);
+    expect(fake.spawnCalls[1].systemPrompt).toContain("wip-notes.txt");
+    expect(fake.sent.at(-1)?.content).toContain("context overflow");
+    expect(stub.chassis.timeline.readAll().some((e) => e.topic === "session.recycled")).toBe(true);
+    expect(stub.emitted.some((e) => e.event === "session.spawned" && (e.payload as { source?: string }).source === "recycle")).toBe(true);
+
+    // Also verify wb_orchestrator(action="recycle") works via tool interface
+    const tool = stub.tools.find((t) => t.name === "wb_orchestrator")!;
+    const toolRes = (await tool.execute(
+      { action: "recycle", sessionId: "sess-2", reason: "second recycle" },
+      { workspaceDir, actor: "coordinator", role: "coordinator" },
+    )) as Record<string, unknown>;
+    expect(toolRes).toMatchObject({ ok: true, oldSessionId: "sess-2", newSessionId: "sess-3", ticketId: "T-0001" });
+    expect(fake.stopped).toEqual(["sess-1", "sess-2"]);
   });
 });

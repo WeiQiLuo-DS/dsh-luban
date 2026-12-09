@@ -61,7 +61,14 @@ function countBoardColumns(ticketsRoot: string): {
 
 export async function emitAndDeliverWake(
   ctx: WakeContext,
-  kind: "qa.reviewed" | "worktree.conflict" | "question.resolved" | "human.feedback" | "ticket.completed",
+  kind:
+    | "qa.reviewed"
+    | "worktree.conflict"
+    | "question.resolved"
+    | "human.feedback"
+    | "ticket.completed"
+    | "session.failed"
+    | "worker.stalled",
   urgency: WakeUrgency,
   fields: Record<string, unknown> & { summary: string },
   mode: "queue" | "steer",
@@ -206,11 +213,10 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
 }
 
 /**
- * A worker/QA session failure must never stay silent: emit an attention-level wake so the
- * coordinator panels and `wb.mjs watch` see it immediately (the session.failed timeline
- * entry already carries the same detail).
+ * A worker/QA session failure must never stay silent: emit an attention-level wake and
+ * queue-wake the coordinator LLM (with a self-recursion guard when coordinator itself fails).
  */
-export function wakeCoordinatorOnSessionFailure(failure: SessionFailure, ctx: WakeContext): boolean {
+export async function wakeCoordinatorOnSessionFailure(failure: SessionFailure, ctx: WakeContext): Promise<boolean> {
   const sessionId = ctx.store.getHostSessionId();
   if (!sessionId) return false;
   const ticketId = typeof failure.ticketId === "string" ? failure.ticketId.trim() : "";
@@ -221,21 +227,31 @@ export function wakeCoordinatorOnSessionFailure(failure: SessionFailure, ctx: Wa
   const key = `session.failed:${failure.roleId}:${failure.phase}:${ticketId}:${clip(failure.message, 80)}`;
   if (ctx.wokenKeys.has(key)) return false;
   ctx.wokenKeys.add(key);
-  try {
-    ctx.emit?.("coordinator.wake", {
-      event: "coordinator.wake",
-      kind: "session.failed",
-      urgency: "attention",
-      sessionId,
-      ...(ticketId ? { ticketId } : {}),
-      roleId: failure.roleId,
-      phase: failure.phase,
-      ...(failure.driverId ? { driverId: failure.driverId } : {}),
-      summary,
-      at: new Date().toISOString(),
-    });
-    return true;
-  } catch {
-    return false;
+
+  const fields = {
+    ...(ticketId ? { ticketId } : {}),
+    roleId: failure.roleId,
+    phase: failure.phase,
+    ...(failure.driverId ? { driverId: failure.driverId } : {}),
+    ...(failure.sessionId ? { failedSessionId: failure.sessionId } : {}),
+    summary,
+  };
+
+  if (failure.roleId === ctx.coordinatorRoleId) {
+    try {
+      ctx.emit?.("coordinator.wake", {
+        event: "coordinator.wake",
+        kind: "session.failed",
+        urgency: "attention",
+        sessionId,
+        at: new Date().toISOString(),
+        ...fields,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
+
+  return emitAndDeliverWake(ctx, "session.failed", "attention", fields, "queue");
 }

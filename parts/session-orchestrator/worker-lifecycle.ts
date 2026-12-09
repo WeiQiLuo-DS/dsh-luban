@@ -2,6 +2,7 @@
 import { existsSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { assembleDreamContext } from "./dream-context.ts";
+import { BUILTIN_DRIVER_ID } from "./driver.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession } from "./spawn.ts";
 import {
@@ -112,6 +113,12 @@ export async function handleTicketRework(
     return;
   }
   result.notified.push(ticketId);
+  if (ctx.onWorkerTurnSettled) {
+    const hostTurn = ctx.getHostSessionTurnState?.(worker.sessionId) ?? "unknown";
+    if (hostTurn === "idle" || (hostTurn === "unknown" && target.driverId !== BUILTIN_DRIVER_ID)) {
+      await ctx.onWorkerTurnSettled({ sessionId: worker.sessionId, ticketId, turnStamp: `rework-${Date.now()}` });
+    }
+  }
 }
 
 export async function releaseWorkerSlotForTicket(

@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
+import { BUILTIN_DRIVER_ID } from "./driver.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { normalizeModel, type RoleModel, type SessionStateStore } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
@@ -22,6 +23,8 @@ export interface DispatchContext {
   getRuntimes: () => AgentRuntimeDriver[];
   getWorkerPrepHooks: () => WorkerPrepHook[];
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
+  onWorkerTurnSettled?: (info: { sessionId: string; ticketId: string; turnStamp: string }) => Promise<void> | void;
   spawnContext: () => SpawnContext;
   hostModel?: () => RoleModel | undefined;
   offpeakGate?: OffPeakGateHook;
@@ -80,6 +83,19 @@ async function deliverAndRollbackOnFailure(
   await prepared.cleanup?.().catch(() => {});
   recordErr(ctx, result, { ...notifyFailure, ticketId: ticket.ticketId });
   return false;
+}
+
+async function settleDispatchedTurn(
+  ctx: DispatchContext,
+  driverId: string,
+  sessionId: string,
+  ticketId: string,
+): Promise<void> {
+  if (!ctx.onWorkerTurnSettled) return;
+  const hostTurn = ctx.getHostSessionTurnState?.(sessionId) ?? "unknown";
+  if (hostTurn === "idle" || (hostTurn === "unknown" && driverId !== BUILTIN_DRIVER_ID)) {
+    await ctx.onWorkerTurnSettled({ sessionId, ticketId, turnStamp: `dispatch-${Date.now()}` });
+  }
 }
 
 async function reuseWorkerSlot(
@@ -156,7 +172,10 @@ async function reuseWorkerSlot(
   ctx.save();
 
   const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, role.id, prior.sessionId, prepared, ctx, result);
-  if (ok) result.notified.push(ticket.ticketId);
+  if (ok) {
+    result.notified.push(ticket.ticketId);
+    await settleDispatchedTurn(ctx, driverId, prior.sessionId, ticket.ticketId);
+  }
 }
 
 export async function dispatchBacklogTicket(
@@ -263,5 +282,8 @@ export async function dispatchBacklogTicket(
   moveTicketToInProgress(ctx.ticketsRoot, ctx.workspaceDir, ticket.ticketId);
 
   const ok = await deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, outcome.record.sessionId, prepared, ctx, result);
-  if (ok) result.notified.push(ticket.ticketId);
+  if (ok) {
+    result.notified.push(ticket.ticketId);
+    await settleDispatchedTurn(ctx, driverId, outcome.record.sessionId, ticket.ticketId);
+  }
 }

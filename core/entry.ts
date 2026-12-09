@@ -6,6 +6,7 @@ import type {
   PartDefinition,
   RegisteredRoute,
   RoleProvider,
+  SessionLiveActivity,
   ToolGuardContext,
   ToolResultContext,
 } from "./contracts.ts";
@@ -34,6 +35,7 @@ import { remoteCommanderPart } from "../parts/remote-commander/index.ts";
 import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
+import { SessionActivityTracker, type SessionBindingLike } from "./session-activity.ts";
 
 /** Canonical 16 zero-coupling parts assembled on the v2 chassis. */
 export const ALL_PARTS: PartDefinition[] = [
@@ -80,6 +82,7 @@ const BRIDGE_EVENTS = [
   "session.bound",
   "session.spawned",
   "session.failed",
+  "session.activity",
   "dropin.changed",
   "bridge.updated",
   "offpeak.updated",
@@ -135,6 +138,19 @@ export interface WorkbenchKernel extends KernelRuntime {
   getLlmAdapters: () => RegisteredLlmAdapterEntry[];
   /** Disk hash of the built browser bundle (drives /config and /state staleness detection). */
   getClientBundleHash: () => string;
+  getLiveActivity: () => Record<string, SessionLiveActivity>;
+  recordToolActivity: (
+    kind: "start" | "end",
+    payload: {
+      sessionId: string;
+      roleId?: string;
+      ticketId?: string;
+      toolName: string;
+      summary?: string;
+      ok?: boolean;
+      at?: string;
+    },
+  ) => SessionLiveActivity | null;
   refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
 }
@@ -201,6 +217,93 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     } catch { return undefined; }
   };
 
+  const activityTracker = new SessionActivityTracker();
+
+  const readActivityContext = (contributed?: Record<string, unknown>): { inProgress: Set<string>; openQuestions: Set<string> } => {
+    const contributions = contributed ?? (() => {
+      const fns = chassis.getStateContributions?.() ?? {};
+      const out: Record<string, unknown> = {};
+      try { if (typeof fns.tickets === "function") out.tickets = fns.tickets(); } catch { /* ignore */ }
+      try { if (typeof fns.questions === "function") out.questions = fns.questions(); } catch { /* ignore */ }
+      return out;
+    })();
+    const inProgress = new Set<string>();
+    const cols = (contributions.tickets as { columns?: { inProgress?: Array<{ ticketId?: string }> } } | undefined)?.columns;
+    for (const card of cols?.inProgress ?? []) {
+      if (typeof card?.ticketId === "string" && card.ticketId.trim()) inProgress.add(card.ticketId.trim());
+    }
+    const openQuestions = new Set<string>();
+    if (Array.isArray(contributions.questions)) {
+      for (const q of contributions.questions as Array<{ ticketId?: string }>) {
+        if (typeof q?.ticketId === "string" && q.ticketId.trim()) openQuestions.add(q.ticketId.trim());
+      }
+    }
+    return { inProgress, openQuestions };
+  };
+
+  const getLiveActivity = (contributed?: Record<string, unknown>): Record<string, SessionLiveActivity> => {
+    const sessions = (orchestrator ? orchestrator.snapshot().sessions : {}) as Record<string, SessionBindingLike>;
+    const { inProgress, openQuestions } = readActivityContext(contributed);
+    return activityTracker.snapshot(sessions, inProgress, openQuestions, chassis.getSessionFeed, opts.getHostSessionTurnState);
+  };
+  chassis.getLiveActivity = () => getLiveActivity();
+
+  const recordToolActivity: WorkbenchKernel["recordToolActivity"] = (kind, payload) => {
+    const sid = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    const toolName = typeof payload?.toolName === "string" ? payload.toolName.trim() : "";
+    if (!sid || !toolName) return null;
+    const at = typeof payload.at === "string" && payload.at.trim() ? payload.at.trim() : new Date().toISOString();
+    if (kind === "start") {
+      const cur = activityTracker.get(sid);
+      if (cur?.activeTool?.name === toolName && cur.activeTool.startedAt === at) return cur;
+      const entry = activityTracker.onToolStart({
+        sessionId: sid,
+        roleId: payload.roleId,
+        ticketId: payload.ticketId,
+        toolName,
+        summary: payload.summary,
+        at,
+      });
+      if (entry) chassis.emit("session.activity", entry);
+      return entry;
+    }
+    const entry = activityTracker.onToolEnd({
+      sessionId: sid,
+      roleId: payload.roleId,
+      ticketId: payload.ticketId,
+      toolName,
+      summary: payload.summary,
+      ok: payload.ok,
+      at,
+    });
+    if (entry) {
+      const projected = getLiveActivity()[sid] ?? entry;
+      chassis.emit("session.activity", projected);
+      return projected;
+    }
+    return null;
+  };
+
+  const offSessionTurn = chassis.on("session.turn", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const rec = payload as Record<string, unknown>;
+    const sid = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
+    if (!sid) return;
+    const turnState = rec.turnState === "running" || rec.turnState === "idle_unsubmitted" ? rec.turnState : "idle";
+    const updated = activityTracker.onTurnEvent({
+      sessionId: sid,
+      roleId: typeof rec.roleId === "string" ? rec.roleId : undefined,
+      ticketId: typeof rec.ticketId === "string" ? rec.ticketId : undefined,
+      turnState,
+      at: typeof rec.at === "string" ? rec.at : undefined,
+    });
+    if (updated) {
+      const projected = getLiveActivity()[sid] ?? updated;
+      chassis.emit("session.activity", projected);
+    }
+  });
+  chassis.signal.addEventListener("abort", offSessionTurn, { once: true });
+
   const getState = (): Record<string, unknown> => {
     const contributed: Record<string, unknown> = {};
     for (const [key, fn] of Object.entries(chassis.getStateContributions?.() ?? {})) {
@@ -251,6 +354,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         builtin: BUILTIN_ROLES.some((builtin) => builtin.id === r.id),
       })),
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
+      sessionActivity: getLiveActivity(contributed),
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
       timelineTail: chassis.timeline.readAll().slice(-40),
     };
@@ -293,6 +397,26 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
             chassis.emit("agent.cursor", { ...cursor, agent: agentKey, at: new Date().toISOString() });
           }
         }
+      }
+    }
+    if (sid && !isNativeBound) {
+      const roleId =
+        (typeof callCtx?.roleId === "string" && callCtx.roleId.trim()) ||
+        (typeof callCtx?.role === "string" && callCtx.role.trim()) ||
+        undefined;
+      const ticketId =
+        args && typeof args === "object" && typeof (args as Record<string, unknown>).ticketId === "string"
+          ? String((args as Record<string, unknown>).ticketId).trim() || undefined
+          : undefined;
+      recordToolActivity("start", { sessionId: sid, roleId, ticketId, toolName: name, summary: `正在执行 ${name}` });
+      let ok = true;
+      try {
+        return await kernel.handleTool(name, args, callCtx);
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordToolActivity("end", { sessionId: sid, roleId, ticketId, toolName: name, summary: ok ? `完成 ${name}` : `失败 ${name}`, ok });
       }
     }
     return kernel.handleTool(name, args, callCtx);
@@ -380,10 +504,25 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       }
       return out;
     },
-    buildPreExecuteCursor: (input) => buildPreExecuteCursor(input),
+    buildPreExecuteCursor: (input) => {
+      const decision = buildPreExecuteCursor(input);
+      if (decision?.activity && typeof input.sessionId === "string" && input.sessionId.trim()) {
+        recordToolActivity("start", {
+          sessionId: input.sessionId,
+          roleId: input.role?.id ?? undefined,
+          ticketId: input.ticketId,
+          toolName: input.toolName,
+          summary: decision.activity.summary,
+          at: decision.activity.at,
+        });
+      }
+      return decision;
+    },
     wrapToolResultContexts: (extras) => wrapToolResultContexts(extras),
     getOrchestrator: () => orchestrator,
     getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
+    getLiveActivity: () => getLiveActivity(),
+    recordToolActivity,
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
     getClientBundleHash: () => readClientBundleHash(pkgRoot),
     async refreshExternalModels(profileId) {

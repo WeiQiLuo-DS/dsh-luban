@@ -3211,7 +3211,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280) + zero setInterval(
     const chatSrc = readFileSync(fileURLToPath(new URL("./client/34-role-chat.js", import.meta.url)), "utf8");
     expect(chatSrc.split(/\r?\n/).length).toBeLessThanOrEqual(280);
-    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "34-role-chat.js", "36-ticket-mini.js", "39-fleet-graph.js", "50-cursors.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "33-fleet-telemetry.js", "34-role-chat.js", "36-ticket-mini.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "50-cursors.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);
@@ -3221,5 +3221,189 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       expect(fragment).not.toContain("setInterval(");
     }
     expect(setIntervalCalls).toEqual([]);
+  });
+
+  it("renders Star-Map live tool telemetry dial, worktree-preserving recycle wrench, and :8953 companion pair controls", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    let pairedUrl = "";
+    const mounted = mountOverlay({
+      timers: {
+        setTimeout: (fn: () => void) => { fn(); return 1; },
+        clearTimeout: () => undefined,
+      },
+      dom: { querySelector: () => null, querySelectorAll: () => [] },
+      fetchImpl: async (url, init) => {
+        calls.push({ url, method: init?.method, body: init?.body });
+        if (url.includes("/sessions/recycle")) {
+          const b = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              oldSessionId: b.sessionId || "sess-w2",
+              newSessionId: "sess-recycled-99",
+              roleId: b.roleId || "worker.research",
+              ticketId: b.ticketId,
+            }),
+          };
+        }
+        if (url.includes("/remote/mobile/discover")) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              phoneHost: "192.168.1.88:8953",
+              devices: [{ host: "192.168.1.88:8953", name: "Phone-8953" }],
+              message: "发现局域网手机 192.168.1.88:8953",
+            }),
+          };
+        }
+        if (url.includes("/remote/mobile/pair")) {
+          const b = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+          pairedUrl = `http://${String(b.phoneHost || "192.168.1.88:8953")}`;
+          return { ok: true, json: async () => ({ ok: true, paired: true, companionUrl: pairedUrl }) };
+        }
+        if (url.includes("/ticket?")) {
+          return {
+            ok: true,
+            json: async () => ({
+              ticketId: "T-0002",
+              column: "in-progress",
+              meta: { roleId: "worker.research", workerSessionId: "sess-w2" },
+              liveFeed: [],
+              timeline: [],
+            }),
+          };
+        }
+        if (url.includes("/dialogue")) {
+          return { ok: true, json: async () => ({ ok: true, items: [] }) };
+        }
+        if (url.includes("/state")) {
+          return {
+            ok: true,
+            json: async () => ({
+              panels: [
+                { id: "activity-stream", title: "实时事件流", icon: "⚡" },
+                { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" },
+              ],
+              parts: [],
+              tickets: [
+                { ticketId: "T-0001", title: "流式解析", roleId: "worker.dev", column: "inProgress" },
+                { ticketId: "T-0002", title: "趋势图脚本", roleId: "worker.research", column: "inProgress" },
+              ],
+              sessionActivity: {
+                "sess-w1": {
+                  sessionId: "sess-w1",
+                  roleId: "worker.dev",
+                  ticketId: "T-0001",
+                  activeTool: { name: "run_command", summary: "npm test", startedAt: new Date(Date.now() - 12000).toISOString() },
+                  turnState: "running",
+                  updatedAt: new Date().toISOString(),
+                },
+                "sess-w2": {
+                  sessionId: "sess-w2",
+                  roleId: "worker.research",
+                  ticketId: "T-0002",
+                  turnState: "idle_unsubmitted",
+                  updatedAt: new Date().toISOString(),
+                },
+              },
+              remoteCommander: { enabled: true, mobileUiUrl: "/api/workbench-v2/remote/ui", guideEndpoint: "/api/workbench-v2/remote/guide" },
+              mobileCompanion: {
+                lanPort: 8952,
+                lanListening: true,
+                candidateUrls: ["http://192.168.1.5:8952"],
+                outbound: pairedUrl ? { active: true, companionUrl: pairedUrl, paired: true, relayedCount: 1 } : { active: false },
+                mobileDevice: { online: Boolean(pairedUrl), deviceName: "Phone-8953" },
+              },
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+    const { internals, tree, FakeEventSource } = mounted;
+    internals.loadState();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 1. Star-Map displays activeTool dial and idle_unsubmitted warning + SSE live update
+    internals.openPanel("activity-stream", { pinned: true });
+    let t = tree();
+    const tk1Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
+    const tk2Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0002");
+    expect(textOf(tk1Node)).toContain("🛠️ run_command");
+    expect(textOf(tk2Node)).toContain("⏸️ 已停轮次·未交单");
+    expect(tk2Node?.props?.["data-telemetry-tone"]).toBe("warn");
+
+    // SSE session.activity updates QA node telemetry live without polluting events list
+    const evCountBefore = (internals.store.get().events as unknown[]).length;
+    FakeEventSource.last?.onmessage?.({
+      data: JSON.stringify({
+        event: "session.activity",
+        sessionId: "sess-qa",
+        roleId: "qa.blackbox",
+        activeTool: { name: "wb_review", summary: "检查沙盘", startedAt: new Date().toISOString() },
+        turnState: "running",
+        updatedAt: new Date().toISOString(),
+      }),
+    });
+    expect((internals.store.get().events as unknown[]).length).toBe(evCountBefore);
+    expect(textOf(find(tree(), (n) => n.props?.["data-fleet-node"] === "qa"))).toContain("🛠️ wb_review");
+
+    // 2. Single-slot recycle wrench in Star-Map, Ticket Mini-Window, and Role Chat (and absent on coordinator)
+    const starRecycleBtn = find(tree(), (n) => n.props?.["data-slot-recycle"] === "true" && n.props?.["data-recycle-target"] === "T-0002");
+    expect(starRecycleBtn).toBeDefined();
+    (starRecycleBtn!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.includes("/sessions/recycle") && c.method === "POST" && String(c.body).includes("T-0002"))).toBe(true);
+
+    // Ticket Mini-Window shows telemetry pill + recycle button
+    internals.openPanel("task-board", { pinned: true });
+    (tk2Node!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    const miniWin = find(tree(), (n) => n.props?.["data-dsh-ticket-mini"] === "true");
+    expect(textOf(miniWin)).toContain("⏸️ 已停轮次·未交单");
+    const miniRecycleBtn = find(miniWin!, (n) => n.props?.["data-slot-recycle"] === "true");
+    expect(miniRecycleBtn).toBeDefined();
+    calls.length = 0;
+    (miniRecycleBtn!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.includes("/sessions/recycle") && String(c.body).includes("T-0002"))).toBe(true);
+
+    // Role Chat Window: coordinator has NO recycle button, worker/qa DOES
+    const coordNode = find(tree(), (n) => n.props?.["data-fleet-node"] === "coord");
+    const qaNode = find(tree(), (n) => n.props?.["data-fleet-node"] === "qa");
+    (coordNode!.props!.onClick as () => void)();
+    expect(find(find(tree(), (n) => n.props?.["data-dsh-role-chat"] === "true")!, (n) => n.props?.["data-slot-recycle"] === "true")).toBeUndefined();
+    (qaNode!.props!.onClick as () => void)();
+    const roleRecycleBtn = find(find(tree(), (n) => n.props?.["data-dsh-role-chat"] === "true")!, (n) => n.props?.["data-slot-recycle"] === "true");
+    expect(roleRecycleBtn).toBeDefined();
+    calls.length = 0;
+    (roleRecycleBtn!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.includes("/sessions/recycle") && String(c.body).includes("qa.blackbox"))).toBe(true);
+
+    // 3. Zero-firewall :8953 scan & pair controls in Remote Commander companion card
+    internals.openPanel("remote-commander", { pinned: true });
+    const discoverBtn = find(tree(), (n) => n.props?.["data-companion-discover"] === "true");
+    expect(discoverBtn).toBeDefined();
+    expect(textOf(tree())).toContain("📡 自动探测局域网手机 (:8953 / UDP :8954)");
+    (discoverBtn!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.includes("/remote/mobile/discover") && c.method === "POST")).toBe(true);
+
+    const hostInput = find(tree(), (n) => n.props?.["data-companion-host-input"] === "true");
+    const codeInput = find(tree(), (n) => n.props?.["data-companion-code-input"] === "true");
+    (hostInput!.props!.onChange as (e: unknown) => void)({ target: { value: "192.168.1.88:8953" } });
+    (codeInput!.props!.onChange as (e: unknown) => void)({ target: { value: "654321" } });
+    const pairBtn = find(tree(), (n) => n.props?.["data-companion-pair"] === "true");
+    (pairBtn!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const pairCall = calls.find((c) => c.url.includes("/remote/mobile/pair") && c.method === "POST");
+    expect(pairCall).toBeDefined();
+    expect(JSON.parse(String(pairCall!.body))).toEqual({ phoneHost: "192.168.1.88:8953", pairingCode: "654321" });
+    expect(textOf(tree())).toContain("🟢 免防火墙直连 (:8953)");
   });
 });

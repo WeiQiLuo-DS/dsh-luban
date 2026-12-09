@@ -16,6 +16,8 @@ export interface SessionOrchestratorOptions {
   getWorkerPrepHooks?: () => WorkerPrepHook[];
   getBootMemory?: () => Promise<string>;
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
+  hasActiveTool?: (sessionId: string) => boolean;
   emit?: (event: string, payload: unknown) => void;
   offpeakGate?: OffPeakGateHook;
   signal?: AbortSignal;

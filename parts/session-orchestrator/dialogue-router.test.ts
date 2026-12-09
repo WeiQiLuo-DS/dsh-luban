@@ -320,4 +320,40 @@ describe("bidirectional dialogue router", () => {
     expect(items.some((e) => e.topic === "dialogue.chat" && e.summary === "Check dark mode contrast")).toBe(true);
     expect(items.some((e) => e.topic === "dialogue.reply" && e.summary === "QA verified login flow.")).toBe(true);
   });
+
+  it("6) triggers deterministic worker.unsubmitted_idle via DialogueRouter when host turn state settles to idle", async () => {
+    const dir = tempRoot();
+    const driver = new DialogueFakeDriver();
+    writeTicket(dir, "in-progress", "T-0030", "worker.dev");
+    let turnState: "running" | "idle" | "unknown" = "running";
+    const kernel = await bootKernel({
+      workspaceDir: dir,
+      homeDir: tempRoot(),
+      sessionId: "host-1",
+      runtimes: [driver],
+      getHostSessionTurnState: () => turnState,
+      parts: ALL_PARTS.filter((p) =>
+        p.id === "temporal-pulse" || p.id === "blueprint-board" || p.id === "session-orchestrator",
+      ),
+    });
+    for (const r of makeRoles()) kernel.getChassis().registerRole(r);
+    cleanups.push(() => kernel.dispose());
+
+    const orch = getSessionOrchestrator(kernel.getChassis())!;
+    // While host turnState === "running", no worker.stalled wake is emitted
+    await orch.handleAgentSync({
+      actor: "coordinator", fromSessionId: "host-1", fromRole: "coordinator",
+      to: "@T-0030", topic: "check", ticketId: "T-0030", message: "status?",
+    });
+    expect(driver.sent.some((m) => m.sessionId === "host-1")).toBe(false);
+
+    // When host turnState === "idle", worker.unsubmitted_idle + coordinator wake fire once
+    turnState = "idle";
+    await orch.handleAgentSync({
+      actor: "coordinator", fromSessionId: "host-1", fromRole: "coordinator",
+      to: "@T-0030", topic: "check", ticketId: "T-0030", message: "still there?",
+    });
+    expect(driver.sent.some((m) => m.sessionId === "host-1" && m.content.includes("T-0030"))).toBe(true);
+    expect(kernel.getChassis().timeline.readAll().some((e) => e.topic === "worker.unsubmitted_idle")).toBe(true);
+  });
 });

@@ -97,10 +97,10 @@ function buildFleetModel(state, panelRect) {
       midSpecs.push({
         id: "tk-" + t.ticketId, ticketId: t.ticketId, roleKey: t.roleId || "worker.dev",
         icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"),
-        label: t.ticketId, sub: trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
+        label: t.ticketId, sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, t.roleId || "worker.dev", t.ticketId, trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11)) : trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
         color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
         active: col === "inProgress" || hasCur || !!state.fleetRehearsing,
-        rework: Number(t.reworkCount || 0) > 0, skipQa: skipQa
+        rework: Number(t.reworkCount || 0) > 0, skipQa: skipQa, tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, t.roleId || "worker.dev", t.ticketId) : ""
       });
     });
   } else {
@@ -155,8 +155,8 @@ function buildFleetModel(state, panelRect) {
   var qa = {
     id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox",
     x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA",
-    sub: modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票"),
-    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing)
+    sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")) : (modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")),
+    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : ""
   };
   var ship = {
     id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入",
@@ -177,7 +177,7 @@ function buildFleetModel(state, panelRect) {
       id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa,
       x: wide ? Math.round(cw * 0.635) : lx,
       y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : (102 + i * 62),
-      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework
+      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone
     };
     nodes.push(wn);
     workerNodes.push(wn);
@@ -248,24 +248,25 @@ function renderFleetSvg(model) {
     var nx = Math.round(n.x - n.w / 2);
     var ny = Math.round(n.y - n.h / 2);
     var clickable = !!(n.ticketId || n.chatTarget);
+    var strokeColor = n.tone === "warn" ? C.warn : (n.active ? n.color : "rgba(148,163,184,.35)");
     return h("g", {
-      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id,
+      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id, "data-telemetry-tone": n.tone || "",
       "data-clickable": clickable ? "true" : "false",
       onClick: clickable ? function () { if (typeof openFleetNodeChat === "function") openFleetNodeChat(n); else if (n.ticketId) openMiniTicket(n.ticketId, "chat"); } : undefined,
     },
     clickable ? h("title", null, "点击打开「" + n.label + "」💬 双向对话") : null,
-    n.active ? h("rect", {
+    (n.active || n.tone === "warn") ? h("rect", {
       x: nx - 3, y: ny - 3, width: n.w + 6, height: n.h + 6, rx: 11,
-      fill: "none", stroke: n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura",
+      fill: "none", stroke: n.tone === "warn" ? C.warn : n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura",
     }) : null,
     h("rect", {
       x: nx, y: ny, width: n.w, height: n.h, rx: 9, className: "wb-fleet-node-box",
-      fill: "#111c33", stroke: n.active ? n.color : "rgba(148,163,184,.35)", strokeWidth: n.active ? "1.5" : "1",
+      fill: "#111c33", stroke: strokeColor, strokeWidth: (n.active || n.tone === "warn") ? "1.5" : "1",
     }),
-    h("rect", { x: nx, y: ny + 6, width: 3, height: n.h - 12, rx: 1.5, fill: n.color }),
+    h("rect", { x: nx, y: ny + 6, width: 3, height: n.h - 12, rx: 1.5, fill: n.tone === "warn" ? C.warn : n.color }),
     h("text", { x: nx + 11, y: ny + (model.wide ? 21 : 18), fill: "#f8fafc", fontSize: titleSize, fontWeight: "700" }, n.icon + " " + n.label),
     clickable ? h("text", { x: nx + n.w - 7, y: ny + (model.wide ? 17 : 15), textAnchor: "end", fill: "#93c5fd", fontSize: "8.5", className: "wb-fleet-node-hint" }, model.wide ? "💬 点击对话" : "💬") : null,
-    h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || ""));
+    h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: n.tone === "warn" ? "#fbbf24" : "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || ""));
   }));
 }
 
@@ -314,7 +315,7 @@ function fleetStreamBody(state, panelRect) {
       h("div", { className: "wb-fleet-canvas-head" },
         h("span", null, "AGENT FORMATION TOPOLOGY"),
         h("span", { className: "wb-fleet-live-pill" }, h("i", { className: "wb-fleet-live-dot" }), state.fleetRehearsing ? "LIVE CHOREOGRAPHY" : "TELEMETRY READY")),
-      renderFleetSvg(model)) : null,
+      renderFleetSvg(model), typeof renderStarMapRecycleBar === "function" ? renderStarMapRecycleBar(state) : null) : null,
     isGraph ? h("div", { className: "wb-fleet-stages" }, model.stages.map(function (s) {
       return h("div", { key: s.label, className: "wb-fleet-stage", "data-active": s.active ? "true" : "false" },
         h("i", { className: "wb-fleet-stage-dot" }),

@@ -9,21 +9,26 @@ import { SessionOrchestrator } from "./engine.ts";
 import { createJumpCoordinatorHandler } from "./jump-coordinator.ts";
 import { OffPeakGate } from "./offpeak-gate.ts";
 import { resolveRoleInheritance } from "./roles.ts";
+import { createRecycleRouteHandler } from "./slot-recycle.ts";
 import { normalizeModel } from "./state.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
+export * from "./coordinator-wake.ts";
 export * from "./dialogue-router.ts";
 export * from "./dialogue-route.ts";
 export * from "./driver.ts";
 export * from "./engine.ts";
+export * from "./host-bind.ts";
 export * from "./jump-coordinator.ts";
 export * from "./offpeak-live.ts";
 export * from "./offpeak-eval.ts";
 export * from "./offpeak-gate.ts";
 export * from "./roles.ts";
+export * from "./slot-recycle.ts";
 export * from "./spawn.ts";
 export * from "./state.ts";
 export * from "./tickets.ts";
+export * from "./turn-receipt.ts";
 export * from "./types.ts";
 
 export interface CreateSessionOrchestratorOptions extends SessionOrchestratorOptions {
@@ -74,6 +79,8 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     getWorkerPrepHooks: () => chassis.getWorkerPrepHooks?.() ?? [],
     getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
     readHumanMessages: chassis.readHumanMessages,
+    getHostSessionTurnState: chassis.getHostSessionTurnState,
+    hasActiveTool: (sid) => Boolean(chassis.getLiveActivity?.()?.[sid]?.activeTool),
     registerRuntime:
       typeof chassis.registerRuntime === "function"
         ? (driver: AgentRuntimeDriver) => chassis.registerRuntime?.(driver)
@@ -131,6 +138,37 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     }),
     { kind: "exact" },
   );
+  chassis.registerRoute?.("/sessions/recycle", createRecycleRouteHandler(engine), { kind: "exact" });
+
+  const strParam = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  chassis.registerTool({
+    name: "wb_orchestrator",
+    description:
+      "会话编排控制工具：支持单槽原地热替换（recycle，保留隔离工作树与未提交改动并换新会话续跑）与查看编排快照（status）。",
+    roles: ["coordinator"],
+    parameters: {
+      action: { type: "string", description: "操作类型：recycle | status", required: true },
+      ticketId: { type: "string", description: "目标工单 ID（recycle 时定位对应槽位会话）。" },
+      sessionId: { type: "string", description: "目标会话 ID（recycle 时直接指定被替换会话）。" },
+      roleId: { type: "string", description: "目标角色 ID（recycle 时按角色查找活跃会话，禁止指定 coordinator）。" },
+      reason: { type: "string", description: "热替换原因或断点交接备注（recycle 时写入新会话首条续跑提示）。" },
+    },
+    async execute(args) {
+      const action = strParam(args.action) ?? "status";
+      if (action === "recycle") {
+        return engine.recycleSession({
+          ticketId: strParam(args.ticketId),
+          sessionId: strParam(args.sessionId),
+          roleId: strParam(args.roleId),
+          reason: strParam(args.reason),
+        });
+      }
+      if (action === "status" || action === "snapshot") {
+        return { ok: true, ...engine.snapshot() };
+      }
+      throw new Error(`未知的 wb_orchestrator 操作：${action}`);
+    },
+  });
 
   const offs = [
     chassis.on("ticket.dispatched", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
@@ -184,6 +222,8 @@ export const sessionOrchestratorPart: PartDefinition = {
     "route:/jump-coordinator",
     "route:/offpeak",
     "route:/dialogue",
+    "route:/sessions/recycle",
+    "tool:wb_orchestrator",
   ],
   standalone: true,
   mount,

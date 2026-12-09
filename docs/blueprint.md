@@ -206,7 +206,11 @@ flowchart LR
 
 内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im` 与开放 Webhook（支持公网及局域网/私网地址，不再做 SSRF 误拦）极简底座；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需热插拔：
 
-- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载 `:8952` 网关、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环。
+- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载 `:8952` 网关、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环；同时内置 **`:8953` + UDP `:8954` 免防火墙反向伴侣协议**（`POST /remote/mobile/{discover,pair}` 主动探测局域网手机并反向轮询/直连 `/companion/{ping,pair,exec,outbox,inbox}`），`:8952` 监听端口通过全局 `LOCK_KEY` 在热重载期间先释放旧锁再接管，彻底避免 `EADDRINUSE`。
+- **透明动作表盘与确定性终态回执（`core/session-activity.ts` + `turn-receipt.ts` + `slot-recycle.ts`）**：
+  - **`SessionActivityTracker`（`core/session-activity.ts`）**：结合工具起止钩子与宿主 `getHostSessionTurnState` 实时投影 `/state.sessionActivity` 并广播 `session.activity` SSE；当执行代理停轮却未调用 `wb_submit` 且无待裁决提问时，标出 `turnState: "idle_unsubmitted"`（星图/气泡亮起 `⏸️ 已停轮次·未交单`）。
+  - **确定性终态回执（`coordinator-wake.ts` + `parts/session-orchestrator/turn-receipt.ts`）**：不加超时断头台；Worker 失败时 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实唤醒主控，`checkWorkerUnsubmittedIdle` 核对 4 项确定性事实后唤醒主控。
+  - **单槽位保留 Worktree 重拉（`parts/session-orchestrator/slot-recycle.ts`）**：`POST /api/workbench-v2/sessions/recycle` 与 `wb_orchestrator(action="recycle")` 中止卡住的执行/QA 会话（拒绝 `coordinator`），完整保留隔离工作区及未提交改动，并把 `git status`/`diff --stat` 注入新会话原地续跑。
 - **双向协作对话总线（`DialogueRouter` + `/api/workbench-v2/dialogue`）**：
   - **HTTP 气泡通道**：`session-orchestrator` 注册精确路由 `GET /api/workbench-v2/dialogue`（按 `target`/`ticketId`/`limit` 过滤历史对话）与 `POST /api/workbench-v2/dialogue`（写 `timeline.jsonl` `dialogue.chat` 并广播 `agent.sync`），支撑前端 `34-role-chat.js` 点击编队星图节点、虚拟光标或工单即开 **`💬 双向对话`** 气泡窗。
   - **主动寻址与忙闲自适应（`dialogue-router.ts`）**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 寻址；目标空闲时通过 `driver.send` 自动唤醒（必要时按角色拉起会话）并将 `res.reply` 自动捕获为 `dialogue.reply` 回传气泡；忙碌时默认不打断（转 `<sync-pulse>` 尾部增量送达），传入 `urgent: true` 或人类发话则立即 `steer` 推送（失败回退 `queue`）。

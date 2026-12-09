@@ -30,6 +30,7 @@ export interface CreateKernelOptions {
   disabledParts?: string[];
   signal?: AbortSignal;
   getSessionFeed?: (sessionId: string) => LiveActivityEntry[];
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
 }
 
@@ -125,6 +126,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       return blocks.join("\n\n");
     },
     ...(opts.getSessionFeed ? { getSessionFeed: opts.getSessionFeed } : {}),
+    ...(opts.getHostSessionTurnState ? { getHostSessionTurnState: opts.getHostSessionTurnState } : {}),
     ...(opts.readHumanMessages ? { readHumanMessages: opts.readHumanMessages } : {}),
     emit: (event, payload) => {
       for (const fn of listeners.get(event) ?? []) fn(payload);

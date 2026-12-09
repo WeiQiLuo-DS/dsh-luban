@@ -11,7 +11,7 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
-  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
+  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
@@ -209,6 +209,7 @@ function loadState() {
     if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion;
     else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
+    if (b.sessionActivity && typeof b.sessionActivity === "object") patch.sessionActivity = b.sessionActivity;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
       if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }

@@ -21,6 +21,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
         "wb_bridge",
         "wb_reload",
         "wb_remote",
+        "wb_orchestrator",
         "wb_python",
         "read",
         "read_file",

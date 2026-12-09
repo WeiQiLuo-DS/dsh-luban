@@ -161,6 +161,7 @@ var store = (function () {
     fleetView: "graph",
     fleetRehearsing: false,
     roleChatTarget: null,
+    sessionActivity: {},
   };
   var subs = [];
   function set(patch) {
@@ -234,8 +235,9 @@ var store = (function () {
     if (type === "coordinator.presence") {
       next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
     }
+    if (type === "session.activity" && typeof applySessionActivityEvent === "function") next.sessionActivity = applySessionActivityEvent(state, raw);
     if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed" &&
-        type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence") {
+        type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence" && type !== "session.activity") {
       var summary = raw.summary || raw.message || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");
       var d = raw.data && typeof raw.data === "object" ? Object.assign({}, raw.data) : {};

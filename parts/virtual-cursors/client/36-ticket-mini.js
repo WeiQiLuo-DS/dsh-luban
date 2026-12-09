@@ -120,6 +120,9 @@ function ticketMiniWindow(state) {
   };
   var d = mt.data || {};
   var meta = d.meta || {};
+  var tk = (state.tickets || []).find(function (x) { return x && x.ticketId === mt.ticketId; }) || {};
+  var tkRole = tk.assigneeRole || tk.roleId || meta.assigneeRole || meta.roleId || "";
+  var tkSid = meta.workerSessionId || "";
   var colLabel = COL_LABELS[d.column] || "工单";
   var canRework = d.column === "in-review" || d.column === "done";
   var effPrefix = String(mt.customPrefix || "").trim() || mt.prefix || "用户追加";
@@ -166,6 +169,7 @@ function ticketMiniWindow(state) {
       meta.slotId ? h("span", { className: "wb-muted" }, meta.slotId) : null,
       meta.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + meta.reworkCount) : null),
     h("div", { className: "wb-panel-actions" },
+      typeof renderRecycleButton === "function" ? renderRecycleButton({ ticketId: mt.ticketId, roleKey: tkRole, sessionId: tkSid }) : null,
       h("button", {
         type: "button", className: "wb-icon-btn", "data-mini-maximize": "true",
         "aria-pressed": maxed ? "true" : "false",
@@ -174,6 +178,7 @@ function ticketMiniWindow(state) {
       }, maxed ? "⤡" : "⤢"),
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
+  typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, tkRole, mt.ticketId, tkSid) : null,
   h("div", { className: "wb-mini-tabs" },
     tabBtn("💬 双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
     tabBtn("📋 实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),

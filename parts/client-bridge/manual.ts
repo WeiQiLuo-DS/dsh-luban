@@ -82,6 +82,7 @@ function buildSections(ctx: {
         "拍板后 `wb_plan action=commit` 落成三面蓝图节点（form / scenario / capability），它就是防失忆的设计真值。",
         "`wb_ticket action=dispatch nodeId=<章节>` 把章节拆成施工切片；大工程可 `dispatch --hold` 攒齐后 `wb_ticket action=release` 统一开闸；多光标聚集时自动按半圆扇形防叠展开。",
         "施工中随时双向对话：点编队星图节点、虚拟光标或工单即可开 `💬 双向对话` 气泡窗（`POST/GET /api/workbench-v2/dialogue`），或调 `wb_ticket action=intervene` 原地 steer 纠偏。",
+        "透明动作表盘与保代码重拉：`GET /state` 的 `sessionActivity` 与 `session.activity` SSE 实时展示 `activeTool · elapsed` 与 `⏸️ 已停轮次·未交单`；执行卡住时可点 `🔄 重拉工位` 或调 `POST /api/workbench-v2/sessions/recycle` / `wb_orchestrator(action=\"recycle\")` 保留 worktree 未提交代码并换新会话续跑。",
       ],
     },
     {
@@ -112,7 +113,7 @@ function buildSections(ctx: {
       summary: "不用改宿主、不用重新编译：把 `.mjs`/`.ts` 或带 `# @wb-part` 头的 `.py` 丢进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，工作台自动热长出工具、角色与路由。",
       steps: [
         "典型官方样板 `examples/parts/mobile-companion.mjs`：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或手动放进全局 `parts/` 目录。",
-        "装入后免改内核立刻热挂载 `:8952` 局域网/热点网关（`/remote/ping`、`/remote/mobile/{poll,result}`）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色，可与 ShellMind 等伴侣端双向闭环。",
+        "装入后免改内核立刻热挂载 `:8952` 局域网/热点网关（`/remote/ping`、`/remote/mobile/{poll,result}`）、`:8953`/UDP `:8954` 免防火墙反向发现与中继（`/remote/mobile/{discover,pair}` 直连 `/companion/{ping,pair,exec,outbox,inbox}`）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色。",
         "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 工作台」开关里；删文件或停用即零残留退场。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
       ],

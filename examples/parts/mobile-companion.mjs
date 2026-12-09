@@ -1,16 +1,23 @@
 /**
- * 官方单文件热插拔生态零件：无线移动伴侣生态桥（ShellMind 无线伴侣协议）。
+ * 官方单文件热插拔生态零件：无线移动伴侣生态桥（ShellMind v2.9.0 无线伴侣协议）。
  * 放入 `<homeDir>/parts/mobile-companion.mjs` 或 `<workspace>/.workbench/parts/mobile-companion.mjs`
- * 即可零编译热挂载 `worker.errand`、`wb_mobile`、`/remote/ping`、`/remote/mobile/{poll,result}` 与 `:8952` 局域网网关。
+ * 即可零编译热挂载 `worker.errand`、`wb_mobile`、`/remote/ping`、`/remote/mobile/{poll,result,discover,pair}`、
+ * `:8952` 局域网网关以及零防火墙出站反连引擎（`:8953` + UDP `:8954`）。
  */
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import dgram from "node:dgram";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { hostname, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const PRESENCE_TTL_MS = 90_000;
+const DEFAULT_COMPANION_PORT = 8953;
+const DISCOVER_UDP_PORT = 8954;
+const OUTBOX_MAX_PROCESSED = 256;
 const LOCK_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.server-lock");
+const HTTP_STATUS_SYM = Symbol("companionHttpStatus");
+const VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tailscale|tun|tap/i;
 
 function normalizeIp(raw) {
   return String(raw ?? "").trim().replace(/%\S+$/, "").replace(/^::ffff:/i, "").toLowerCase();
@@ -30,10 +37,37 @@ function isPrivateOrLoopbackPeer(raw) {
   const nums = m.slice(1).map(Number);
   if (nums.some((n) => n < 0 || n > 255)) return false;
   const [a, b] = nums;
-  if (a === 127 || a === 10 || a === 192 && b === 168) return true;
+  if (a === 127 || a === 10 || (a === 192 && b === 168)) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   return a === 169 && b === 254;
+}
+
+function normalizeCompanionHost(raw, defaultPort = DEFAULT_COMPANION_PORT) {
+  let text = String(raw ?? "").trim();
+  if (!text) return "";
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(text)) {
+    text = `http://${text}`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, "").trim().toLowerCase();
+  if (!bareHost) return "";
+  const port = parsed.port ? Number(parsed.port) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "";
+  const isIpv4 = /^\d+\.\d+\.\d+\.\d+$/.test(bareHost);
+  const isIpv6 = bareHost.includes(":");
+  if (isIpv4 || isIpv6) {
+    if (!isPrivateOrLoopbackPeer(bareHost)) return "";
+  } else if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(bareHost)) {
+    return "";
+  }
+  return isIpv6 ? `[${bareHost}]:${port}` : `${bareHost}:${port}`;
 }
 
 function headerValue(req, name) {
@@ -95,29 +129,34 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return parsed;
 }
 
-function computeCandidateUrls(port) {
-  if (!port || port <= 0) return [];
+function listRankedLanIpv4() {
   const ranked = [];
   for (const [name, list] of Object.entries(networkInterfaces())) {
     if (!Array.isArray(list)) continue;
     const lower = name.toLowerCase();
-    const isVirtual = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tailscale|tun|tap/.test(lower);
+    const isVirtual = VIRTUAL_NIC_RE.test(lower);
     const isWifi = /wi-?fi|wlan|wireless|无线/.test(lower);
     const isEth = /ethernet|以太网|en0|eth0/.test(lower);
     for (const item of list) {
-      if (!item || item.family !== "IPv4" || item.internal || item.address.startsWith("169.254.")) continue;
+      if (!item || item.family !== "IPv4" || item.internal) continue;
+      if (item.address.startsWith("169.254.") || item.address.startsWith("198.18.")) continue;
       let score = 50;
       if (isVirtual) score -= 40;
       if (isWifi) score += 40;
       else if (isEth) score += 25;
       if (item.address.startsWith("192.168.")) score += 10;
-      ranked.push({ score, ip: item.address });
+      ranked.push({ score, ip: item.address, isVirtual });
     }
   }
   ranked.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
+  return ranked;
+}
+
+function computeCandidateUrls(port) {
+  if (!port || port <= 0) return [];
   const seen = new Set();
   const urls = [];
-  for (const r of ranked) {
+  for (const r of listRankedLanIpv4()) {
     if (seen.has(r.ip)) continue;
     seen.add(r.ip);
     urls.push(`http://${r.ip}:${port}/api/workbench-v2/remote`);
@@ -154,7 +193,29 @@ function createConfigReader(homeDir, envConfig) {
             : 8952;
       const enabled = typeof envConfig?.enabled === "boolean" ? envConfig.enabled : disk.enabled === true;
       const token = typeof disk.token === "string" ? disk.token.trim() : "";
-      return { enabled, token, lanPort };
+      const rawHost = typeof envConfig?.companionHost === "string" && envConfig.companionHost.trim()
+        ? envConfig.companionHost
+        : typeof disk.companionHost === "string"
+          ? disk.companionHost
+          : "";
+      const companionHost = normalizeCompanionHost(rawHost);
+      return { enabled, token, lanPort, companionHost };
+    },
+    savePatch(patch) {
+      if (!patch || typeof patch !== "object") return;
+      const tmpPath = join(homeDir, `remote-commander.json.tmp-${process.pid}-${randomUUID().slice(0, 8)}`);
+      try {
+        mkdirSync(dirname(filePath), { recursive: true });
+        cachedMtime = -1;
+        const disk = readDisk();
+        const next = { ...disk, ...patch };
+        writeFileSync(tmpPath, JSON.stringify(next, null, 2), "utf8");
+        renameSync(tmpPath, filePath);
+        cachedMtime = -1;
+        cached = next;
+      } catch {
+        try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+      }
     },
     verifyToken(candidate) {
       const expected = this.snapshot().token;
@@ -167,14 +228,130 @@ function createConfigReader(homeDir, envConfig) {
   };
 }
 
+/** Direct HTTP JSON client over Node `http.request` (bypasses HTTP_PROXY/HTTPS_PROXY). */
+async function requestCompanionJson(phoneHost, method, path, { token = "", body, timeoutMs = 3000 } = {}) {
+  const normalized = normalizeCompanionHost(phoneHost);
+  if (!normalized) throw new Error(`无效的手机伴侣地址：${phoneHost}`);
+  const parsedUrl = new URL(`http://${normalized}`);
+  const hostnameOnly = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(parsedUrl.port) || DEFAULT_COMPANION_PORT;
+  const payload = body !== undefined ? JSON.stringify(body) : "";
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const headers = { "content-type": "application/json" };
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (body !== undefined) headers["content-length"] = String(Buffer.byteLength(payload, "utf8"));
+
+    const req = http.request(
+      {
+        hostname: hostnameOnly,
+        port,
+        method: String(method || "GET").toUpperCase(),
+        path: path.startsWith("/") ? path : `/${path}`,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const raw = Buffer.concat(chunks).toString("utf8").trim();
+          let out = {};
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              out = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { data: parsed };
+            } catch {
+              out = { ok: false, raw };
+            }
+          }
+          const status = res.statusCode ?? 0;
+          if (status >= 400 && out.ok === undefined) out.ok = false;
+          Object.defineProperty(out, HTTP_STATUS_SYM, { value: status, enumerable: false });
+          resolve(out);
+        });
+      },
+    );
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const timer = setTimeout(() => {
+      const err = new Error(`请求手机伴侣超时（>${timeoutMs}ms）`);
+      err.code = "ETIMEDOUT";
+      req.destroy(err);
+      fail(err);
+    }, Math.max(50, timeoutMs));
+    timer.unref?.();
+
+    req.on("error", fail);
+    if (body !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
+function isTransportFailure(err) {
+  const code = String(err?.code ?? "");
+  return ["ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ECONNRESET", "EPIPE"].includes(code)
+    || /超时|timeout|socket hang up/i.test(String(err?.message ?? ""));
+}
+
+function buildMockRes() {
+  const state = { statusCode: 200, headers: {}, chunks: [] };
+  const res = {
+    get statusCode() { return state.statusCode; },
+    set statusCode(code) { state.statusCode = Number(code) || 200; },
+    setHeader(k, v) { state.headers[String(k).toLowerCase()] = String(v); },
+    getHeader(k) { return state.headers[String(k).toLowerCase()]; },
+    write(chunk) {
+      if (chunk !== undefined) state.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    },
+    end(chunk) {
+      if (chunk !== undefined) this.write(chunk);
+      this.writableEnded = true;
+    },
+    writableEnded: false,
+  };
+  const readResult = () => {
+    const text = Buffer.concat(state.chunks).toString("utf8").trim();
+    let json = null;
+    if (text) {
+      try { json = JSON.parse(text); } catch { json = null; }
+    }
+    return { status: state.statusCode, text, json };
+  };
+  return { res, readResult };
+}
+
+function matchChassisRoute(routes, suffix) {
+  let matched = routes.find((r) => r.kind !== "prefix" && r.suffix === suffix);
+  if (!matched) {
+    matched = routes.find((r) => r.kind === "prefix" && (suffix === r.suffix || suffix.startsWith(`${r.suffix}/`)));
+  }
+  return matched;
+}
+
 export default {
   id: "mobile-companion",
   name: "无线移动伴侣生态桥",
-  summary: "热插拔无线移动伴侣生态：动态注册 worker.errand、开放式 wb_mobile 工具、ShellMind 伴侣路由与局域网 HTTP 网关。",
+  summary: "热插拔无线移动伴侣生态：动态注册 worker.errand、开放式 wb_mobile 工具、ShellMind :8953 零防火墙直连、UDP :8954 自动发现与 :8952 局域网网关。",
   async mount(chassis, env) {
     const config = env?.config ?? {};
     const cfgReader = createConfigReader(env.homeDir, config);
     const disableLan = config.disableLanServer === true;
+    const disableLanDiscovery = config.disableLanDiscovery === true;
+    const disableOutboundLoop = config.disableOutboundLoop === true;
+    const udpDiscoverPort = Number.isInteger(config.discoverUdpPort) && config.discoverUdpPort > 0
+      ? config.discoverUdpPort
+      : DISCOVER_UDP_PORT;
 
     chassis.registerRole({
       id: "worker.errand",
@@ -197,19 +374,40 @@ export default {
 
     let device = { online: false, guardState: "normal" };
     let lastPollMs = 0;
+    let last8952PollMs = 0;
     const queue = [];
     const inflight = new Map();
     let pollWaiter = null;
     let disposed = false;
+
+    // Outbound :8953 companion state
+    let activePhoneHost = "";
+    let outboundPaired = false;
+    let virtualDisplayReady = false;
+    let relayedCount = 0;
+    let lastOutboundError = "";
+    const processedReqIds = new Set();
+    let outboundTimer = null;
+    let outboundTickRunning = false;
+    const activeAbortControllers = new Set();
 
     const getPresence = () => {
       const fresh = lastPollMs > 0 && Date.now() - lastPollMs < PRESENCE_TTL_MS;
       return { ...device, online: fresh, ...(device.capabilities ? { capabilities: [...device.capabilities] } : {}) };
     };
 
+    const getOutboundState = () => ({
+      active: Boolean(activePhoneHost),
+      ...(activePhoneHost ? { companionUrl: `http://${activePhoneHost}` } : {}),
+      paired: outboundPaired,
+      virtualDisplayReady,
+      relayedCount,
+      ...(lastOutboundError ? { error: lastOutboundError } : {}),
+    });
+
     const emitProgress = (summary, data = {}) => {
       try { chassis.timeline.append({ kind: "system", topic: "mobile", actor: "mobile-companion", summary, data }); } catch { /* ignore */ }
-      try { chassis.emit("mobile.updated", { ...getPresence(), ...data, at: new Date().toISOString() }); } catch { /* ignore */ }
+      try { chassis.emit("mobile.updated", { ...getPresence(), outbound: getOutboundState(), ...data, at: new Date().toISOString() }); } catch { /* ignore */ }
     };
 
     const checkAuth = (req) => {
@@ -234,19 +432,26 @@ export default {
     let lanError;
     let syncChain = Promise.resolve();
 
+    let stopPromise = null;
     const stopServer = async () => {
+      if (stopPromise) return stopPromise;
       const srv = lanServer;
       lanServer = null;
       lanListening = false;
-      if (!srv) return;
-      const p = new Promise((resolve) => {
+      if (!srv) {
+        if (globalThis[LOCK_KEY] === stopServer) delete globalThis[LOCK_KEY];
+        return;
+      }
+      stopPromise = new Promise((resolve) => {
         try {
           srv.closeAllConnections?.();
           srv.close(() => resolve());
         } catch { resolve(); }
+      }).finally(() => {
+        stopPromise = null;
+        if (globalThis[LOCK_KEY] === stopServer) delete globalThis[LOCK_KEY];
       });
-      globalThis[LOCK_KEY] = p;
-      await p;
+      await stopPromise;
     };
 
     const syncLan = () => {
@@ -263,8 +468,10 @@ export default {
         }
         if (lanServer && lanListening && requestedPort === snap.lanPort) return;
         await stopServer();
-        const prevLock = globalThis[LOCK_KEY];
-        if (prevLock) await prevLock.catch(() => {});
+        if (typeof globalThis[LOCK_KEY] === "function" && globalThis[LOCK_KEY] !== stopServer) {
+          await globalThis[LOCK_KEY]().catch(() => {});
+        }
+        globalThis[LOCK_KEY] = stopServer;
 
         const srv = http.createServer((req, res) => {
           const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress;
@@ -282,10 +489,7 @@ export default {
           }
           const suffix = url.pathname.slice("/api/workbench-v2".length);
           const routes = chassis.getRoutes?.() ?? [];
-          let matched = routes.find((r) => r.kind !== "prefix" && r.suffix === suffix);
-          if (!matched) {
-            matched = routes.find((r) => r.kind === "prefix" && (suffix === r.suffix || suffix.startsWith(`${r.suffix}/`)));
-          }
+          const matched = matchChassisRoute(routes, suffix);
           if (!matched) { sendJson(res, 404, { ok: false, error: `未知远程路由：${suffix}` }); return; }
           Promise.resolve(matched.handler({ req, res, url })).catch((err) => {
             if (!res.writableEnded) sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -316,8 +520,519 @@ export default {
           srv.listen(snap.lanPort, "0.0.0.0");
           srv.unref?.();
         });
+        if (disposed) await stopServer();
       }).catch(() => {});
       return syncChain;
+    };
+
+    const probeCompanionHost = async (rawHost, timeoutMs = 1200) => {
+      const host = normalizeCompanionHost(rawHost);
+      if (!host) return null;
+      try {
+        const res = await requestCompanionJson(host, "GET", "/companion/ping", { timeoutMs });
+        if (res?.ok === true && (res.service === "shellmind-mobile" || Number(res.contractVersion) >= 2)) {
+          return { host, ping: res };
+        }
+      } catch { /* unreachable */ }
+      return null;
+    };
+
+    const discoverViaUdp = async (timeoutMs = 800) => {
+      if (disposed || chassis.signal.aborted) return null;
+      const targets = new Set(["255.255.255.255"]);
+      for (const r of listRankedLanIpv4()) {
+        if (r.isVirtual) continue;
+        const parts = r.ip.split(".");
+        if (parts.length === 4) targets.add(`${parts[0]}.${parts[1]}.${parts[2]}.255`);
+      }
+
+      return new Promise((resolve) => {
+        let finished = false;
+        let sock = null;
+        let timer = null;
+        let pendingProbes = 0;
+
+        const finish = (hit) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          chassis.signal.removeEventListener("abort", onAbort);
+          try { sock?.close(); } catch { /* ignore */ }
+          resolve(hit);
+        };
+        const onAbort = () => finish(null);
+        chassis.signal.addEventListener("abort", onAbort, { once: true });
+
+        try {
+          sock = dgram.createSocket("udp4");
+        } catch {
+          finish(null);
+          return;
+        }
+
+        sock.on("error", () => finish(null));
+        sock.on("message", (msg, rinfo) => {
+          if (finished) return;
+          let parsed = null;
+          try { parsed = JSON.parse(msg.toString("utf8")); } catch { parsed = null; }
+          const ip = parsed && typeof parsed.ip === "string" && parsed.ip.trim() ? parsed.ip.trim() : rinfo.address;
+          const port = parsed && Number(parsed.port) > 0 ? Number(parsed.port) : DEFAULT_COMPANION_PORT;
+          const candidate = normalizeCompanionHost(`${ip}:${port}`);
+          if (!candidate) return;
+          pendingProbes += 1;
+          void probeCompanionHost(candidate, 1200).then((hit) => {
+            pendingProbes -= 1;
+            if (hit) finish(hit);
+            else if (pendingProbes <= 0 && !timer) finish(null);
+          });
+        });
+
+        sock.bind(0, () => {
+          if (finished) return;
+          try { sock.setBroadcast(true); } catch { /* ignore */ }
+          const packet = Buffer.from("DSH_LUBAN_DISCOVER", "utf8");
+          for (const addr of targets) {
+            try { sock.send(packet, udpDiscoverPort, addr); } catch { /* ignore */ }
+          }
+          sock.unref?.();
+        });
+
+        timer = setTimeout(() => {
+          timer = null;
+          if (pendingProbes <= 0) finish(null);
+          else {
+            const grace = setTimeout(() => finish(null), 500);
+            grace.unref?.();
+          }
+        }, timeoutMs);
+        timer.unref?.();
+      });
+    };
+
+    const discoverViaSubnetScan = async () => {
+      if (disposed || chassis.signal.aborted) return null;
+      const localNics = listRankedLanIpv4().filter((r) => !r.isVirtual);
+      if (localNics.length === 0) return null;
+      const seenPrefixes = new Set();
+      const targets = [];
+      for (const nic of localNics) {
+        const parts = nic.ip.split(".");
+        if (parts.length !== 4) continue;
+        const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
+        if (seenPrefixes.has(prefix)) continue;
+        seenPrefixes.add(prefix);
+        for (let i = 1; i <= 254; i += 1) {
+          const candidateIp = `${prefix}.${i}`;
+          if (candidateIp !== nic.ip) targets.push(`${candidateIp}:${DEFAULT_COMPANION_PORT}`);
+        }
+        if (seenPrefixes.size >= 2) break;
+      }
+      if (targets.length === 0) return null;
+
+      const controller = new AbortController();
+      activeAbortControllers.add(controller);
+      const onChassisAbort = () => controller.abort();
+      chassis.signal.addEventListener("abort", onChassisAbort, { once: true });
+
+      let cursor = 0;
+      let winner = null;
+      const worker = async () => {
+        while (!winner && !disposed && !controller.signal.aborted) {
+          const idx = cursor;
+          cursor += 1;
+          if (idx >= targets.length) break;
+          const hit = await probeCompanionHost(targets[idx], 650);
+          if (hit && !winner) {
+            winner = hit;
+            controller.abort();
+            break;
+          }
+        }
+      };
+
+      try {
+        const poolSize = Math.min(32, targets.length);
+        await Promise.all(Array.from({ length: poolSize }, () => worker()));
+      } finally {
+        chassis.signal.removeEventListener("abort", onChassisAbort);
+        activeAbortControllers.delete(controller);
+      }
+      return winner;
+    };
+
+    const discoverCompanion = async ({ quickOnly = false } = {}) => {
+      const snap = cfgReader.snapshot();
+      const candidates = [];
+      const seen = new Set();
+      const addCandidate = (h) => {
+        if (h && !seen.has(h)) { seen.add(h); candidates.push(h); }
+      };
+
+      // Stage 1: Known Host Fast Ping
+      for (const known of [activePhoneHost, snap.companionHost]) {
+        if (!known) continue;
+        addCandidate(known);
+        const hit = await probeCompanionHost(known, 1200);
+        if (hit) return { found: hit.host, ping: hit.ping, stage: "known", candidates };
+      }
+
+      if (disableLanDiscovery) {
+        return { found: null, candidates };
+      }
+
+      // Stage 2: UDP :8954 Broadcast Discovery
+      const udpHit = await discoverViaUdp(800);
+      if (udpHit) {
+        addCandidate(udpHit.host);
+        return { found: udpHit.host, ping: udpHit.ping, stage: "udp", candidates };
+      }
+
+      // Stage 3: /24 Fast Parallel HTTP Scan Fallback
+      if (!quickOnly) {
+        const scanHit = await discoverViaSubnetScan();
+        if (scanHit) {
+          addCandidate(scanHit.host);
+          return { found: scanHit.host, ping: scanHit.ping, stage: "scan", candidates };
+        }
+      }
+
+      return { found: null, candidates };
+    };
+
+    const updateDeviceFromCompanion = (normalizedHost, pingRes = {}) => {
+      lastPollMs = Date.now();
+      virtualDisplayReady = Boolean(pingRes.virtualDisplayReady ?? virtualDisplayReady);
+      const guardRaw = typeof pingRes.guardState === "string" ? pingRes.guardState.trim() : "";
+      const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked"
+        ? guardRaw
+        : (device.guardState || "normal");
+      const caps = Array.isArray(pingRes.capabilities)
+        ? pingRes.capabilities.filter((c) => typeof c === "string" && c.trim().length > 0)
+        : device.capabilities;
+      device = {
+        ...device,
+        online: true,
+        deviceId: typeof pingRes.deviceId === "string" && pingRes.deviceId.trim()
+          ? pingRes.deviceId.trim()
+          : (device.deviceId || "shellmind-mobile"),
+        ...(typeof pingRes.deviceName === "string" && pingRes.deviceName.trim()
+          ? { deviceName: pingRes.deviceName.trim() }
+          : device.deviceName ? { deviceName: device.deviceName } : {}),
+        ...(caps ? { capabilities: caps } : {}),
+        guardState,
+        transport: "outbound-8953",
+        companionUrl: `http://${normalizedHost}`,
+        paired: outboundPaired,
+        lastSeenAt: new Date(lastPollMs).toISOString(),
+      };
+    };
+
+    const scheduleNextOutboundTick = (delayMs) => {
+      if (disableOutboundLoop || disposed || chassis.signal.aborted) return;
+      if (outboundTimer) {
+        clearTimeout(outboundTimer);
+        outboundTimer = null;
+      }
+      outboundTimer = setTimeout(() => {
+        outboundTimer = null;
+        void runOutboundTick();
+      }, delayMs);
+      outboundTimer.unref?.();
+    };
+
+    const connectAndPairPhone = async (rawHost, pairingCode = "") => {
+      const normalizedHost = normalizeCompanionHost(rawHost);
+      if (!normalizedHost) {
+        return {
+          ok: false,
+          status: 400,
+          error: "无效的手机伴侣地址，请输入合法的局域网 IP[:端口]（例如 192.168.x.x:8953）。",
+        };
+      }
+
+      let pingRes;
+      try {
+        pingRes = await requestCompanionJson(normalizedHost, "GET", "/companion/ping", { timeoutMs: 2500 });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastOutboundError = msg;
+        return { ok: false, status: 502, error: `无法连接手机伴侣 (${normalizedHost})：${msg}` };
+      }
+
+      if (pingRes?.ok !== true) {
+        const msg = typeof pingRes?.error === "string" ? pingRes.error : "手机伴侣健康检查未返回 ok: true";
+        lastOutboundError = msg;
+        return { ok: false, status: 502, error: `手机伴侣响应异常 (${normalizedHost})：${msg}` };
+      }
+
+      const snap = cfgReader.snapshot();
+      const code = String(pairingCode ?? "").trim();
+      if (snap.token || code || pingRes.paired !== true) {
+        let pairRes;
+        try {
+          pairRes = await requestCompanionJson(normalizedHost, "POST", "/companion/pair", {
+            token: snap.token,
+            body: {
+              pairingCode: code,
+              lubanUrl: computeCandidateUrls(lanPort)[0] || "",
+              lubanToken: snap.token,
+              desktopName: hostname(),
+            },
+            timeoutMs: 3000,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastOutboundError = msg;
+          return { ok: false, status: 502, error: `手机配对请求失败 (${normalizedHost})：${msg}` };
+        }
+        const pairStatus = pairRes?.[HTTP_STATUS_SYM] || 0;
+        const accepted = pairRes?.ok === true || (!code && pingRes.paired === true);
+        if (!accepted) {
+          const errStatus = pairStatus >= 400 && pairStatus < 500 ? pairStatus : 400;
+          const msg = typeof pairRes?.error === "string" && pairRes.error.trim()
+            ? pairRes.error.trim()
+            : "配对码不正确或手机端拒绝了本次配对。";
+          lastOutboundError = msg;
+          return { ok: false, status: errStatus, error: msg };
+        }
+      }
+
+      cfgReader.savePatch({ companionHost: normalizedHost });
+      activePhoneHost = normalizedHost;
+      outboundPaired = true;
+      lastOutboundError = "";
+      updateDeviceFromCompanion(normalizedHost, pingRes);
+      emitProgress(`已直连配对手机伴侣 ${device.deviceName || normalizedHost}`, {
+        deviceId: device.deviceId,
+        companionUrl: `http://${normalizedHost}`,
+      });
+      scheduleNextOutboundTick(50);
+      return { ok: true, status: 200, host: normalizedHost, device: getPresence(), outbound: getOutboundState() };
+    };
+
+    const invokeChassisRoute = async (route, method, url, body) => {
+      const snap = cfgReader.snapshot();
+      const { res, readResult } = buildMockRes();
+      const req = {
+        method,
+        headers: {
+          "content-type": "application/json",
+          host: "127.0.0.1",
+          ...(snap.token ? { authorization: `Bearer ${snap.token}` } : {}),
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+        connection: { remoteAddress: "127.0.0.1" },
+        ...(method !== "GET" && method !== "HEAD" ? { body: body ?? {} } : {}),
+      };
+      await route.handler({ req, res, url });
+      return readResult();
+    };
+
+    const executeRelayedPayload = async (rawPayload) => {
+      const payload = rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) ? rawPayload : {};
+      const routes = chassis.getRoutes?.() ?? [];
+      const rawPath = typeof payload.path === "string" ? payload.path.trim() : "";
+
+      // 1) Role dialogue (/dialogue or target + message)
+      const isDialogue = rawPath === "/dialogue" || rawPath.startsWith("/dialogue?")
+        || (typeof payload.target === "string" && typeof payload.message === "string" && !rawPath);
+      if (isDialogue) {
+        const targetUrl = new URL(`http://127.0.0.1/api/workbench-v2${rawPath.startsWith("/dialogue") ? rawPath : "/dialogue"}`);
+        const body = payload.body && typeof payload.body === "object"
+          ? payload.body
+          : {
+              target: payload.target,
+              message: payload.message,
+              ...(payload.ticketId ? { ticketId: payload.ticketId } : {}),
+              ...(payload.urgent !== undefined ? { urgent: payload.urgent } : {}),
+              actor: payload.actor || payload.senderId || "human:mobile",
+            };
+        const route = matchChassisRoute(routes, "/dialogue");
+        if (route) {
+          const method = typeof payload.method === "string" && payload.method.trim()
+            ? payload.method.trim().toUpperCase()
+            : "POST";
+          const res = await invokeChassisRoute(route, method, targetUrl, body);
+          const ok = res.status < 400 && res.json?.ok !== false;
+          const reply = typeof res.json?.reply === "string"
+            ? res.json.reply
+            : ok
+              ? `已投递给 ${res.json?.target || body.target || "@coordinator"}`
+              : String(res.json?.error || "对话投递失败");
+          return { ok, status: res.status, reply, tier: "dialogue", data: res.json ?? res.text };
+        }
+        const message = typeof body.message === "string" ? body.message.trim() : "";
+        if (!message) {
+          return { ok: false, status: 400, reply: "dialogue 需要非空的 message 内容", tier: "dialogue", data: null };
+        }
+        const rawT = typeof body.target === "string" ? body.target.trim() : "";
+        const target = !rawT ? "@coordinator" : rawT.startsWith("@") ? rawT : `@${rawT}`;
+        const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "human:mobile";
+        const event = chassis.timeline.append({
+          kind: "sync",
+          topic: "dialogue.chat",
+          actor,
+          to: target,
+          summary: message,
+          data: { fromRole: actor, ...(body.ticketId ? { ticketId: body.ticketId } : {}) },
+        });
+        chassis.emit("agent.sync", {
+          ...event,
+          actor,
+          fromRole: actor,
+          to: target,
+          topic: "dialogue.chat",
+          message,
+          ts: event.recordedAt,
+        });
+        const data = { ok: true, target, queued: true, seq: event.seq };
+        return { ok: true, status: 200, reply: `已投递给 ${target}`, tier: "dialogue", data };
+      }
+
+      // 2) Explicit workbench route
+      if (rawPath.startsWith("/")) {
+        const targetUrl = new URL(`http://127.0.0.1/api/workbench-v2${rawPath}`);
+        const suffix = targetUrl.pathname.slice("/api/workbench-v2".length);
+        const route = matchChassisRoute(routes, suffix);
+        if (route) {
+          const defaultGet = suffix === "/state" || suffix === "/remote/state" || suffix === "/remote/ping" || suffix === "/remote/discover" || suffix === "/remote/guide";
+          const method = typeof payload.method === "string" && payload.method.trim()
+            ? payload.method.trim().toUpperCase()
+            : defaultGet ? "GET" : "POST";
+          const body = payload.body && typeof payload.body === "object" ? payload.body : payload;
+          const res = await invokeChassisRoute(route, method, targetUrl, body);
+          const ok = res.status < 400 && res.json?.ok !== false;
+          const reply = typeof res.json?.reply === "string"
+            ? res.json.reply
+            : typeof res.json?.message === "string"
+              ? res.json.message
+              : typeof res.json?.error === "string"
+                ? res.json.error
+                : ok ? "ok" : `HTTP ${res.status}`;
+          const tier = typeof res.json?.effectiveTier === "string" ? res.json.effectiveTier : "route";
+          return { ok, status: res.status, reply, tier, data: res.json ?? res.text };
+        }
+        if (suffix.startsWith("/remote/") || suffix === "/sessions/recycle" || suffix === "/state") {
+          return {
+            ok: false,
+            status: 404,
+            reply: `未找到工作台路由：${suffix}`,
+            tier: "route",
+            data: { ok: false, error: `Unknown route: ${suffix}` },
+          };
+        }
+      }
+
+      // 3) Default remote command via wb_remote
+      const tools = chassis.getTools?.() ?? [];
+      const wbRemote = tools.find((t) => t.name === "wb_remote");
+      if (!wbRemote) {
+        return { ok: false, status: 404, reply: "wb_remote 工具当前未启用", tier: "remote", data: null };
+      }
+      const normalizedArgs = {
+        action: typeof payload.action === "string" && payload.action.trim()
+          ? payload.action.trim()
+          : (payload.questionId ? "resolve_question" : "command"),
+        ...(payload.text || payload.command || payload.message
+          ? { text: String(payload.text || payload.command || payload.message) }
+          : {}),
+        ...(payload.questionId !== undefined ? { questionId: payload.questionId } : {}),
+        ...(payload.answer !== undefined ? { answer: payload.answer } : {}),
+        channel: "shellmind-mobile",
+        senderId: typeof payload.senderId === "string" && payload.senderId.trim() ? payload.senderId.trim() : "mobile",
+      };
+      try {
+        const res = await wbRemote.execute(normalizedArgs, {
+          actor: normalizedArgs.senderId,
+          role: "coordinator",
+          workspaceDir: env.workspaceDir,
+        });
+        const ok = res?.ok !== false;
+        const reply = typeof res?.reply === "string"
+          ? res.reply
+          : typeof res?.message === "string"
+            ? res.message
+            : JSON.stringify(res ?? {});
+        const tier = typeof res?.effectiveTier === "string"
+          ? res.effectiveTier
+          : typeof res?.mode === "string"
+            ? res.mode
+            : "remote";
+        return { ok, status: ok ? 200 : 400, reply, tier, data: res };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, status: 500, reply: msg, tier: "error", data: { ok: false, error: msg } };
+      }
+    };
+
+    const runOutboundTick = async () => {
+      if (outboundTickRunning || disableOutboundLoop || disposed || chassis.signal.aborted) return;
+      outboundTickRunning = true;
+      try {
+        const snap = cfgReader.snapshot();
+        if (!activePhoneHost && snap.companionHost) {
+          const hit = await probeCompanionHost(snap.companionHost, 1200);
+          if (hit) {
+            activePhoneHost = hit.host;
+            outboundPaired = Boolean(hit.ping.paired || snap.token);
+            lastOutboundError = "";
+            updateDeviceFromCompanion(hit.host, hit.ping);
+          }
+        }
+
+        if (activePhoneHost && snap.token) {
+          const outboxRes = await requestCompanionJson(activePhoneHost, "GET", "/companion/outbox", {
+            token: snap.token,
+            timeoutMs: 4000,
+          });
+          const status = outboxRes?.[HTTP_STATUS_SYM] || 0;
+          if (status === 200) {
+            lastOutboundError = "";
+            updateDeviceFromCompanion(activePhoneHost, outboxRes);
+            const requests = Array.isArray(outboxRes?.requests) ? outboxRes.requests : [];
+            for (const item of requests) {
+              if (disposed || chassis.signal.aborted) break;
+              const reqId = typeof item?.reqId === "string" ? item.reqId.trim() : "";
+              if (!reqId || processedReqIds.has(reqId)) continue;
+              if (processedReqIds.size >= OUTBOX_MAX_PROCESSED) {
+                const oldest = processedReqIds.values().next().value;
+                if (oldest !== undefined) processedReqIds.delete(oldest);
+              }
+              processedReqIds.add(reqId);
+
+              const execRes = await executeRelayedPayload(item?.payload);
+              try {
+                await requestCompanionJson(activePhoneHost, "POST", "/companion/inbox", {
+                  token: snap.token,
+                  body: {
+                    reqId,
+                    ok: execRes.ok,
+                    status: execRes.status,
+                    reply: execRes.reply,
+                    tier: execRes.tier,
+                    data: execRes.data,
+                  },
+                  timeoutMs: 4000,
+                });
+                relayedCount += 1;
+              } catch (err) {
+                lastOutboundError = err instanceof Error ? err.message : String(err);
+              }
+            }
+          } else {
+            lastOutboundError = typeof outboxRes?.error === "string" ? outboxRes.error : `outbox HTTP ${status}`;
+            if (status === 401 || status === 403) outboundPaired = false;
+          }
+        }
+      } catch (err) {
+        lastOutboundError = err instanceof Error ? err.message : String(err);
+        if (isTransportFailure(err)) {
+          activePhoneHost = "";
+        }
+      } finally {
+        outboundTickRunning = false;
+        scheduleNextOutboundTick(activePhoneHost ? 1500 : 12_000);
+      }
     };
 
     chassis.registerRoute?.("/remote/ping", (ctx) => {
@@ -330,6 +1045,81 @@ export default {
       const peer = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
       if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "仅允许局域网或热点私有网段探测。" }); return; }
       sendJson(res, 200, { ok: true, service: "dsh-luban", contractVersion: 2, hostname: hostname(), lanPort, lanListening });
+    });
+
+    chassis.registerRoute?.("/remote/mobile/discover", async (ctx) => {
+      const { req, res } = ctx;
+      const method = String(req?.method ?? "GET").toUpperCase();
+      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
+      if (method !== "POST") {
+        res.setHeader?.("allow", "POST, OPTIONS");
+        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+        return;
+      }
+      const gate = checkAuth(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+      let body = {};
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const disc = await discoverCompanion({ quickOnly: false });
+      let pairError;
+      if (disc.found) {
+        const pairingCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
+        const pairRes = await connectAndPairPhone(disc.found, pairingCode);
+        if (!pairRes.ok) pairError = pairRes.error;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        found: disc.found,
+        ...(disc.stage ? { stage: disc.stage } : {}),
+        ...(pairError ? { pairError } : {}),
+        device: getPresence(),
+        outbound: getOutboundState(),
+        candidates: disc.candidates,
+      });
+    });
+
+    chassis.registerRoute?.("/remote/mobile/pair", async (ctx) => {
+      const { req, res } = ctx;
+      const method = String(req?.method ?? "GET").toUpperCase();
+      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
+      if (method !== "POST") {
+        res.setHeader?.("allow", "POST, OPTIONS");
+        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+        return;
+      }
+      const gate = checkAuth(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+      let body = {};
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const rawPhoneHost = typeof body.phoneHost === "string" ? body.phoneHost.trim() : "";
+      const pairingCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
+
+      let targetHost = rawPhoneHost;
+      if (!targetHost) {
+        const disc = await discoverCompanion({ quickOnly: false });
+        if (!disc.found) {
+          sendJson(res, 404, {
+            ok: false,
+            error: "局域网内未发现开启 ShellMind 伴侣服务（:8953）的手机，请确认手机与电脑同网段后手动输入手机 IP。",
+            candidates: disc.candidates,
+          });
+          return;
+        }
+        targetHost = disc.found;
+      }
+
+      const pairRes = await connectAndPairPhone(targetHost, pairingCode);
+      if (!pairRes.ok) {
+        sendJson(res, pairRes.status || 400, { ok: false, error: pairRes.error });
+        return;
+      }
+      sendJson(res, 200, { ok: true, device: pairRes.device, outbound: pairRes.outbound });
     });
 
     chassis.registerRoute?.("/remote/mobile/poll", async (ctx) => {
@@ -353,7 +1143,9 @@ export default {
         : device.capabilities;
       const wasOnline = getPresence().online;
       lastPollMs = Date.now();
+      last8952PollMs = lastPollMs;
       device = {
+        ...device,
         online: true,
         deviceId,
         ...(deviceName ? { deviceName } : {}),
@@ -408,6 +1200,7 @@ export default {
       const guardRaw = typeof body.guardState === "string" ? body.guardState.trim() : "";
       const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked" ? guardRaw : "normal";
       lastPollMs = Date.now();
+      last8952PollMs = lastPollMs;
       device = { ...device, online: true, guardState, lastSeenAt: new Date(lastPollMs).toISOString() };
       emitProgress(`手机伴侣回传结果 (${actionId})`, { actionId, guardState });
       const waiter = inflight.get(actionId);
@@ -421,7 +1214,7 @@ export default {
 
     chassis.registerTool({
       name: "wb_mobile",
-      description: "开放式无线移动伴侣工具（透传任意手机副屏操作与参数，返回结构化结果与截图）。",
+      description: "开放式无线移动伴侣工具（优先通过 :8953 直连手机执行，支持透传任意副屏操作与截图）。",
       roles: ["coordinator", "worker"],
       parameters: {
         op: { type: "string", description: "任意手机副屏操作指令（如 bg_open / bg_snapshot / bg_act_batch / bg_recipe / bg_handoff_human / bg_close 或自定义扩展 op）", required: true },
@@ -437,10 +1230,6 @@ export default {
       async execute(args, callCtx) {
         const op = typeof args.op === "string" ? args.op.trim() : "";
         if (!op) throw new Error("wb_mobile 需要非空的 op 参数。");
-        const presence = getPresence();
-        if (!presence.online && !pollWaiter && args.allowQueueOffline !== true) {
-          throw new Error("当前无在线的移动伴侣客户端，请先在手机端开启伴侣连接或传 allowQueueOffline: true。");
-        }
         const timeoutRaw = typeof args.timeoutMs === "number" ? args.timeoutMs : 25_000;
         const timeoutMs = Math.min(45_000, Math.max(500, Math.floor(timeoutRaw)));
         const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : undefined;
@@ -450,6 +1239,73 @@ export default {
         delete params.allowQueueOffline;
 
         const action = { actionId: `mob-${randomUUID().slice(0, 8)}`, op, params, createdAt: new Date().toISOString(), ...(ticketId ? { ticketId } : {}) };
+        const snap = cfgReader.snapshot();
+
+        // Outbound :8953 direct priority
+        if (!activePhoneHost && snap.companionHost) {
+          const hit = await probeCompanionHost(snap.companionHost, 900);
+          if (hit) {
+            activePhoneHost = hit.host;
+            outboundPaired = Boolean(hit.ping.paired || snap.token);
+            lastOutboundError = "";
+            updateDeviceFromCompanion(hit.host, hit.ping);
+          }
+        }
+
+        if (activePhoneHost) {
+          const targetHost = activePhoneHost;
+          emitProgress(`向手机副屏直连下发 ${op}`, {
+            actionId: action.actionId,
+            op,
+            transport: "outbound-8953",
+            actor: callCtx?.actor,
+            ...(ticketId ? { ticketId } : {}),
+          });
+          try {
+            const res = await requestCompanionJson(targetHost, "POST", "/companion/exec", {
+              token: snap.token,
+              body: { actionId: action.actionId, ...(ticketId ? { ticketId } : {}), op, params },
+              timeoutMs,
+            });
+            const guardRaw = typeof res?.guardState === "string" ? res.guardState.trim() : "";
+            const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked" ? guardRaw : "normal";
+            lastOutboundError = "";
+            updateDeviceFromCompanion(targetHost, { ...res, guardState });
+            emitProgress(`手机伴侣直连回传结果 (${action.actionId})`, {
+              actionId: action.actionId,
+              guardState,
+              transport: "outbound-8953",
+            });
+            const { screenshotJpegB64, actionId: _aid, ok: resOk, ...rest } = res ?? {};
+            const b64 = typeof screenshotJpegB64 === "string" ? screenshotJpegB64.trim() : "";
+            const out = {
+              ok: resOk !== false,
+              actionId: action.actionId,
+              op,
+              guardState,
+              transport: "outbound-8953",
+              ...rest,
+            };
+            if (b64) out.images = [{ mimeType: "image/jpeg", base64: b64 }];
+            return out;
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            lastOutboundError = errMsg;
+            if (isTransportFailure(err)) {
+              activePhoneHost = "";
+            }
+            const has8952Fallback = Boolean(pollWaiter)
+              || (last8952PollMs > 0 && Date.now() - last8952PollMs < PRESENCE_TTL_MS);
+            if (!has8952Fallback) {
+              throw new Error(`手机伴侣直连执行 ${op} 失败 (${targetHost})：${errMsg}`);
+            }
+          }
+        }
+
+        const presence = getPresence();
+        if (!presence.online && !pollWaiter && args.allowQueueOffline !== true) {
+          throw new Error("当前无在线的移动伴侣客户端，请先在手机端开启伴侣连接或传 allowQueueOffline: true。");
+        }
         emitProgress(`向手机副屏下发 ${op}`, { actionId: action.actionId, op, actor: callCtx?.actor, ...(ticketId ? { ticketId } : {}) });
 
         const resPromise = new Promise((resolve, reject) => {
@@ -493,14 +1349,23 @@ export default {
       candidateUrls: computeCandidateUrls(lanPort),
       mobileDevice: getPresence(),
       pendingMobileActions: queue.map((a) => ({ actionId: a.actionId, op: a.op, createdAt: a.createdAt, ...(a.ticketId ? { ticketId: a.ticketId } : {}) })),
+      outbound: getOutboundState(),
     }));
 
-    const offRemoteUpdated = chassis.on("remote.updated", () => { void syncLan(); });
+    const offRemoteUpdated = chassis.on("remote.updated", () => {
+      void syncLan();
+      if (cfgReader.snapshot().companionHost) scheduleNextOutboundTick(50);
+    });
 
     const dispose = async () => {
       if (disposed) return;
       disposed = true;
       offRemoteUpdated();
+      if (outboundTimer) { clearTimeout(outboundTimer); outboundTimer = null; }
+      for (const ctrl of activeAbortControllers) {
+        try { ctrl.abort(); } catch { /* ignore */ }
+      }
+      activeAbortControllers.clear();
       if (pollWaiter) { clearTimeout(pollWaiter.timer); pollWaiter.resolve(null); pollWaiter = null; }
       for (const [id, w] of inflight.entries()) {
         clearTimeout(w.timer);
@@ -508,11 +1373,16 @@ export default {
         inflight.delete(id);
       }
       queue.length = 0;
+      await syncChain.catch(() => {});
       await stopServer();
     };
 
     chassis.signal.addEventListener("abort", () => { void dispose(); }, { once: true });
     await syncLan();
+    if (!disableOutboundLoop) {
+      const initialSnap = cfgReader.snapshot();
+      scheduleNextOutboundTick(initialSnap.companionHost ? 50 : 12_000);
+    }
     return dispose;
   },
 };

@@ -386,6 +386,25 @@ export function createHostBridge({
     for (const t of activeTools) registerOneHostTool(t);
   }
 
+  function getHostSessionTurnState(sessionId) {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid) return "unknown";
+    const agentsSvc = resolveAgentsService();
+    const approvalSvc = resolveApprovalService();
+    if (!agentsSvc || typeof agentsSvc.list !== "function" || !approvalSvc || typeof approvalSvc.approvalStateOf !== "function") {
+      return "unknown";
+    }
+    let list = [];
+    try { list = agentsSvc.list(); } catch { return "unknown"; }
+    if (!Array.isArray(list)) return "unknown";
+    const agent = list.find((a) => a?.session?.id === sid);
+    if (!agent?.session) return "unknown";
+    const turnOpen = approvalSvc.approvalStateOf(agent.session)?.turnOpen;
+    if (turnOpen === true) return "running";
+    if (turnOpen === false) return "idle";
+    return "unknown";
+  }
+
   return {
     resolveLlmService,
     resolveAttachmentsService,
@@ -394,6 +413,7 @@ export function createHostBridge({
     confineAgentWhenReady,
     confineAlreadyLiveBoundAgents,
     requestHostApproval,
+    getHostSessionTurnState,
     disposeHostLlmAdapters,
     syncHostLlmAdapters,
     registerOneHostTool,

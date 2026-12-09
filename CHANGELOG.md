@@ -8,6 +8,17 @@
 
 > **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
 
+### 🧭 非监工式透明动作表盘 + 确定性终态回执 + 单槽位保留 Worktree 重拉
+
+- **透明动作表盘（`SessionLiveActivity` + `session.activity` SSE）**：`core/session-activity.ts` 结合宿主 `getHostSessionTurnState` 与工具起止遥测实时投影 `/state.sessionActivity`，编队星图与角色气泡顶部直显 **`🛠️ activeTool · elapsed`** 与 **`⏸️ 已停轮次·未交单`**（`idle_unsubmitted`），并在 [`docs/demo/index.html`](docs/demo/index.html) 同步上线演练；绝不设任意超时断头台误杀慢任务。
+- **确定性终态回执（`wakeCoordinatorOnSessionFailure` + `checkWorkerUnsubmittedIdle`）**：Worker/QA 会话失败时通过 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实队列唤醒主控；回合结束后 `turn-receipt.ts` 核对 4 项确定性事实（无活跃工具/运行中轮次、仍在 `in-progress`、无待裁决提问、非谷价暂停）后自动唤醒主控接管。
+- **单槽位保留 Worktree 重拉（`POST /sessions/recycle` + `wb_orchestrator(recycle)` + `🔄 重拉工位`）**：支持从星图、气泡窗、工单浮窗点 **「🔄 重拉工位」** 或调用 `wb_orchestrator(action="recycle")`，中止卡住会话同时完整保留隔离工作树与未提交代码，把 `git status`/`diff --stat` 摘要注入新会话续跑（禁止用于主控）。
+
+### 📡 无线伴侣 `:8953` + UDP `:8954` 免防火墙主动发现与双向中继 + `:8952` 热重载端口平滑移交
+
+- **免防火墙反向伴侣协议（[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) + `37-companion-pair.js`）**：新增 `POST /api/workbench-v2/remote/mobile/{discover,pair}`，支持 **UDP `:8954` 局域网广播发现**与输入 `<phone-ip>:8953` 一键直连配对，并通过 `/companion/{ping,pair,exec,outbox,inbox}` 与电脑主动双向中继，绕开 Windows 入站防火墙拦截，与原有 `:8952` 网关双模并存。
+- **`:8952` 热重载端口平滑移交**：引入全局 `LOCK_KEY` 串行释放/接管 `:8952` 监听句柄，彻底消除 `wb_reload(hot)` 期间偶发的 `EADDRINUSE` 端口冲突。
+
 ### 🧭 核心哲学回归与零设卡体验
 
 - **回归「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**：内核收敛为 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）与 **3 条真底线**（防误杀人类审批、物理禁弹窗打扰人类、黑盒 QA 零放水）。

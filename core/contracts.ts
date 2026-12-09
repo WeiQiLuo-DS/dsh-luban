@@ -163,6 +163,16 @@ export interface LiveActivityEntry {
   ticketId?: string;
 }
 
+export interface SessionLiveActivity {
+  sessionId: string;
+  roleId?: string;
+  ticketId?: string;
+  activeTool?: { name: string; summary: string; startedAt: string };
+  lastTool?: { name: string; summary?: string; finishedAt: string; ok: boolean };
+  turnState: "running" | "idle" | "idle_unsubmitted";
+  updatedAt: string;
+}
+
 export interface TimelineEventInput {
   kind: TimelineKind;
   topic: string;
@@ -325,6 +335,8 @@ export interface WorkbenchChassis {
   contributeBootMemory?: (provider: () => Promise<string>) => void;
   getBootMemory?: () => Promise<string>;
   getSessionFeed?: (sessionId: string) => LiveActivityEntry[];
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
+  getLiveActivity?: () => Record<string, SessionLiveActivity>;
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   emit: (event: string, payload: unknown) => void;
   on: (event: string, listener: (payload: unknown) => void) => () => void;
@@ -349,5 +361,6 @@ export interface KernelRuntime {
   listParts: () => MountedPartReport[];
   getChassis: () => WorkbenchChassis;
   getBootMemory?: () => Promise<string>;
+  getLiveActivity?: () => Record<string, SessionLiveActivity>;
   dispose: () => Promise<void>;
 }

@@ -535,4 +535,77 @@ describe("toDshParameters manifest contract", () => {
       await loader.stop();
     }
   });
+
+  it("passes getHostSessionTurnState and records start/end tool activity even when post-execute next() throws", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    (globalThis as Record<string, unknown>).__wbTestActivityEvents = [];
+
+    writeFileSync(
+      join(distDir, "releases", "k-act.mjs"),
+      `export async function bootKernel(opts) {
+        globalThis.__wbTestActOpts = opts;
+        return {
+          getChassis: () => ({ getTools: () => [], getRoles: () => [] }),
+          listParts: () => [],
+          resolveRoleForSession: (sid) => sid === "w-1" ? { id: "worker.dev", name: "开发", category: "worker" } : undefined,
+          buildPreExecuteCursor: (input) => ({ activity: { at: input.at, tool: input.toolName, phase: "start", summary: "run " + input.toolName }, cursor: null }),
+          recordToolActivity: (kind, payload) => { globalThis.__wbTestActivityEvents.push({ kind, ...payload }); return payload; },
+          async checkToolCall() { return { allow: true }; },
+          async collectToolResultContexts() { return []; },
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-act.mjs", prev: null }));
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    let turnOpen = true;
+    const agentW1 = { session: { id: "w-1", cwd: wsDir } };
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { handlers.set(ev, fn); },
+        root: {
+          get: (name: string) => {
+            if (name === "tools") return { register: () => {} };
+            if (name === "agents") return { list: () => [agentW1] };
+            if (name === "approval") return { approvalStateOf: () => ({ turnOpen }) };
+            return null;
+          },
+        },
+      },
+      { distDir, homeDir, workspaceDir: wsDir, configPath: join(homeDir, "config.json"), defineTool: (d: unknown) => d },
+    );
+
+    try {
+      await loader.start();
+      const bootOpts = (globalThis as Record<string, unknown>).__wbTestActOpts as {
+        getHostSessionTurnState: (sid: string) => string;
+      };
+      expect(bootOpts.getHostSessionTurnState("w-1")).toBe("running");
+      turnOpen = false;
+      expect(bootOpts.getHostSessionTurnState("w-1")).toBe("idle");
+      expect(bootOpts.getHostSessionTurnState("missing")).toBe("unknown");
+
+      await handlers.get("tools/pre-execute")!({ agent: agentW1, tool: { name: "bash" }, args: { cmd: "boom" } }, () => "ok");
+      await expect(
+        handlers.get("tools/post-execute")!(
+          { agent: agentW1, tool: { name: "bash" }, args: {} },
+          {},
+          async () => { throw new Error("tool boom"); },
+        ),
+      ).rejects.toThrow("tool boom");
+
+      const events = (globalThis as Record<string, unknown>).__wbTestActivityEvents as Array<Record<string, unknown>>;
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ kind: "start", sessionId: "w-1", toolName: "bash" });
+      expect(events[1]).toMatchObject({ kind: "end", sessionId: "w-1", toolName: "bash", ok: false });
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestActivityEvents;
+      delete (globalThis as Record<string, unknown>).__wbTestActOpts;
+      await loader.stop();
+    }
+  });
 });

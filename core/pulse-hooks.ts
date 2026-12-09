@@ -49,6 +49,7 @@ const TOOL_INTENTS: Record<string, string> = {
 export const SYNC_PULSE_SOURCE = { kind: "workbench-sync-pulse", form: "notice", summary: "sync-pulse" } as const;
 
 export interface PreExecuteCursorInput {
+  sessionId?: string;
   toolName: string;
   args?: Record<string, unknown>;
   role?: { id?: string; name?: string; category?: RoleProvider["category"] } | null;

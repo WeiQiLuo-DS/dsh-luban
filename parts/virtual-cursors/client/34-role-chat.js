@@ -266,8 +266,10 @@ function roleChatWindow(state) {
       h("strong", { style: { fontSize: 12.5 } }, "💬 " + rc.label),
       h("span", { className: "wb-chip" }, rc.target)),
     h("div", { className: "wb-panel-actions" },
+      typeof renderRecycleButton === "function" ? renderRecycleButton({ roleKey: rc.roleKey, ticketId: rc.ticketId, sessionId: rc.sessionId, target: rc.target }) : null,
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新对话", onClick: function () { fetchRoleDialogue(rc.target, rc.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", "data-role-chat-close": "true", title: "关闭", onClick: closeRoleChat }, "×"))),
+  typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, rc.roleKey, rc.ticketId, rc.sessionId) : null,
   h("div", { className: "wb-mini-body", style: { display: "flex", flexDirection: "column", overflow: "hidden" } },
     roleChatView(state, { target: rc.target, ticketId: rc.ticketId, label: rc.label, draft: rc.draft, sendTarget: rc.sendTarget, sending: rc.sending, onPatch: setRc })));
 }

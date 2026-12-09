@@ -231,6 +231,14 @@ export class SessionStateStore {
     return true;
   }
 
+  removeSession(sessionId: string): SessionBinding | undefined {
+    const state = this.load();
+    const existing = state.sessions[sessionId];
+    if (!existing) return undefined;
+    delete state.sessions[sessionId];
+    return existing;
+  }
+
   backfillModel(sessionId: string, model: RoleModel | undefined): boolean {
     if (!model) return false;
     const existing = this.load().sessions[sessionId];

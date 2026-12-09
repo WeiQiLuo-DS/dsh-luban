@@ -202,7 +202,8 @@ function remoteCompanionCard(state, rc) {
       return h("div", { key: u, className: "wb-row", style: { justifyContent: "space-between", background: C.bgSoft, padding: "3px 6px", borderRadius: 6 } },
         h("code", { style: { fontSize: 11, wordBreak: "break-all" } }, u),
         h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(u, "已复制无线接入地址"); } }, "复制"));
-    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"));
+    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"),
+    typeof renderCompanionOutboundControls === "function" ? renderCompanionOutboundControls(state, mc) : null);
 }
 function remoteCommanderBody(state, compact) {
   var rc = remoteStateOf(state);

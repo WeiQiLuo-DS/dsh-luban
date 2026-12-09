@@ -109,7 +109,9 @@
         "orchestrator:lazy-qa",
         "route:/jump-coordinator",
         "route:/offpeak",
-        "route:/dialogue"
+        "route:/dialogue",
+        "route:/sessions/recycle",
+        "tool:wb_orchestrator"
       ],
       "standalone": true,
       "path": "parts/session-orchestrator"
@@ -704,6 +706,37 @@
         "lesson": {
           "type": "string",
           "description": "可选的跨工单可复用经验教训脉冲。"
+        }
+      }
+    },
+    {
+      "name": "wb_orchestrator",
+      "partId": "session-orchestrator",
+      "description": "会话编排控制工具：支持单槽原地热替换（recycle，保留隔离工作树与未提交改动并换新会话续跑）与查看编排快照（status）。",
+      "roles": [
+        "coordinator"
+      ],
+      "parameters": {
+        "action": {
+          "type": "string",
+          "description": "操作类型：recycle | status",
+          "required": true
+        },
+        "ticketId": {
+          "type": "string",
+          "description": "目标工单 ID（recycle 时定位对应槽位会话）。"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "目标会话 ID（recycle 时直接指定被替换会话）。"
+        },
+        "roleId": {
+          "type": "string",
+          "description": "目标角色 ID（recycle 时按角色查找活跃会话，禁止指定 coordinator）。"
+        },
+        "reason": {
+          "type": "string",
+          "description": "热替换原因或断点交接备注（recycle 时写入新会话首条续跑提示）。"
         }
       }
     },

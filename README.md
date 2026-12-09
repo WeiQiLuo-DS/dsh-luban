@@ -155,7 +155,8 @@ wb_ticket  action: "quick"
 
 1. **一键热装入**：打开右下角工作台面板 → **「📱 手机遥控」** → 点击 **「🧩 一键装入无线移动伴侣扩展零件」**（或手动复制 `examples/parts/mobile-companion.mjs` 到 `~/.dsh/workbench-v2/parts/mobile-companion.mjs`）。
 2. **免重启长出完整能力**：`dropin-parts` 热加载后，工作台免改内核自动长出 **`:8952` 局域网/热点无线网关**（`GET /remote/ping`、`POST /remote/mobile/poll`、`POST /remote/mobile/result`）、开放式 **`wb_mobile`** 工具，以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**（`wb_submit` 后免 QA 审核直接结单）。
-3. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址填进 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand` 通过 `wb_mobile` 指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
+3. **📡 `:8953` + UDP `:8954` 免防火墙反向伴侣协议（双模共存）**：当电脑侧 Windows 防火墙拦住手机入站访问 `:8952` 时，可直接在「📱 手机遥控」点 **「🔍 扫描局域网手机」**（或输入 `<phone-ip>:8953` 点直连配对），由工作台主动通过 **UDP `:8954` 广播发现**、调用 **`POST /api/workbench-v2/remote/mobile/{discover,pair}`**，并反向轮询/直连手机伴侣端 **`/companion/{ping,pair,exec,outbox,inbox}`**，与原有 `:8952` 入站网关双模并存；热重载期间 `:8952` 通过全局 `LOCK_KEY` 平滑释放旧监听后再接管，消除 `EADDRINUSE` 端口抢占报错。
+4. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址（或使用免防火墙 `:8953` 直连）接入 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand` 通过 `wb_mobile` 指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
 
 ### 6. 💬 人类↔任意角色 & 跨角色双向协作对话通道
 
@@ -164,6 +165,14 @@ wb_ticket  action: "quick"
 - **点击即聊（`💬 双向对话` 气泡小窗）**：点击 `🕸️ 编队星图` 中的任意角色节点（`🧭 主控编排`、`🛠️ Worker`、`🔍 黑盒 QA`）、在场战术光标或看板工单，即可打开 **`💬 双向对话`** 气泡窗，底层直连 `POST /api/workbench-v2/dialogue` 与 `GET /api/workbench-v2/dialogue`。
 - **跨角色定向寻址与自动唤醒（`wb_sync`）**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 定向寻址，并可附带 `ticketId`、`urgent`、`needDecision` 与 `options` 参数。目标代理空闲时自动通过 `driver.send` 唤醒并把回复自动捕获回传至气泡；忙碌时温和退避走 `<sync-pulse>` 尾部送达（传 `urgent: true` 可立即插话唤醒）。
 - **4 轮防乒乓熔断与裁决直推**：跨代理连续自动协商内置 **4 轮熔断器**（达上限自动暂停唤醒并交回主控/人类接管）；带 `needDecision: true` 的求助消息会自动登记进 `questions.json` 待裁决问题，一旦人类或主控完成 `resolve_question` 拍板，结论会立即推回等待中的原工单 Worker。
+
+### 7. 🧭 透明动作表盘 · 确定性终态回执 · 单槽位保留现场重拉
+
+不给长耗时工具加粗暴超时断头台，而是把“真在干活还是已经停转”透明照进星图与气泡窗，并在卡死时完整保住半成品代码原地换将：
+
+- **透明动作表盘（`sessionActivity` / `session.activity` SSE）**：编队星图与角色气泡顶部实时展示当前工具与已耗时长（**`🛠️ activeTool · elapsed`**，如 `🛠️ python_exec · 1m12s`）；若执行代理轮次已停但未调用 `wb_submit` 交卷且无未决裁决问题，立即亮起琥珀警示 **`⏸️ 已停轮次·未交单`**。
+- **确定性终态回执（零超时误杀）**：Worker 失败时通过 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实唤醒主控；回合结束由 `checkWorkerUnsubmittedIdle` 核对 4 项确定性事实（无活跃工具且宿主 `turnState !== "running"`、工单仍在 `in-progress`、无未决裁决问题、非谷价暂停），精准判别静默停滞并唤醒主控，绝不误杀长耗时慢任务。
+- **单槽位保留现场重拉（`🔄 重拉工位`）**：点星图 / 气泡窗 / 浮窗上的 **「🔄 重拉工位」**，或调用 **`POST /api/workbench-v2/sessions/recycle`** / **`wb_orchestrator(action="recycle")`**，即可安全中止卡住的 Worker/QA 会话、完整保留隔离 Worktree 目录与未提交改动，并把 `git status` / `diff --stat` 摘要注入新会话原地从断点续跑（禁止对 `coordinator` 主控使用）。
 
 ## 三、跨端与远程互联：自由跨模型配队
 
@@ -192,7 +201,7 @@ node scripts/wb.mjs doctor                       # 宿主 7 大焊点体检
 ### ③ 手机远程遥控（极简核心网关 + `mobile-companion.mjs` 无线伴侣生态）
 
 - **极简核心远程网关（`remote-commander`）**：内置 `POST /api/workbench-v2/remote/command`、`GET /remote/state`、`remote.notify`（SSE / 可选 HMAC Webhook）、免插件网页 `GET /api/workbench-v2/remote/ui` 与 `wb_remote(action:"guide")`（对接 `dsh-im`）；对着未绑定主控的新工程发远程需求时自动拉起主控会话并转达。
-- **热插拔无线伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：把随仓提供的标准单文件零件复制进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，免改内核即刻长出 `:8952` 局域网/热点 HTTP 网关（`GET /remote/ping`、`POST /remote/mobile/{poll,result}`）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色，可与 **`ShellMind`** 等移动伴侣客户端即插即用互联。
+- **热插拔无线伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：把随仓提供的标准单文件零件复制进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，免改内核即刻长出 `:8952` 局域网/热点 HTTP 网关（`GET /remote/ping`、`POST /remote/mobile/{poll,result}`）、**`:8953` + UDP `:8954` 免防火墙主动发现与双向反连协议**（`POST /remote/mobile/{discover,pair}` 对接 `/companion/{ping,pair,exec,outbox,inbox}`，与 `:8952` 双模并存且支持热重载平滑移交）、`wb_mobile` 工具与 `skipQa: true` 的 `worker.errand` 外勤角色，可与 **`ShellMind`** 等移动伴侣客户端即插即用互联。
 
 ## 四、16 个零耦合零件
 

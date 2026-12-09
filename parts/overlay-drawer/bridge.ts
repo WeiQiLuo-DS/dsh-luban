@@ -78,7 +78,7 @@ const ALL_SSE_EVENTS = [
   "offpeak.updated",
   "role.updated",
   "client.reload",
-  "reload.status", "reload.recovered", "remote.updated", "remote.notify", "mobile.updated", "coordinator.reincarnated",
+  "reload.status", "reload.recovered", "remote.updated", "remote.notify", "mobile.updated", "coordinator.reincarnated", "session.activity",
 ];
 
 const apiScript = (html: string): string => {

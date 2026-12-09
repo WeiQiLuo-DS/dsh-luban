@@ -1,0 +1,514 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { PartDefinition } from "../../core/contracts.ts";
+import { createKernel } from "../../core/kernel.ts";
+import { remoteCommanderPart } from "../../parts/remote-commander/index.ts";
+import { createDialogueRouteHandler } from "../../parts/session-orchestrator/dialogue-route.ts";
+import mobileCompanionRaw from "./mobile-companion.mjs";
+
+const mobileCompanionPart: PartDefinition = {
+  id: mobileCompanionRaw.id,
+  name: mobileCompanionRaw.name,
+  summary: mobileCompanionRaw.summary,
+  requires: [],
+  provides: [],
+  standalone: true,
+  async mount(chassis, env) {
+    await mobileCompanionRaw.mount(chassis, env);
+  },
+};
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+function makeTemp(prefix = "wb-mobile-companion-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 4000, stepMs = 25): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+}
+
+interface MockPhoneServer {
+  host: string;
+  port: number;
+  pairedCalls: Array<Record<string, unknown>>;
+  execCalls: Array<Record<string, unknown>>;
+  inboxItems: Array<Record<string, unknown>>;
+  setOutbox: (items: Array<{ reqId: string; payload: Record<string, unknown> }>) => void;
+  setExecHandler: (fn: (body: Record<string, unknown>) => Record<string, unknown>) => void;
+  setPairingCode: (code: string) => void;
+  close: () => Promise<void>;
+}
+
+async function startMockPhoneCompanion(expectedToken: string, opts: { pairingCode?: string; paired?: boolean } = {}): Promise<MockPhoneServer> {
+  let requiredPairingCode = opts.pairingCode ?? "";
+  let isPaired = opts.paired ?? false;
+  let outboxQueue: Array<{ reqId: string; payload: Record<string, unknown> }> = [];
+  const pairedCalls: Array<Record<string, unknown>> = [];
+  const execCalls: Array<Record<string, unknown>> = [];
+  const inboxItems: Array<Record<string, unknown>> = [];
+  let execHandler = (body: Record<string, unknown>): Record<string, unknown> => ({
+    ok: true,
+    actionId: body.actionId,
+    guardState: "normal",
+    echoOp: body.op,
+  });
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const auth = String(req.headers.authorization || "");
+
+    const send = (status: number, data: unknown) => {
+      res.statusCode = status;
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.end(JSON.stringify(data));
+    };
+
+    if (req.method === "GET" && url.pathname === "/companion/ping") {
+      send(200, {
+        ok: true,
+        service: "shellmind-mobile",
+        contractVersion: 2,
+        deviceId: "mock-phone-01",
+        deviceName: "ShellMind Test Phone",
+        capabilities: ["bg_open", "bg_snapshot", "bg_act_batch"],
+        virtualDisplayReady: true,
+        paired: isPaired,
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/companion/pair") {
+      pairedCalls.push(body);
+      if (requiredPairingCode && String(body.pairingCode || "") !== requiredPairingCode) {
+        send(403, { ok: false, error: "配对码错误" });
+        return;
+      }
+      isPaired = true;
+      send(200, { ok: true, paired: true });
+      return;
+    }
+
+    if (auth !== `Bearer ${expectedToken}`) {
+      send(401, { ok: false, error: "Unauthorized" });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/companion/exec") {
+      execCalls.push(body);
+      send(200, execHandler(body));
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/companion/outbox") {
+      const batch = outboxQueue.splice(0, outboxQueue.length);
+      send(200, { ok: true, requests: batch });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/companion/inbox") {
+      inboxItems.push(body);
+      send(200, { ok: true });
+      return;
+    }
+
+    send(404, { ok: false, error: "Not found" });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address() as { port: number };
+  const close = async () => {
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    });
+  };
+  cleanups.push(close);
+
+  return {
+    host: `127.0.0.1:${addr.port}`,
+    port: addr.port,
+    pairedCalls,
+    execCalls,
+    inboxItems,
+    setOutbox(items) { outboxQueue = [...items]; },
+    setExecHandler(fn) { execHandler = fn; },
+    setPairingCode(code) { requiredPairingCode = code; },
+    close,
+  };
+}
+
+async function reserveFreePort(): Promise<number> {
+  const srv = http.createServer();
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const port = (srv.address() as { port: number }).port;
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+  return port;
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    await Promise.resolve(fn()).catch(() => {});
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    for (let i = 0; i < 4; i += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+  }
+});
+
+describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", () => {
+  it("pairs via POST /remote/mobile/pair, persists companionHost, and updates online + outbound state", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const token = "tok_test_pair_123456";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const phone = await startMockPhoneCompanion(token, { pairingCode: "8848" });
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const contrib = kernel.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib?.() as { lanPort: number }).lanPort;
+    expect(lanPort).toBeGreaterThan(0);
+
+    // Wrong pairing code returns 403 JSON error with Chinese explanation
+    const badRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: phone.host, pairingCode: "0000" }),
+    });
+    expect(badRes.status).toBe(403);
+    const badJson = (await badRes.json()) as { ok: boolean; error: string };
+    expect(badJson.ok).toBe(false);
+    expect(badJson.error).toContain("配对码");
+
+    // Correct pairing code succeeds and persists companionHost
+    const pairRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: phone.host, pairingCode: "8848" }),
+    });
+    expect(pairRes.status).toBe(200);
+    const pairJson = (await pairRes.json()) as {
+      ok: boolean;
+      device: { online: boolean; deviceId: string; transport: string; paired: boolean };
+      outbound: { active: boolean; companionUrl: string; paired: boolean; virtualDisplayReady: boolean };
+    };
+    expect(pairJson.ok).toBe(true);
+    expect(pairJson.device.online).toBe(true);
+    expect(pairJson.device.deviceId).toBe("mock-phone-01");
+    expect(pairJson.device.transport).toBe("outbound-8953");
+    expect(pairJson.outbound).toMatchObject({
+      active: true,
+      companionUrl: `http://${phone.host}`,
+      paired: true,
+      virtualDisplayReady: true,
+    });
+
+    const persisted = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+    expect(persisted.companionHost).toBe(phone.host);
+    expect(persisted.token).toBe(token);
+    expect(existsSync(join(homeDir, "remote-commander.json"))).toBe(true);
+
+    const state = contrib?.() as { mobileDevice: { online: boolean }; outbound: { active: boolean } };
+    expect(state.mobileDevice.online).toBe(true);
+    expect(state.outbound.active).toBe(true);
+
+    // Stage 1 discover finds known persisted companionHost automatically
+    phone.setPairingCode("");
+    const discRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    expect(discRes.status).toBe(200);
+    const discJson = (await discRes.json()) as { ok: boolean; found: string; stage: string };
+    expect(discJson).toMatchObject({ ok: true, found: phone.host, stage: "known" });
+  });
+
+  it("executes wb_mobile directly via POST /companion/exec and converts screenshotJpegB64 to images", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const token = "tok_test_exec_123456";
+    const phone = await startMockPhoneCompanion(token, { paired: true });
+    phone.setExecHandler((body) => ({
+      ok: true,
+      actionId: body.actionId,
+      guardState: "payment_blocked",
+      note: "direct-8953-ok",
+      screenshotJpegB64: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=",
+    }));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const out = (await kernel.handleTool(
+      "wb_mobile",
+      {
+        op: "bg_snapshot",
+        packageName: "com.example.shop",
+        ticketId: "T-007",
+        timeoutMs: 3000,
+      },
+      { role: "worker", actor: "worker.errand" },
+    )) as Record<string, unknown>;
+
+    expect(phone.execCalls).toHaveLength(1);
+    expect(phone.execCalls[0]).toMatchObject({
+      ticketId: "T-007",
+      op: "bg_snapshot",
+      params: { packageName: "com.example.shop" },
+    });
+    expect(out).toMatchObject({
+      ok: true,
+      op: "bg_snapshot",
+      guardState: "payment_blocked",
+      transport: "outbound-8953",
+      note: "direct-8953-ok",
+      images: [{ mimeType: "image/jpeg", base64: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=" }],
+    });
+
+    // When :8953 goes offline and no :8952 poller is active, wb_mobile throws descriptive error
+    await phone.close();
+    await expect(
+      kernel.handleTool("wb_mobile", { op: "bg_snapshot", timeoutMs: 1000 }, { role: "coordinator" }),
+    ).rejects.toThrow(/直连执行 bg_snapshot 失败/);
+  });
+
+  it("relays phone outbox remote commands and @coordinator /dialogue messages back to phone inbox", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const token = "tok_test_relay_123456";
+    const phone = await startMockPhoneCompanion(token, { paired: true });
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const chassis = kernel.getChassis();
+    const syncEvents: Array<Record<string, unknown>> = [];
+    chassis.on("agent.sync", (ev) => syncEvents.push(ev as Record<string, unknown>));
+    chassis.registerRoute?.(
+      "/dialogue",
+      createDialogueRouteHandler({ timeline: chassis.timeline, emit: chassis.emit }),
+    );
+
+    phone.setOutbox([
+      {
+        reqId: "req-cmd-1",
+        payload: { text: "进度", senderId: "owner-phone" },
+      },
+      {
+        reqId: "req-dlg-1",
+        payload: { target: "@coordinator", message: "请先跑单测再打包", actor: "human:phone" },
+      },
+      {
+        reqId: "req-route-1",
+        payload: { path: "/remote/state", method: "GET" },
+      },
+      {
+        reqId: "req-cmd-1", // duplicate reqId must be deduplicated
+        payload: { text: "帮助", senderId: "owner-phone" },
+      },
+    ]);
+
+    await waitFor(() => phone.inboxItems.length >= 3, 5000);
+
+    expect(phone.inboxItems).toHaveLength(3);
+    const cmdReply = phone.inboxItems.find((i) => i.reqId === "req-cmd-1")!;
+    expect(cmdReply).toMatchObject({
+      reqId: "req-cmd-1",
+      ok: true,
+      status: 200,
+    });
+    expect(typeof cmdReply.reply).toBe("string");
+    expect((cmdReply.reply as string).length).toBeGreaterThan(0);
+
+    const dlgReply = phone.inboxItems.find((i) => i.reqId === "req-dlg-1")!;
+    expect(dlgReply).toMatchObject({
+      reqId: "req-dlg-1",
+      ok: true,
+      status: 200,
+      tier: "dialogue",
+      data: { ok: true, target: "@coordinator", queued: true },
+    });
+    expect(syncEvents.some((e) => e.to === "@coordinator" && e.message === "请先跑单测再打包")).toBe(true);
+
+    const routeReply = phone.inboxItems.find((i) => i.reqId === "req-route-1")!;
+    expect(routeReply).toMatchObject({
+      reqId: "req-route-1",
+      ok: true,
+      status: 200,
+      tier: "route",
+    });
+
+    const contrib = chassis.getStateContributions?.().mobileCompanion?.() as {
+      outbound: { active: boolean; relayedCount: number };
+    };
+    expect(contrib.outbound.active).toBe(true);
+    expect(contrib.outbound.relayedCount).toBe(3);
+  });
+
+  it("falls back to :8952 poll/result queue when :8953 fails and a :8952 poller is active", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const token = "tok_test_fallback_123";
+    const phone = await startMockPhoneCompanion(token, { paired: true });
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const contrib = kernel.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib?.() as { lanPort: number }).lanPort;
+
+    // Close :8953 phone server, then register an active :8952 long-poll waiter
+    await phone.close();
+    const pollPromise = fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/poll`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ deviceId: "fallback-8952", waitMs: 3000 }),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const toolPromise = kernel.handleTool(
+      "wb_mobile",
+      { op: "bg_open", packageName: "com.example.fallback", timeoutMs: 3000 },
+      { role: "worker" },
+    );
+
+    const pollRes = await pollPromise;
+    expect(pollRes.status).toBe(200);
+    const pollJson = (await pollRes.json()) as { action?: { actionId: string; op: string } };
+    expect(pollJson.action?.op).toBe("bg_open");
+
+    const resPost = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/result`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ actionId: pollJson.action!.actionId, ok: true, note: "8952-fallback" }),
+    });
+    expect(resPost.status).toBe(200);
+    expect(await toolPromise).toMatchObject({ ok: true, op: "bg_open", note: "8952-fallback" });
+  });
+
+  it("hands off LOCK_KEY cleanly across sequential kernel mounts on the same port without EADDRINUSE", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const token = "tok_test_hot_reload";
+    const port = await reserveFreePort();
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: port }),
+      "utf8",
+    );
+
+    const k1 = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: port, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => k1.dispose());
+
+    const s1 = k1.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      lanError?: string;
+    };
+    expect(s1.lanListening).toBe(true);
+    expect(s1.lanPort).toBe(port);
+    expect(s1.lanError).toBeUndefined();
+
+    // Mount second instance on the exact same port BEFORE k1.dispose() — LOCK_KEY must yield cleanly
+    const k2 = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: port, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => k2.dispose());
+
+    const s2 = k2.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      lanError?: string;
+    };
+    expect(s2.lanListening).toBe(true);
+    expect(s2.lanPort).toBe(port);
+    expect(s2.lanError).toBeUndefined();
+
+    const pingRes = await fetch(`http://127.0.0.1:${port}/api/workbench-v2/remote/ping`);
+    expect(pingRes.status).toBe(200);
+    expect(await pingRes.json()).toMatchObject({ ok: true, lanPort: port, lanListening: true });
+
+    await k1.dispose();
+    // k1 disposal must NOT tear down k2's active server
+    const pingAfterK1Dispose = await fetch(`http://127.0.0.1:${port}/api/workbench-v2/remote/ping`);
+    expect(pingAfterK1Dispose.status).toBe(200);
+  });
+});
