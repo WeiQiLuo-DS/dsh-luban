@@ -353,6 +353,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         skipQa: Boolean(r.skipQa),
         builtin: BUILTIN_ROLES.some((builtin) => builtin.id === r.id),
       })),
+      roleToolGrants: chassis.getRoleToolGrants?.() ?? [],
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
       sessionActivity: getLiveActivity(contributed),
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
@@ -463,11 +464,28 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       });
     },
     confineAgent(agent, roleId) {
-      const resolved = resolveRole(roleId, chassis.getRoles());
-      const extraAllowedTools = resolved.id === "coordinator"
-        ? chassis.getTools().filter((t) => t.roles.includes("coordinator")).map((t) => t.name)
-        : undefined;
-      return applyRoleConfinement(agent, resolved, extraAllowedTools ? { extraAllowedTools } : undefined);
+      const allRoles = chassis.getRoles();
+      const resolved = resolveRole(roleId, allRoles);
+      const rawRole = allRoles.find((r) => r.id === resolved.id) as (RoleProvider & { builtin?: boolean }) | undefined;
+      let inheritsBuiltinAllow = (resolved as RoleProvider & { builtin?: boolean }).builtin === true;
+      if (!inheritsBuiltinAllow && rawRole?.tools?.allow === undefined) {
+        const byId = new Map(allRoles.map((r) => [r.id, r as RoleProvider & { builtin?: boolean }]));
+        const seen = new Set<string>([resolved.id]);
+        let cur = resolved.extends ? byId.get(resolved.extends) : undefined;
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          if (cur.builtin === true) {
+            inheritsBuiltinAllow = true;
+            break;
+          }
+          cur = cur.extends ? byId.get(cur.extends) : undefined;
+        }
+      }
+      return applyRoleConfinement(agent, resolved, {
+        registeredTools: chassis.getTools(),
+        roleToolGrants: chassis.getRoleToolGrants?.(),
+        inheritsBuiltinAllow,
+      });
     },
     resolveRoleForSession(sid) {
       const binding = orchestrator?.snapshot().sessions[sid];

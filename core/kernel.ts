@@ -11,6 +11,7 @@ import type {
   PartEnv,
   RegisteredRoute,
   RoleProvider,
+  RoleToolGrant,
   RouteHandler,
   TicketFinalizeHook,
   ToolResultHook,
@@ -43,6 +44,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
 
   const panels = new Map<string, PanelProvider>();
   const roles = new Map<string, RoleProvider>();
+  const roleToolGrants = new Map<string, RoleToolGrant>();
   const runtimes = new Map<string, AgentRuntimeDriver>();
   const isolations = new Map<string, IsolationDriver>();
   const knowledge = new Map<string, KnowledgeSource>();
@@ -54,6 +56,24 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   const finalizeHooks = new Set<TicketFinalizeHook>();
   const bootMemoryProviders: Array<() => Promise<string>> = [];
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  const normalizeGrant = (raw: unknown): RoleToolGrant | null => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id || !Array.isArray(rec.roles) || !Array.isArray(rec.allow)) return null;
+    const grantRoles = [...new Set(rec.roles.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+    const grantAllow = [...new Set(rec.allow.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+    if (grantRoles.length === 0) return null;
+    return { id, roles: grantRoles, allow: grantAllow };
+  };
+
+  if (Array.isArray(opts.config?.roleToolGrants)) {
+    for (const rawGrant of opts.config.roleToolGrants) {
+      const normalized = normalizeGrant(rawGrant);
+      if (normalized) roleToolGrants.set(normalized.id, normalized);
+    }
+  }
 
   signal.addEventListener("abort", () => {
     listeners.clear();
@@ -70,6 +90,14 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     unregisterPanel: (panelId) => { panels.delete(panelId); },
     registerRole: (r) => roles.set(r.id, r),
     unregisterRole: (roleId) => { roles.delete(roleId); },
+    registerRoleToolGrant: (grant) => {
+      const normalized = normalizeGrant(grant);
+      if (normalized) roleToolGrants.set(normalized.id, normalized);
+    },
+    unregisterRoleToolGrant: (grantId) => {
+      if (typeof grantId === "string" && grantId.trim()) roleToolGrants.delete(grantId.trim());
+    },
+    getRoleToolGrants: () => [...roleToolGrants.values()].map((g) => ({ ...g, roles: [...g.roles], allow: [...g.allow] })),
     registerRuntime: (d) => runtimes.set(d.id, d),
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
@@ -213,6 +241,26 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
     return { ...(hasAllow ? { allow: [...allowSet] } : {}), ...(denySet.size > 0 ? { deny: [...denySet] } : {}) };
   };
 
+  const matchesGrantPattern = (toolName: string, pattern: string): boolean => {
+    const pat = pattern.trim();
+    return Boolean(pat) && (pat === toolName || (pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1))));
+  };
+
+  const roleInheritsBuiltinAllow = (roleId: string): boolean => {
+    const direct = roles.get(roleId);
+    if (!direct) return false;
+    if ((direct as RoleProvider & { builtin?: boolean }).builtin === true) return true;
+    if (Array.isArray(direct.tools?.allow)) return false;
+    const seen = new Set<string>([direct.id]);
+    let cur = direct.extends ? roles.get(direct.extends) : undefined;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if ((cur as RoleProvider & { builtin?: boolean }).builtin === true) return true;
+      cur = cur.extends ? roles.get(cur.extends) : undefined;
+    }
+    return false;
+  };
+
   return {
     async handleTool(name, args, callCtx) {
       const tool = tools.get(name);
@@ -235,13 +283,32 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
                   ? inferActorCategory(callCtx?.actor)
                   : "");
       if (hasExplicitRole) {
-        if (tool.roles.length > 0 && (!category || !tool.roles.includes(category as "coordinator" | "worker" | "qa"))) {
+        const toolMatchesRole =
+          tool.roles.length === 0 ||
+          (Boolean(category) && tool.roles.includes(category as "coordinator" | "worker" | "qa")) ||
+          Boolean(resolved && (tool.roles as string[]).includes(resolved.id));
+        if (!toolMatchesRole) {
           throw new Error(`Tool "${name}" is not available to role "${rawRole || rawRoleId || "unbound"}"`);
         }
         if (resolved) {
           const policy = resolveEffectiveRoleTools(resolved.id);
           const isQuestionOpen = name === "wb_ticket" && (args?.action === "open_question" || args?.action === "defer");
-          if (!isQuestionOpen && (policy.deny?.includes(name) || (policy.allow && !policy.allow.includes(name)))) {
+          const inheritsBuiltin = roleInheritsBuiltinAllow(resolved.id);
+          const builtinAutoAllow =
+            inheritsBuiltin &&
+            Array.isArray(tool.roles) &&
+            (tool.roles.includes(resolved.category) || (tool.roles as string[]).includes(resolved.id)) &&
+            !(policy.deny?.includes(name));
+          const grantAllowed =
+            Array.from(roleToolGrants.values()).some(
+              (g) =>
+                (g.roles.includes(resolved.id) || g.roles.includes(resolved.category)) &&
+                g.allow.some((p) => matchesGrantPattern(name, p)),
+            ) && !(policy.deny?.includes(name));
+          if (
+            !isQuestionOpen &&
+            (policy.deny?.includes(name) || (policy.allow && !policy.allow.includes(name) && !builtinAutoAllow && !grantAllowed))
+          ) {
             throw new Error(`Tool "${name}" is confined out of role "${resolved.id}"`);
           }
         }
@@ -263,6 +330,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       tools.clear();
       panels.clear();
       roles.clear();
+      roleToolGrants.clear();
       runtimes.clear();
       isolations.clear();
       knowledge.clear();

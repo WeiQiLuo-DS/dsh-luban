@@ -14,7 +14,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/WeiQiLuo-DS/dsh-luban.git"
+    "url": "https://github.com/WeiQiLuo-HIAS/dsh-luban.git"
   },
   "main": "loader/index.js",
   "exports": {
@@ -32,6 +32,7 @@
     "core",
     "parts",
     "client",
+    "examples",
     "scripts/mcp-bridge.mjs",
     "scripts/wb.mjs",
     "scripts/doctor.mjs",

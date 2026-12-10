@@ -6,7 +6,13 @@ import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher 
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { MountedPartReport, PartDefinition, PartEnv, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
-import { parsePythonDropinHeader, runPythonDropin, seedDropinExamples, type DropinModule } from "./loader-helpers.ts";
+import {
+  parsePythonDropinHeader,
+  registerDropinGrants,
+  runPythonDropin,
+  seedDropinExamples,
+  type DropinModule,
+} from "./loader-helpers.ts";
 
 export { parsePythonDropinHeader, seedDropinExamples, type DropinModule };
 
@@ -136,6 +142,13 @@ async function loadDropinFile(
         dynamicProvides.add(`role:${role.id}`);
         disposers.push(() => chassis.unregisterRole?.(role.id));
       },
+      registerRoleToolGrant(grant) {
+        chassis.registerRoleToolGrant?.(grant);
+        if (grant?.id?.trim()) {
+          dynamicProvides.add(`grant:${grant.id.trim()}`);
+          disposers.push(() => chassis.unregisterRoleToolGrant?.(grant.id.trim()));
+        }
+      },
       registerPanel(p) {
         chassis.registerPanel(p);
         dynamicProvides.add(`panel:${p.id}`);
@@ -173,6 +186,7 @@ async function loadDropinFile(
       },
     };
     try {
+      registerDropinGrants(def.roleToolGrants, trackedChassis, dynamicProvides, disposers);
       for (const tool of tools) trackedChassis.registerTool(tool);
       if (typeof def.mount === "function") {
         const mountRet = await def.mount(trackedChassis, env);

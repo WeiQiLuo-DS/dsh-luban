@@ -1,6 +1,6 @@
 # dsh-workbench-v2 架构蓝图（第一性原理 · 局部能量最低点终版）
 
-> **最后修订**：2026-12-09（收敛回归「小模型的脚手架，大模型的省事儿通道，不限死任何东西」核心哲学）  
+> **最后修订**：2026-12-10（收敛为 16 个零耦合核心零件 + 开放自描述 MCP/伴侣协议）  
 > **定位**：面向中文开源社区的 DeepSeek Harness（DSH）多 Agent 协作工作台插件（零第三方运行时依赖，纯 Node 24 + TypeScript + `esbuild`）。  
 > **核心哲学**：**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界。内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（零前置自定义 Header 门槛）与 **3 条真底线**（禁未经人类批准杀进程、禁 Worker/QA 弹窗打扰人类、黑盒 QA 零放水），其余扩展能力一律通过 `dropin-parts` 单文件热插拔自由生长。
 
@@ -86,6 +86,9 @@ export interface WorkbenchChassis {
   // 新增自组装生命期插槽（让能力直接长在活 DSH 插件上）
   contributeState: (key: string, provider: () => unknown) => void;
   registerRoute: (suffix: string, handler: (req: any, res: any) => unknown) => void;
+  registerRoleToolGrant?: (grant: RoleToolGrant) => void;
+  unregisterRoleToolGrant?: (grantId: string) => void;
+  getRoleToolGrants?: () => RoleToolGrant[];
   onToolResult: (hook: (ctx: { sessionId: string; toolName: string; role?: string }) => string | null) => void;
   onPrepareWorker: (hook: (ctx: { ticketId: string; role: RoleProvider; mainWorkspaceDir: string }) => Promise<{ workDir: string; cleanup?: () => Promise<void>; merge?: () => Promise<{ ok: boolean; conflict?: string }> } | null>) => void;
   emit: (event: string, payload: unknown) => void;
@@ -202,11 +205,11 @@ flowchart LR
    - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx.root.get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
    - **消息与角色边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` 等系统块，只放行人类正文与工作台高价值终态回执；显式绑定工程主控时可选只读源码防主控越俎代庖。
 
-### 生态扩展：`dropin-parts` 标准单文件热插拔伴侣零件与零设卡体验
+### 生态扩展：`dropin-parts` 标准单文件热插拔伴侣零件与开放自描述协议
 
-内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im` 与开放 Webhook（支持公网及局域网/私网地址，不再做 SSRF 误拦）极简底座；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需热插拔：
+内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im`、开放 Webhook（支持公网及局域网/私网地址），并新增 **`GET /remote/skill.md`**（`?token=` / Bearer / 回环免密）、**Streamable HTTP `POST /remote/mcp`** 与桌面 UI **「📋 复制 AI 接入引导卡」** 极简自描述协议；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需或零点击热插拔：
 
-- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：通过 `dropin-parts` 热挂载**多工作区共享 `:8952` 多租户网关**（`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `coordinator` / `worker` / `qa` 全开放的 `wb_mobile` 工具**（支持 `registerPreview`）与 `skipQa: true` 的 `worker.errand` 角色，与 `ShellMind` 等移动伴侣端双向闭环（手机实拍直接推送进原型沙盘并唤醒工单）；同时内置 **`:8953` + UDP `:8954` 免防火墙反向伴侣协议**（`POST /remote/mobile/{discover,pair}` 主动探测局域网手机并反向轮询/直连 `/companion/{ping,pair,exec,outbox,inbox}`），`:8952` 监听端口通过全局 `HUB_KEY` 在热重载期间平滑移交，彻底避免 `EADDRINUSE`；`remote-commander` 原生支持 `急单：xxx`（豁免峰谷限流）、`草稿：xxx`（直落蓝图草稿本）与 `GET /remote/state?sinceSeq=<n>` 增量事件流。
+- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：支持点击安装或首次访问 `/remote/mobile/*` **零点击懒挂载**（`ensureCompanionMounted`），热挂载**多工作区共享 `:8952` 多租户网关**（`EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`、`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `builtin: true` 核心角色（`coordinator` / `worker.*` / `qa.blackbox`）动态放行的 `wb_mobile` 工具**（`registerPreview: true` 自动透传 `includeScreenshot: true`）与 `skipQa: true` 的 `worker.errand` 角色，兼容任意无线移动伴侣客户端（如 `ShellMind` 等）。同时内置 **`:8953` + UDP `:8954`（`DSH_LUBAN_FIND_HUB`）+ RFC 6762/6763 mDNS `_dsh-luban._tcp.local.` 免防火墙自动发现与反向伴侣协议**（`POST /remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`，支持 Tailscale `100.64.0.0/10`、真实子网掩码广播与 ADB `127.0.0.1:18953`；配对吸收 `/companion/manifest` 并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 透出 `companionSummary`）；`/remote/state` 暴露真实局域网 `lanMobileUiUrl`，前端内置纯 ES5 ISO 18004 SVG 二维码（`37-a-qr-svg.js`）；`remote-commander` 原生支持 `急单：xxx`（豁免峰谷限流）、`草稿：xxx`（直落蓝图草稿本）与 `GET /remote/state?sinceSeq=<n>` 增量事件流。
 - **双账本 `wb_vault`、KV Cache 零锁死与强模型慢回合通道**：`knowledge-vault` 支持 `ttlHours` 短期便签（不污染冻结 `USER.md`）、`mtime` 增量 FTS5 自动重建与按工作区隔离的 `qa.reviewed` 教训；`loader/index.js` 首轮预热竞态不再永久锁死 `""` 空缓存；`session-orchestrator` 默认并发 `maxConcurrentWorkers: 4`、`turnTimeoutMs` 与 `spawnTimeoutMs`（15s）解耦，并支持 ACP `driver.stop()` 与全宿主多工作区空闲静默重启；前端在场光标叠加 `Micro-drift` 与双向能量光束脉冲。
 - **透明动作表盘与确定性终态回执（`core/session-activity.ts` + `turn-receipt.ts` + `slot-recycle.ts`）**：
   - **`SessionActivityTracker`（`core/session-activity.ts`）**：结合工具起止钩子与宿主 `getHostSessionTurnState` 实时投影 `/state.sessionActivity` 并广播 `session.activity` SSE；当执行代理停轮却未调用 `wb_submit` 且无待裁决提问时，标出 `turnState: "idle_unsubmitted"`（星图/气泡亮起 `⏸️ 已停轮次·未交单`）。
@@ -221,26 +224,21 @@ flowchart LR
 
 ---
 
-## 八、下一阶段实机收敛路线图（每落一刀，立刻在活 DSH 真机验真）
+## 八、实机收敛现状与演进路线（16 个零耦合核心零件 + 开放热插拔底座）
 
-不再横向堆砌离线单测再拼装，严格按 **三刀垂直真机收敛** 推进：
+已完成按工程分核、自组装插槽、减法瘦身（保留 **16 个零耦合正交核心零件**）与通用 ACP/MCP 互联实机收敛，当前真机闭环状态如下：
 
-### 第 1 刀：按工程分核 + 删假世界 + 救活桌面 4 块浮窗与干预闭环
-1. **删除 `tools/ui-harness/` 假后端**，同步清理 `.gitignore` 乱码与实验运行态残留规则；
-2. **`loader/index.js` 升级为按工程分核**（`workspaceKernels` + `sessionToWorkspace` + 禁止 Worktree Worker 劫持主工程）；
-3. **`core/contracts.ts` + `overlay-drawer` 增加 `contributeState` & `registerRoute` 自组装插槽**，`blueprint-board` 自报 `tickets` / `blueprint` / `previews` 并挂安全 `/preview` 静态流；
-4. **修齐前端 4 处断链**：Overlay 挂载即连 SSE 并监听全事件、4 块浮窗真渲染磁盘数据与交互式原型预览、实时干预改走 `/tool`（同步 `steer` Worker）、补齐全部 `data-cursor-anchor` 语义锚点；
-5. **真机验收标准**：热切进运行中的 DSH Desktop，打开 4 块浮窗直接看到真实蓝图/工单/原型/事件流，点发送干预真能写入 `ticket.md`，主控调 `wb_surface` 无需先点胶囊即可弹窗且返回 `rendered: true`。
+### 第 1 阶段（已收敛）：按工程分核 + 删假世界 + 桌面 4 块浮窗与干预闭环
+1. 已删除 `tools/ui-harness/` 假后端，运行中的真实 DSH 插件（`~/.dsh/workbench-v2/runtime-endpoint.json`）即唯一开发验收真值；
+2. `loader/index.js` 按工程分核（`workspaceKernels` + `sessionToWorkspace` + 禁止 Worktree Worker 劫持主工程）；
+3. `core/contracts.ts` + `overlay-drawer` 提供 `contributeState` & `registerRoute` 自组装插槽，`blueprint-board` 自报 `tickets` / `blueprint` / `previews` 并挂纯净同源 `/preview` 沙盘；
+4. 前端停靠坞挂载即连 SSE 并监听全事件，4 块浮窗直连磁盘真值，实时干预直走 `/tool`（同步 `steer` Worker）并补齐 `data-cursor-anchor` 与半圆扇形防叠编队。
 
-### 第 2 刀：向 DSH 原生做减法瘦身 + 4 个孤岛零件真正通电
-1. **`wb_ticket` 新增 `action: "quick"`（1 步轻量快单）**；
-2. **`worktree-isolation` 经 `onPrepareWorker` 接入 `session-orchestrator`**，落地「QA 验 worktree 真产物 → 判 `pass` 后 `git merge --no-commit` 干跑防冲突 → 原子合入主仓」；
-3. **`knowledge-vault` 挂载即注册原生 `wb_vault` 工具**；
-4. **`temporal-pulse` 减掉重复报时，经 DSH 原生 `tools/post-execute` 只在有未读 `wb_sync` 时尾挂增量**；
-5. **精简至 13 个零耦合零件**：删除退役的 `session-rotation`、旧 `stream-session` 协议及防空转计数补丁，`execution-guard` 专注真实宿主审批拦截杀进程、QA 源码物理防火墙与写前真语法检查；
-6. **真机验收标准**：在真实 DSH 桌面端并发派发 2 张轻量快单，实测槽位隔离 `worktree` 零互踩、`reuseFrom` 热复用续单、QA 验真并先合后结、`wb_vault` 可查可写、`wb_sync` 跨代理按会话精准送达。
+### 第 2 阶段（已收敛）：16 个正交核心零件 + 动态权限放行 + 开放自描述跨端底座
+1. 稳定保持 **16 个零耦合核心零件**（`worktree-isolation`、`python-runtime`、`knowledge-vault`、`temporal-pulse`、`role-confinement`、`blueprint-board`、`blackbox-qa`、`session-orchestrator`、`dropin-parts`、`execution-guard`、`overlay-drawer`、`virtual-cursors`、`external-router`、`client-bridge`、`host-reloader`、`remote-commander`），非测试源码均 `<= 350` 行；
+2. `role-confinement` + `kernel` + `dropin-parts` 提供零硬编码通用 `RoleToolGrant` 授权插槽（`chassis.registerRoleToolGrant` / `DropinModule.roleToolGrants` / `config.roleToolGrants`），支持精确工具名与尾部 `*` 前缀模式（`tools.deny` 红线永远不可绕过），并对 `builtin: true` 核心角色及未自定 `tools.allow` 的继承派生角色通过 `matchingRegisteredTools` 自动放行热插拔工具（如 `wb_mobile`），同步打通 `loader/host-bridge.js`、`scripts/mcp-bridge.mjs` 与 `remote-commander/self-describe.ts`；
+3. `remote-commander` + `examples/parts/mobile-companion.mjs` 落成开放自描述跨端闭环：`GET /remote/skill.md`、Streamable HTTP `POST /remote/mcp`、「📋 复制 AI 接入引导卡」、`/remote/mobile/*` 零点击懒挂载、`:8952 -> 8955..8962 -> 0` 顺延、UDP `:8954` + mDNS `_dsh-luban._tcp.local.`、`:8953` 反向伴侣中继、`manifest` + `companionSummary`、`includeScreenshot: true` 实拍直达沙盘、`lanMobileUiUrl` 与纯 ES5 SVG 二维码（`37-a-qr-svg.js`）。
 
-### 第 3 刀：`external-router` 原地升级为通用 ACP Client 插槽（USB-C 白盒全模态直连）
-1. 将 `parts/external-router/` 从私有 `stream-json` 文本转发升级为零依赖标准 JSON-RPC 2.0 ACP Client（默认自动探测本机 `agy acp`，支持用户填任意自定义 ACP 启动命令）；
-2. 打通 `initialize` 能力协商（点亮 `image` 模态贴图）、`session/new.mcpServers` 零污染自动挂 `dsh-workbench-v2`、零后台轮询的 `acp-models.json` 模型目录、`session/update` 实时思维链与工具过程白盒流、`session/request_permission` 透传 DSH 原生审批卡片、以及 `session/cancel` 中断；
-3. **真机验收标准**：在真实 DSH 桌面端选外部 ACP 模型，实测直接贴图提问、实时看见思考与搜索调用过程、点击审批/停止生效，并一键调用 `wb_ticket(quick)` 派单给原生执行代理。
+### 第 3 阶段（已收敛）：通用 ACP Client 插槽与全宿主静默重启自愈
+1. `parts/external-router/` 为零依赖标准 JSON-RPC 2.0 ACP Client（支持 `initialize` 图像模态协商、`session/new.mcpServers` 零污染注入、`acp-models.json`、`session/update` 白盒思考/工具流、`session/request_permission` 原生审批卡片与 `driver.stop()` 中断）；
+2. `parts/host-reloader/` 支持内核/前端 `0.1s` 原地热换芯与 Windows 全宿主双空闲静默重启接回，配合 `node scripts/wb.mjs doctor` 14 项焊点自检。

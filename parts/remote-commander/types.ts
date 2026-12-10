@@ -98,7 +98,6 @@ export interface RemoteConfig {
   notify: RemoteNotifyPrefs;
   token: string;
   feishuAllowedSenders?: string[];
-  allowPrivateWebhook?: boolean;
   lanPort?: number;
   errandRoleId?: string;
   updatedAt: string;
@@ -123,7 +122,6 @@ export interface RemoteCommandInput {
   contextMode?: "life" | "engineering";
   tier?: "auto" | "l1_web" | "errand_no_qa" | "l3_main";
   escalateToMainBrain?: boolean;
-  stripL1DraftAdvice?: boolean;
   facts?: string[] | Record<string, unknown>;
   ownerQuotes?: string[];
   l1Draft?: string;

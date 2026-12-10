@@ -166,7 +166,27 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
         });
       }
       if (action === "status" || action === "snapshot") {
-        return { ok: true, ...engine.snapshot() };
+        let companionExtra: Record<string, unknown> = {};
+        try {
+          const raw = chassis.getStateContributions?.()?.mobileCompanion?.();
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            const rec = raw as Record<string, unknown>;
+            const dev = rec.mobileDevice && typeof rec.mobileDevice === "object" && !Array.isArray(rec.mobileDevice)
+              ? (rec.mobileDevice as Record<string, unknown>)
+              : undefined;
+            const companionSummary = rec.companionSummary ?? {
+              lanListening: Boolean(rec.lanListening),
+              ...(typeof rec.lanPort === "number" ? { lanPort: rec.lanPort } : {}),
+              online: Boolean(dev?.online),
+              ...(typeof dev?.deviceId === "string" ? { deviceId: dev.deviceId } : {}),
+            };
+            companionExtra = {
+              companionSummary,
+              ...(dev?.manifest !== undefined ? { mobileDevice: { manifest: dev.manifest } } : {}),
+            };
+          }
+        } catch { /* isolate optional companion slice */ }
+        return { ok: true, ...engine.snapshot(), ...companionExtra };
       }
       throw new Error(`未知的 wb_orchestrator 操作：${action}`);
     },

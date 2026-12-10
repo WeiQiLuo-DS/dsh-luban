@@ -1,7 +1,7 @@
 # dsh-luban (Luban Workbench)
 
 <p>
-  <a href="https://weiqiluo-ds.github.io/dsh-luban/"><strong>▶ Live Interactive Demo</strong></a> ·
+  <a href="https://weiqiluo-hias.github.io/dsh-luban/"><strong>▶ Live Interactive Demo</strong></a> ·
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><strong>English</strong></a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -17,7 +17,7 @@
 
 ![dsh-luban UI Preview](docs/assets/preview.png)
 
-*UI preview rendered from the real client bundle (`client/index.js`): left native chat stays unobstructed while the Right-Side Studio Dock splits Blueprint & Task Board with live neural link beams and holographic tactical cursors. Try clicking panels, the Formation Star-Map, and the About/Install modal in the **[Live Interactive Demo](https://weiqiluo-ds.github.io/dsh-luban/)**.*
+*UI preview rendered from the real client bundle (`client/index.js`): left native chat stays unobstructed while the Right-Side Studio Dock splits Blueprint & Task Board with live neural link beams and holographic tactical cursors. Try clicking panels, the Formation Star-Map, and the About/Install modal in the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-luban/)**.*
 
 ---
 
@@ -32,20 +32,20 @@ Install **[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harne
 Send this prompt to DSH or any desktop AI coding assistant (`Claude Code`, `Antigravity`, `Codex`, etc.):
 
 ```text
-Install https://github.com/WeiQiLuo-DS/dsh-luban as a DeepSeek Harness (DSH) plugin on my machine, then run node scripts/wb.mjs doctor to verify all checks pass.
+Install https://github.com/WeiQiLuo-HIAS/dsh-luban as a DeepSeek Harness (DSH) plugin on my machine, then run node scripts/wb.mjs doctor to verify all checks pass.
 ```
 
 ### Option 2: Install into Desktop or Web DSH (Zero-Build Out of the Box)
 
 Prebuilt kernel and client overlay artifacts (`dist/kernel.mjs`, `client/index.js`) ship directly in the repository:
 
-- **DSH Desktop (zero CLI, recommended)**: Open **Plugins → Add Plugin** in the DSH sidebar, paste `https://github.com/WeiQiLuo-DS/dsh-luban`, and click **Install**. *(Note: the `desktop` profile is exclusively managed by the Electron app, so avoid running `dsh plugin --profile desktop` in a terminal.)*
+- **DSH Desktop (zero CLI, recommended)**: Open **Plugins → Add Plugin** in the DSH sidebar, paste `https://github.com/WeiQiLuo-HIAS/dsh-luban`, and click **Install**. *(Note: the `desktop` profile is exclusively managed by the Electron app, so avoid running `dsh plugin --profile desktop` in a terminal.)*
 - **DSH Web / CLI**:
 
 ```bash
-dsh plugin --profile web install WeiQiLuo-DS/dsh-luban
+dsh plugin --profile web install WeiQiLuo-HIAS/dsh-luban
 # Or clone locally first:
-git clone https://github.com/WeiQiLuo-DS/dsh-luban.git
+git clone https://github.com/WeiQiLuo-HIAS/dsh-luban.git
 dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
 ```
 
@@ -53,7 +53,7 @@ dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
 
 ### Preview the UI First
 
-- **Live Online Demo (desktop & mobile friendly)**: Visit **[https://weiqiluo-ds.github.io/dsh-luban/](https://weiqiluo-ds.github.io/dsh-luban/)** (loads the repository's real `client/index.js`, includes interactive dock split, Formation Star-Map, ticket mini-windows, and an **About & Install** guide).
+- **Live Online Demo (desktop & mobile friendly)**: Visit **[https://weiqiluo-hias.github.io/dsh-luban/](https://weiqiluo-hias.github.io/dsh-luban/)** (loads the repository's real `client/index.js`, includes interactive dock split, Formation Star-Map, ticket mini-windows, and an **About & Install** guide).
 - **Early static concept sandbox**: [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) is an earlier floating-window prototype — **clone or download the repository first and double-click it locally in a browser** (clicking it on GitHub displays raw HTML source).
 
 ---
@@ -103,15 +103,17 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
 - **`♻️ Coordinator Reincarnation`**: When long sessions get heavy, trigger **Coordinator Reincarnation** from Settings, chat/mobile (`主控转生`), or `node scripts/wb.mjs reincarnate` to spin up a fresh coordinator automatically hydrated from `.workbench/` disk truth.
 - **QA Dream Context & `wb_vault` Dual-Ledger Memory**: `wb_vault` pairs a long-term ledger (`USER.md` / `wiki` / workspace-scoped `journal.jsonl` lessons with `mtime`-based incremental SQLite FTS5 auto-reindex) with transient project scratch notes (`ttlHours` / `scope: "transient"`) that expire automatically without polluting frozen `USER.md`. First-turn memory warmup race never permanently locks `""` into session prompt cache, keeping Prompt KV Cache prefixes intact.
 
-### 4. Remote Control, Cross-Client Cockpit & Drop-In Companion Tutorial (`mobile-companion.mjs`)
-- **Cross-model lineup via ACP & dynamic MCP discovery**: Plug local CLI models (`agy acp --stdio`, etc.) directly into Coordinator or Black-Box QA dropdowns via zero-dependency JSON-RPC 2.0 over stdio (`external-router`), paired with cost-effective DeepSeek workers. `scripts/mcp-bridge.mjs` reads `state.tools` & `state.roles` dynamically from `/state` to expose custom roles and hot-swapped `.workbench/parts/*` tools on the fly.
+### 4. Remote Control, Self-Describing MCP & Drop-In Companion Tutorial (`mobile-companion.mjs`)
+- **Cross-model lineup via ACP & dynamic MCP / built-in role conformance**: Plug local CLI models (`agy acp --stdio`, etc.) directly into Coordinator or Black-Box QA dropdowns via zero-dependency JSON-RPC 2.0 over stdio (`external-router`), paired with cost-effective DeepSeek workers. `scripts/mcp-bridge.mjs` reads `state.tools` & `state.roles` dynamically from `/state`, while `builtin: true` core roles (`coordinator`, `worker.*`, `qa.blackbox`) automatically allow matching drop-in tools (such as `wb_mobile`) without hardcoded host lists.
+- **Self-describing `GET /remote/skill.md`, Streamable HTTP `POST /remote/mcp` & AI Bootstrap Card**: Any desktop or mobile AI client can fetch `GET /remote/skill.md` (`?token=` / `Bearer` / loopback) and invoke tools over Streamable HTTP `POST /remote/mcp`, or click **「📋 复制 AI 接入引导卡」** in the Remote Commander UI to copy endpoints, Bearer header, and companion capabilities in one click.
 - **External client bridge (`wb_bridge`)**: Drop a ~15-line doorbell `SKILL.md` into Antigravity, Claude Code, Codex, or OpenCode (`client-bridge`) so external brains drive DSH seamlessly.
 - **Drop-In Companion Ecosystem Tutorial ([`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs))**:
-  1. **One-click hot install**: Open bottom-right **「📱 手机遥控」** and click **「🧩 一键装入无线移动伴侣扩展零件」** (or copy `examples/parts/mobile-companion.mjs` into `~/.dsh/workbench-v2/parts/` or `.workbench/parts/`).
-  2. **Multi-workspace `:8952` Hub & open `wb_mobile`**: `dropin-parts` hot-mounts the **multi-workspace shared `:8952` multi-tenant Hub** (`GET /remote/ping` with `workspaceCount`, `POST /remote/mobile/{poll,result,artifact}`), **`wb_mobile` opened to `["coordinator", "worker", "qa"]`** (with `registerPreview`), and **`skipQa: true` `worker.errand`** (auto-completing on `wb_submit`).
-  3. **Cross-device closed loop (`POST /remote/mobile/artifact`, `急单：`, `草稿：`, `?sinceSeq=`)**: Phone photos/screenshots sent via `POST /remote/mobile/artifact` or `wb_mobile(registerPreview: true)` go straight into the same-origin Prototype Sandbox and wake tickets; remote commands support `急单：` (bypasses peak gate), `草稿：` (writes directly to Blueprint Scratchpad), and `GET /remote/state?sinceSeq=<n>`.
-  4. **📡 `:8953` + UDP `:8954` Firewall-Free Reverse Protocol & `:8952` Auto-Fallback**: If `:8952` hits `EADDRINUSE`, the Hub automatically falls back through `8955..8962 -> 0` and reports `lanFallbackFrom`; UDP `:8954` desktop hub responder answers `DSH_LUBAN_FIND_HUB` with active `lanPort` & `urls`. `POST /remote/mobile/discover` returns a unified `{ found, phoneHost, pairError, devices }` contract supporting **Tailscale `100.64.0.0/10`**, real-netmask broadcast, **ADB loopback auto-discovery** (`127.0.0.1:18953`), and **DHCP IP self-healing**.
-  5. **📱 Zero-Dependency ES5 SVG QR Code (`37-a-qr-svg.js`) & `lanMobileUiUrl`**: `/remote/state` exposes `lanMobileUiUrl` (real LAN `/remote/ui`, never `127.0.0.1`), and the client renders pure ES5 ISO 18004 SVG QR codes for instant phone scanning into **ShellMind** or the mobile web UI.
+  1. **Zero-click lazy activation / one-click hot install**: Click **「🧩 一键装入无线移动伴侣扩展零件」** inside **「📱 手机遥控」**, or simply hit any `/remote/mobile/*` route to trigger zero-click lazy seeding and hot-mount (or copy `examples/parts/mobile-companion.mjs` into `~/.dsh/workbench-v2/parts/` or `.workbench/parts/`).
+  2. **Multi-workspace `:8952` Hub, `manifest` ingestion & open `wb_mobile`**: `dropin-parts` hot-mounts the **multi-workspace shared `:8952` multi-tenant Hub** (`GET /remote/ping` with `workspaceCount`, `POST /remote/mobile/{poll,result,artifact}`), **`wb_mobile` opened to `@coordinator` / `@worker.*` / `@qa.blackbox`**, and **`skipQa: true` `worker.errand`**. Pairing ingests `/companion/manifest` (`ops` / `savedRecipes` / `recentApps`) and surfaces `companionSummary` in `/state`, `wb_remote(guide)`, and `wb_orchestrator(status)`.
+  3. **Cross-device closed loop (`includeScreenshot: true`, `POST /remote/mobile/artifact`, `急单：`, `草稿：`, `?sinceSeq=`)**: Calling `wb_mobile` with `registerPreview: true` automatically forwards `includeScreenshot: true` so phone photos/screenshots land straight in the same-origin Prototype Sandbox and wake tickets; remote commands support `急单：` (bypasses peak gate), `草稿：` (writes directly to Blueprint Scratchpad), and `GET /remote/state?sinceSeq=<n>`.
+  4. **📡 `:8953` + UDP `:8954` + mDNS `_dsh-luban._tcp.local.` Discovery & `:8952` Auto-Fallback**: If `:8952` hits `EADDRINUSE`, the Hub automatically falls back through `8955..8962 -> 0` and reports `lanFallbackFrom`; UDP `:8954` answers `DSH_LUBAN_FIND_HUB` alongside RFC 6762/6763 **mDNS `_dsh-luban._tcp.local.`** queries. `POST /remote/mobile/discover` returns a unified `{ found, phoneHost, pairError, devices }` contract supporting **Tailscale `100.64.0.0/10`**, real-netmask broadcast, **ADB loopback auto-discovery** (`127.0.0.1:18953`), and **DHCP IP self-healing**.
+  5. **📱 Zero-Dependency ES5 SVG QR Code (`37-a-qr-svg.js`) & `lanMobileUiUrl`**: `/remote/state` exposes `lanMobileUiUrl` (real LAN `/remote/ui`, never `127.0.0.1`), and the client renders pure ES5 ISO 18004 SVG QR codes for instant phone scanning into compatible mobile companions (such as **ShellMind**) or the built-in mobile web UI.
+  - **Third-Party Domain Plugin Socket (`RoleToolGrant` + `/preview`)**: External domain plugins can declare exact tool names or prefix `*` grants via `DropinModule.roleToolGrants`, `chassis.registerRoleToolGrant`, or `config.roleToolGrants` to wire new tools into role confinement and the same-origin `/preview` sandbox with zero kernel hardcoding (while `tools.deny` red lines remain unbypassable). See [ChemSmith](https://github.com/WeiQiLuo-HIAS/chemsmith) as an external scientific plugin example.
 
 ### 5. 💬 Bidirectional Human ↔ Any-Role & Inter-Role Dialogue
 - **Click-to-Chat `💬 双向对话` Bubbles**: Click any **Formation Star-Map** role node (`🧭 主控编排`, `🛠️ Worker`, `🔍 黑盒 QA`), holographic tactical cursor, or Kanban ticket to open a live **`💬 双向对话`** chat bubble window backed by `POST /api/workbench-v2/dialogue` & `GET /api/workbench-v2/dialogue`.
@@ -166,7 +168,7 @@ Only needed if modifying plugin source (Node.js ≥ 24):
 ```bash
 cd dsh-luban
 npm install
-npm run verify     # tsc --noEmit + check:parts + vitest run (26 suites / 342 tests) + esbuild bundle
+npm run verify     # tsc --noEmit + check:parts + vitest run (29 suites / 394 tests) + esbuild bundle
 node scripts/wb.mjs doctor
 ```
 
@@ -188,7 +190,7 @@ dsh-luban/                       # package / DSH plugin ID: dsh-workbench-v2
 ## FAQ
 
 - **Q: Why do I only see text/code when opening the GitHub URL on my phone?**  
-  **A:** GitHub repository pages host source code and documentation rather than a live web app. Open the **[Live Interactive Demo](https://weiqiluo-ds.github.io/dsh-luban/)** to explore the UI directly in desktop or mobile browsers.
+  **A:** GitHub repository pages host source code and documentation rather than a live web app. Open the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-luban/)** to explore the UI directly in desktop or mobile browsers.
 - **Q: Can I install this into the official mobile DeepSeek App or `chat.deepseek.com`?**  
   **A:** **No.** Neither the mobile DeepSeek App nor the public web chat supports plugins or local filesystem access. `dsh-luban` installs inside desktop **[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness)**.
 - **Q: Can I manage tasks from my phone after installing it on my PC?**  

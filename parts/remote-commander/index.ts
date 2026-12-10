@@ -7,11 +7,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { PartDefinition, PartEnv, ToolParamSpec, WorkbenchChassis } from "../../core/contracts.ts";
 import { bindChatToSession, discoverImChannels, RemoteDispatcher } from "./delivery.ts";
+import { ensureCompanionMounted, registerLazyMobilePrefix } from "./companion-lazy.ts";
 import { bindMilestoneNotifications } from "./events.ts";
 import { FeishuIntakeManager } from "./feishu-intake.ts";
 import { formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { buildPublicState, executeRemoteCommand, readBoardSnapshot, registerRemoteRoutes, type RouterDeps } from "./router.ts";
+import { registerSelfDescribeRoutes } from "./self-describe.ts";
 import { RemoteConfigStore, setWorkspacePaused } from "./store.ts";
 import type { DshImLike } from "./types.ts";
 
@@ -26,6 +28,8 @@ export * from "./events.ts";
 export * from "./guide.ts";
 export * from "./router.ts";
 export * from "./mobile-ui.ts";
+export * from "./companion-lazy.ts";
+export * from "./self-describe.ts";
 
 const PANEL_ID = "remote-commander";
 const PARAMETERS: Record<string, ToolParamSpec> = {
@@ -82,6 +86,10 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/ui",
     "route:/remote/guide",
     "route:/remote/seed-adapter",
+    "route:/remote/skill.md",
+    "route:/remote/mcp",
+    "route:/remote/mobile",
+    "route:/remote/companion/install",
     "event:remote.notify",
   ],
   standalone: true,
@@ -167,6 +175,8 @@ export const remoteCommanderPart: PartDefinition = {
     };
 
     registerRemoteRoutes(routerDeps);
+    registerLazyMobilePrefix(routerDeps);
+    registerSelfDescribeRoutes(routerDeps);
     chassis.contributeState?.("remoteCommander", () => buildPublicState(routerDeps));
 
     chassis.registerPanel({
@@ -211,12 +221,16 @@ export const remoteCommanderPart: PartDefinition = {
       execute: async (args, callCtx) => {
         const action = typeof args.action === "string" ? args.action.trim() : "status";
         if (action === "guide") {
-          return { ok: true, ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir }) };
+          const getMobileSlice = () => chassis.getStateContributions?.()?.mobileCompanion?.() as Record<string, unknown> | undefined;
+          return { ok: true, ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir, getMobileSlice }) };
         }
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
           const targetDir = args.scope === "workspace" ? join(env.workspaceDir, ".workbench", "parts") : join(env.homeDir, "parts");
+          if (template === "companion") {
+            return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
+          }
           return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true, pkgRoot }) };
         }
         if (action === "discover") return { ok: true, ...(await discoverImChannels(getDshIm)) };

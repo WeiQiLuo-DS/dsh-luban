@@ -404,4 +404,63 @@ describe("dropin-parts", () => {
       await kernel.dispose();
     }
   });
+
+  it("registers RoleToolGrants declared by DropinModule on mount and unregisters them on hot-unload", async () => {
+    const ws = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    mkdirSync(slotDir, { recursive: true });
+    const dropinFile = join(slotDir, "grant-plugin.mjs");
+    writeFileSync(
+      dropinFile,
+      `export default {
+        id: "grant-plugin",
+        name: "RoleToolGrant 测试插件",
+        roleToolGrants: [
+          { id: "demo-coord-grant", roles: ["coordinator"], allow: ["mcp__demo__*"] },
+        ],
+        mount(chassis) {
+          chassis.registerRole({
+            id: "coordinator.strict_demo",
+            category: "coordinator",
+            name: "Strict Demo",
+            icon: "🧪",
+            color: "#3b82f6",
+            promptInjection: "demo",
+            tools: { allow: ["wb_plan"] },
+            runtime: { isolation: "none" },
+            rules: [],
+            qaHint: "demo",
+          });
+          chassis.registerTool({
+            name: "mcp__demo__ping",
+            description: "Demo ping",
+            roles: ["coordinator"],
+            parameters: {},
+            async execute() { return { ok: true }; },
+          });
+        },
+      };\n`,
+      "utf8",
+    );
+
+    const kernel = await createKernel({ workspaceDir: ws, homeDir: ws, parts: [dropinPartsPart] });
+    try {
+      const chassis = kernel.getChassis();
+      const reg = getDropinRegistry(chassis)!;
+      const report = reg.list().find((r) => r.id === "grant-plugin")!;
+      expect(report.provides).toContain("grant:demo-coord-grant");
+      expect(chassis.getRoleToolGrants?.()).toEqual([
+        { id: "demo-coord-grant", roles: ["coordinator"], allow: ["mcp__demo__*"] },
+      ]);
+      await expect(
+        kernel.handleTool("mcp__demo__ping", {}, { role: "coordinator.strict_demo" }),
+      ).resolves.toEqual({ ok: true });
+
+      rmSync(dropinFile);
+      await reg.rescan();
+      expect(chassis.getRoleToolGrants?.()).toEqual([]);
+    } finally {
+      await kernel.dispose();
+    }
+  });
 });

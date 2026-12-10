@@ -925,3 +925,213 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
     }
   });
 });
+
+describe("remote-commander · lazy companion mount, /remote/skill.md, /remote/mcp & orchestrator summary", () => {
+  async function invokePrefixRoute(
+    routes: Array<{ suffix: string; kind?: string; handler: (ctx: any) => unknown }>,
+    pathname: string,
+    req: Record<string, unknown>,
+    query = "",
+  ) {
+    const fullPath = `/api/workbench-v2${pathname}`;
+    const hit = routes.find((r) => r.kind !== "prefix" && r.suffix === pathname)
+      ?? routes.find((r) => r.kind === "prefix" && (pathname === r.suffix || pathname.startsWith(`${r.suffix}/`)));
+    if (!hit) throw new Error(`Route not found: ${pathname}`);
+    const rec = makeRecorder();
+    await hit.handler({ req, res: rec.res, url: new URL(`http://127.0.0.1:4321${fullPath}${query}`) });
+    let json: any = null;
+    try { json = rec.out.body ? JSON.parse(rec.out.body) : null; } catch { json = null; }
+    return { status: rec.out.statusCode, headers: rec.out.headers, text: rec.out.body, json };
+  }
+
+  it("lazily seeds and hot-mounts mobile-companion on /remote/mobile/* after auth, respects disabled parts, and deduplicates concurrent mounts", async () => {
+    const workspaceDir = makeTemp("wb-lazy-ws-");
+    const homeDir = makeTemp("wb-lazy-home-");
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      config: { autoConfigureMcp: false, disableLanServer: true, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    const chassis = kernel.getChassis();
+    const routes = () => chassis.getRoutes?.() ?? [];
+    try {
+      expect(chassis.getTools().some((t) => t.name === "wb_mobile")).toBe(false);
+
+      // Auth gate runs BEFORE lazy mounting
+      const unauth = await invokePrefixRoute(routes(), "/remote/mobile/discover", {
+        method: "POST",
+        headers: { host: "192.168.1.9:4321" },
+        socket: { remoteAddress: "192.168.1.88" },
+        body: {},
+      });
+      expect(unauth.status).toBe(401);
+      expect(existsSync(join(homeDir, "parts", "mobile-companion.mjs"))).toBe(false);
+
+      // Concurrent authenticated /remote/mobile/* calls mount once and delegate in the same request
+      const [r1, r2] = await Promise.all([
+        invokePrefixRoute(routes(), "/remote/mobile/discover", {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321" },
+          socket: { remoteAddress: "127.0.0.1" },
+          body: {},
+        }),
+        invokePrefixRoute(routes(), "/remote/mobile/discover", {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321" },
+          socket: { remoteAddress: "127.0.0.1" },
+          body: {},
+        }),
+      ]);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(existsSync(join(homeDir, "parts", "mobile-companion.mjs"))).toBe(true);
+      expect(chassis.getTools().some((t) => t.name === "wb_mobile")).toBe(true);
+
+      // Disabled mobile-companion must not be re-enabled by lazy prefix
+      const disabledWs = makeTemp("wb-lazy-dis-ws-");
+      const disabledHome = makeTemp("wb-lazy-dis-home-");
+      const disabledKernel = await bootKernel({
+        workspaceDir: disabledWs,
+        homeDir: disabledHome,
+        disabledParts: ["mobile-companion"],
+        config: { autoConfigureMcp: false, disableLanServer: true, disableLanDiscovery: true, disableOutboundLoop: true },
+      });
+      try {
+        const dropin = (disabledKernel.getChassis() as unknown as Record<symbol, { list: () => Array<{ id: string; status: string }> }>)[
+          Symbol.for("dsh-workbench-v2.dropin-parts")
+        ];
+        mkdirSync(join(disabledHome, "parts"), { recursive: true });
+        writeFileSync(join(disabledHome, "parts", "mobile-companion.mjs"), "export default { id: 'mobile-companion', name: 'x', summary: 'x', mount() {} };", "utf8");
+        await (dropin as unknown as { rescan: () => Promise<void> }).rescan();
+        expect(dropin.list().find((p) => p.id === "mobile-companion")?.status).toBe("disabled");
+        const blocked = await invokePrefixRoute(disabledKernel.getChassis().getRoutes?.() ?? [], "/remote/mobile/discover", {
+          method: "POST",
+          headers: { host: "127.0.0.1:4321" },
+          socket: { remoteAddress: "127.0.0.1" },
+          body: {},
+        });
+        expect(blocked.status).toBe(404);
+        expect(blocked.json.error).toContain("disabled");
+      } finally {
+        await disabledKernel.dispose();
+      }
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("serves GET /remote/skill.md, Streamable HTTP POST /remote/mcp, vendor-neutral guide, and orchestrator companionSummary", async () => {
+    const workspaceDir = makeTemp("wb-mcp-ws-");
+    const homeDir = makeTemp("wb-mcp-home-");
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      config: { autoConfigureMcp: false },
+    });
+    const chassis = kernel.getChassis();
+    const routes = () => chassis.getRoutes?.() ?? [];
+    try {
+      chassis.contributeState?.("mobileCompanion", () => ({
+        lanListening: true,
+        lanPort: 8952,
+        candidateUrls: ["http://192.168.50.10:8952/api/workbench-v2/remote"],
+        mobileDevice: {
+          online: true,
+          deviceId: "phone-1",
+          manifest: {
+            name: "Wireless Mobile Companion",
+            summary: "UI snapshot and recipe runner",
+            ops: ["bg_snapshot", "bg_tap"],
+            savedRecipes: ["check_price"],
+            recentApps: ["com.example.shop"],
+            skillPath: "/companion/skill.md",
+            mcpPath: "/companion/mcp",
+          },
+        },
+      }));
+      chassis.registerTool({
+        name: "wb_mobile",
+        description: "Mobile companion tool",
+        roles: ["coordinator", "worker", "qa"],
+        parameters: { op: { type: "string", description: "operation", required: true } },
+        execute: async (args) => ({
+          ok: true,
+          op: args.op,
+          images: [{ mimeType: "image/png", base64: "iVBORw0KGgo=" }],
+        }),
+      });
+
+      const tokRes = await invokeRoute(routes(), "/remote/token", {
+        method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" }, body: { action: "reveal" },
+      });
+      const token = String(tokRes.json.token);
+
+      // GET /remote/skill.md with ?token=
+      const skillRes = await invokePrefixRoute(routes(), "/remote/skill.md", {
+        method: "GET", headers: { host: "192.168.50.10:4321" }, socket: { remoteAddress: "192.168.50.99" },
+      }, `?token=${token}`);
+      expect(skillRes.status).toBe(200);
+      expect(skillRes.headers["content-type"]).toContain("text/markdown");
+      expect(skillRes.text).toContain("POST http://192.168.50.10:4321/api/workbench-v2/remote/mcp");
+      expect(skillRes.text).toContain("Wireless Mobile Companion");
+      expect(skillRes.text).toContain("check_price");
+      expect(skillRes.text).toContain("com.example.shop");
+      expect(skillRes.text).toContain("worker.errand");
+      const vendorToken = new RegExp(`Shell${"Mind"}`, "i");
+      expect(skillRes.text).not.toMatch(vendorToken);
+
+      // GET /remote/mcp -> 405 Allow: POST, OPTIONS
+      const mcpGet = await invokePrefixRoute(routes(), "/remote/mcp", {
+        method: "GET", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" },
+      });
+      expect(mcpGet.status).toBe(405);
+      expect(mcpGet.headers.allow).toBe("POST, OPTIONS");
+
+      // notifications/initialized -> 202 empty
+      const notif = await invokePrefixRoute(routes(), "/remote/mcp", {
+        method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" },
+        body: { jsonrpc: "2.0", method: "notifications/initialized" },
+      });
+      expect(notif.status).toBe(202);
+      expect(notif.text).toBe("");
+
+      // tools/list?role=qa.blackbox excludes wb_ticket and includes wb_mobile
+      const qaList = await invokePrefixRoute(routes(), "/remote/mcp", {
+        method: "POST", headers: { host: "192.168.50.10:4321", authorization: `Bearer ${token}` }, socket: { remoteAddress: "192.168.50.99" },
+        body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      }, "?role=qa.blackbox");
+      expect(qaList.status).toBe(200);
+      const qaToolNames = qaList.json.result.tools.map((t: { name: string }) => t.name);
+      expect(qaToolNames).toContain("wb_review");
+      expect(qaToolNames).toContain("wb_mobile");
+      expect(qaToolNames).not.toContain("wb_ticket");
+
+      // tools/call converts images to MCP image content blocks
+      const callRes = await invokePrefixRoute(routes(), "/remote/mcp", {
+        method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" },
+        body: { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wb_mobile", arguments: { op: "bg_snapshot" } } },
+      });
+      expect(callRes.status).toBe(200);
+      expect(callRes.json.result.content[0].type).toBe("text");
+      expect(callRes.json.result.content[0].text).toContain("imagesMeta");
+      expect(callRes.json.result.content[1]).toEqual({ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" });
+
+      // Guide is vendor-neutral and surfaces companion manifest; orchestrator status surfaces companionSummary
+      const guideRes = (await kernel.handleTool("wb_remote", { action: "guide" }, { role: "coordinator" })) as {
+        markdown: string;
+        companionSummary?: Record<string, unknown>;
+      };
+      expect(guideRes.markdown).not.toMatch(new RegExp(`Shell${"Mind"}`, "i"));
+      expect(guideRes.companionSummary).toMatchObject({ lanListening: true, lanPort: 8952, online: true });
+
+      const orchStatus = (await kernel.handleTool("wb_orchestrator", { action: "status" }, { role: "coordinator" })) as {
+        companionSummary?: Record<string, unknown>;
+        mobileDevice?: { manifest?: Record<string, unknown> };
+      };
+      expect(orchStatus.companionSummary).toMatchObject({ lanListening: true, lanPort: 8952, online: true });
+      expect(orchStatus.mobileDevice?.manifest).toMatchObject({ name: "Wireless Mobile Companion" });
+    } finally {
+      await kernel.dispose();
+    }
+  });
+});

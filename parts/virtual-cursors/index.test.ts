@@ -3857,4 +3857,85 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       expect(decodeAndVerifyQr(qrApi.encodeQrMatrix(vec))).toBe(vec);
     }
   });
+
+  it("reveals token and copies vendor-neutral AI bootstrap card with manifest summary", async () => {
+    const copied: string[] = [];
+    let tokenRevealCalls = 0;
+    const mounted = mountOverlay({
+      locationOrigin: "http://127.0.0.1:8080",
+      clipboard: {
+        writeText: async (txt: string) => {
+          copied.push(txt);
+        },
+      },
+      fetchImpl: async (url) => {
+        if (url.includes("/remote/token")) {
+          tokenRevealCalls += 1;
+          return { ok: true, json: async () => ({ ok: true, token: "tok_ai_bootstrap_999" }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            panels: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }],
+            parts: [],
+            remoteCommander: { enabled: true, mobileUiUrl: "/api/workbench-v2/remote/ui" },
+            mobileCompanion: {
+              lanPort: 8952,
+              lanListening: true,
+              candidateUrls: ["http://192.168.1.55:8952/api/workbench-v2/remote"],
+              outbound: { active: true, paired: true, companionUrl: "http://192.168.1.45:8953" },
+              mobileDevice: {
+                online: true,
+                deviceName: "Pocket Droid",
+                companionUrl: "http://192.168.1.45:8953",
+                manifest: {
+                  name: "Pocket Droid Pro",
+                  summary: "Background screen runner",
+                  skillPath: "/companion/skill.md",
+                  mcpPath: "/companion/mcp",
+                  savedRecipes: ["r1", "r2"],
+                  ops: ["bg_open", "bg_search", "bg_snapshot"],
+                },
+              },
+            },
+          }),
+        };
+      },
+    });
+    const { internals, tree } = mounted;
+    internals.loadState();
+    await new Promise((r) => setTimeout(r, 0));
+    internals.openPanel("remote-commander", { pinned: true });
+
+    // Manifest summary renders inside companion outbound controls
+    const manifestEl = find(tree(), (n) => n.props?.["data-companion-manifest"] === "true");
+    expect(manifestEl).toBeDefined();
+    expect(textOf(manifestEl)).toContain("Pocket Droid Pro");
+    expect(textOf(manifestEl)).toContain("Background screen runner");
+    expect(textOf(manifestEl)).toContain("配方 2 · 操作 3");
+
+    // Clicking "📋 复制 AI 接入引导卡" reveals token and copies clean Markdown card
+    const aiCardBtn = find(tree(), (n) => n.props?.["data-remote-ai-card"] === "true");
+    expect(aiCardBtn).toBeDefined();
+    expect(textOf(aiCardBtn)).toContain("📋 复制 AI 接入引导卡");
+    (aiCardBtn!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(tokenRevealCalls).toBe(1);
+    expect(internals.store.get().toast?.text).toBe("已复制 AI 接入引导卡");
+    const card = copied.at(-1) || "";
+    expect(card).toContain("http://192.168.1.55:8952/api/workbench-v2/remote/skill.md?token=tok_ai_bootstrap_999");
+    expect(card).toContain("http://192.168.1.55:8952/api/workbench-v2/remote/mcp");
+    expect(card).toContain("Bearer tok_ai_bootstrap_999");
+    expect(card).toContain("~/.dsh/workbench-v2/runtime-endpoint.json");
+    expect(card).toContain("http://192.168.1.45:8953/companion/skill.md");
+    expect(card).toContain("http://192.168.1.45:8953/companion/mcp");
+    const forbiddenPattern = new RegExp("\\.gemini|\\.claude|[A-Z]:\\\\Users\\\\|" + ["Shell", "Mind"].join(""), "i");
+    expect(card).not.toMatch(forbiddenPattern);
+
+    // Second click reuses cached remoteRevealedToken without hitting /remote/token again
+    (find(tree(), (n) => n.props?.["data-remote-ai-card"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(tokenRevealCalls).toBe(1);
+  });
 });

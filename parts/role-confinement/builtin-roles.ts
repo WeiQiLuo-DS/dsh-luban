@@ -1,9 +1,12 @@
 /** Built-in workbench role hierarchy: coordinator, dev worker, research worker, blackbox QA. */
 import type { RoleProvider } from "../../core/contracts.ts";
 
-export const BUILTIN_ROLES: RoleProvider[] = [
+export type BuiltinRoleProvider = RoleProvider & { builtin?: boolean };
+
+export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
   {
     id: "coordinator",
+    builtin: true,
     category: "coordinator",
     name: "主控编排",
     icon: "🧭",
@@ -55,6 +58,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
   },
   {
     id: "worker.dev",
+    builtin: true,
     category: "worker",
     name: "开发执行",
     icon: "💻",
@@ -62,7 +66,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
     promptInjection:
       "你在隔离的 git worktree 中独立完成单个工单，提交 wb_submit 前先跑完 preCheck（typecheck 与测试）并确保通过；遇阻塞请通过 wb_sync 上报主控。",
     tools: {
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role", "wb_mobile"],
+      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "cordis", isolation: "git-worktree", preCheck: ["npm run typecheck", "npm run test"] },
@@ -76,6 +80,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
   },
   {
     id: "worker.research",
+    builtin: true,
     category: "worker",
     name: "研究分析",
     icon: "🔬",
@@ -84,7 +89,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
       "你通过常驻 Python 运行时（wb_python）进行数据分析与科研计算，产出可复现的结果与使用说明，完成后调 wb_submit 交卷；遇阻塞通过 wb_sync 上报主控。",
     tools: {
       allow: ["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"],
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role", "wb_mobile"],
+      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
       pythonRuntime: true,
     },
     knowledgeMounts: ["rag:local", "data:workspace-readonly", "workbench:lessons"],
@@ -99,6 +104,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
   },
   {
     id: "qa.blackbox",
+    builtin: true,
     category: "qa",
     name: "黑盒验收",
     icon: "🔍",
@@ -120,6 +126,7 @@ export const BUILTIN_ROLES: RoleProvider[] = [
         "read_file",
         "read_image",
       ],
+      deny: ["wb_ticket"],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:preview", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },

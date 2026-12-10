@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { ToolParamSpec, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+import type { RoleToolGrant, ToolParamSpec, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 
 export interface DropinModule {
   id: string;
@@ -13,6 +13,7 @@ export interface DropinModule {
   summary?: string;
   tool?: WorkbenchToolDef;
   tools?: WorkbenchToolDef[];
+  roleToolGrants?: RoleToolGrant[];
   mount?: (
     chassis: WorkbenchChassis,
     env: unknown,
@@ -172,6 +173,34 @@ function spawnPythonWithStdin(
     });
     child.stdin.end(stdinText, "utf8");
   });
+}
+
+/** Register validated RoleToolGrants declared by a drop-in module on trackedChassis. */
+export function registerDropinGrants(
+  grants: unknown,
+  chassis: WorkbenchChassis,
+  dynamicProvides?: Set<string>,
+  disposers?: Array<() => void>,
+): void {
+  if (!Array.isArray(grants)) return;
+  for (const raw of grants) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rec = raw as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const roles = Array.isArray(rec.roles)
+      ? rec.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0).map((r) => r.trim())
+      : [];
+    const allow = Array.isArray(rec.allow)
+      ? rec.allow.filter((a): a is string => typeof a === "string" && a.trim().length > 0).map((a) => a.trim())
+      : [];
+    if (!id || roles.length === 0) continue;
+    const clean: RoleToolGrant = { id, roles, allow };
+    chassis.registerRoleToolGrant?.(clean);
+    dynamicProvides?.add(`grant:${id}`);
+    if (!chassis.registerRoleToolGrant && disposers) {
+      disposers.push(() => chassis.unregisterRoleToolGrant?.(id));
+    }
+  }
 }
 
 /** Execute a drop-in Python tool passing args & callCtx via stdin (safe for >64 KiB payloads). */

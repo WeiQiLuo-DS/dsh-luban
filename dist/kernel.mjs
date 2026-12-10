@@ -130,6 +130,7 @@ async function createKernel(opts) {
   );
   const panels = /* @__PURE__ */ new Map();
   const roles = /* @__PURE__ */ new Map();
+  const roleToolGrants = /* @__PURE__ */ new Map();
   const runtimes = /* @__PURE__ */ new Map();
   const isolations = /* @__PURE__ */ new Map();
   const knowledge = /* @__PURE__ */ new Map();
@@ -141,6 +142,22 @@ async function createKernel(opts) {
   const finalizeHooks = /* @__PURE__ */ new Set();
   const bootMemoryProviders = [];
   const listeners = /* @__PURE__ */ new Map();
+  const normalizeGrant = (raw2) => {
+    if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) return null;
+    const rec = raw2;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id || !Array.isArray(rec.roles) || !Array.isArray(rec.allow)) return null;
+    const grantRoles = [...new Set(rec.roles.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+    const grantAllow = [...new Set(rec.allow.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+    if (grantRoles.length === 0) return null;
+    return { id, roles: grantRoles, allow: grantAllow };
+  };
+  if (Array.isArray(opts.config?.roleToolGrants)) {
+    for (const rawGrant of opts.config.roleToolGrants) {
+      const normalized = normalizeGrant(rawGrant);
+      if (normalized) roleToolGrants.set(normalized.id, normalized);
+    }
+  }
   signal.addEventListener("abort", () => {
     listeners.clear();
     toolResultHooks.clear();
@@ -159,6 +176,14 @@ async function createKernel(opts) {
     unregisterRole: (roleId) => {
       roles.delete(roleId);
     },
+    registerRoleToolGrant: (grant) => {
+      const normalized = normalizeGrant(grant);
+      if (normalized) roleToolGrants.set(normalized.id, normalized);
+    },
+    unregisterRoleToolGrant: (grantId) => {
+      if (typeof grantId === "string" && grantId.trim()) roleToolGrants.delete(grantId.trim());
+    },
+    getRoleToolGrants: () => [...roleToolGrants.values()].map((g) => ({ ...g, roles: [...g.roles], allow: [...g.allow] })),
     registerRuntime: (d) => runtimes.set(d.id, d),
     registerIsolation: (d) => isolations.set(d.id, d),
     registerKnowledge: (k) => knowledge.set(k.id, k),
@@ -302,6 +327,24 @@ async function createKernel(opts) {
     }
     return { ...hasAllow ? { allow: [...allowSet] } : {}, ...denySet.size > 0 ? { deny: [...denySet] } : {} };
   };
+  const matchesGrantPattern3 = (toolName, pattern) => {
+    const pat = pattern.trim();
+    return Boolean(pat) && (pat === toolName || pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1)));
+  };
+  const roleInheritsBuiltinAllow = (roleId) => {
+    const direct = roles.get(roleId);
+    if (!direct) return false;
+    if (direct.builtin === true) return true;
+    if (Array.isArray(direct.tools?.allow)) return false;
+    const seen = /* @__PURE__ */ new Set([direct.id]);
+    let cur = direct.extends ? roles.get(direct.extends) : void 0;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.builtin === true) return true;
+      cur = cur.extends ? roles.get(cur.extends) : void 0;
+    }
+    return false;
+  };
   return {
     async handleTool(name, args, callCtx) {
       const tool = tools.get(name);
@@ -312,13 +355,19 @@ async function createKernel(opts) {
       const resolved = roles.get(rawRoleId || rawRole);
       const category = resolved?.category ?? (rawRole === "coordinator" || rawRole === "worker" || rawRole === "qa" ? rawRole : rawRole.startsWith("worker.") ? "worker" : rawRole.startsWith("qa.") ? "qa" : rawRole.startsWith("coordinator.") ? "coordinator" : !hasExplicitRole ? inferActorCategory(callCtx?.actor) : "");
       if (hasExplicitRole) {
-        if (tool.roles.length > 0 && (!category || !tool.roles.includes(category))) {
+        const toolMatchesRole = tool.roles.length === 0 || Boolean(category) && tool.roles.includes(category) || Boolean(resolved && tool.roles.includes(resolved.id));
+        if (!toolMatchesRole) {
           throw new Error(`Tool "${name}" is not available to role "${rawRole || rawRoleId || "unbound"}"`);
         }
         if (resolved) {
           const policy = resolveEffectiveRoleTools(resolved.id);
           const isQuestionOpen = name === "wb_ticket" && (args?.action === "open_question" || args?.action === "defer");
-          if (!isQuestionOpen && (policy.deny?.includes(name) || policy.allow && !policy.allow.includes(name))) {
+          const inheritsBuiltin = roleInheritsBuiltinAllow(resolved.id);
+          const builtinAutoAllow = inheritsBuiltin && Array.isArray(tool.roles) && (tool.roles.includes(resolved.category) || tool.roles.includes(resolved.id)) && !policy.deny?.includes(name);
+          const grantAllowed = Array.from(roleToolGrants.values()).some(
+            (g) => (g.roles.includes(resolved.id) || g.roles.includes(resolved.category)) && g.allow.some((p) => matchesGrantPattern3(name, p))
+          ) && !policy.deny?.includes(name);
+          if (!isQuestionOpen && (policy.deny?.includes(name) || policy.allow && !policy.allow.includes(name) && !builtinAutoAllow && !grantAllowed)) {
             throw new Error(`Tool "${name}" is confined out of role "${resolved.id}"`);
           }
         }
@@ -340,6 +389,7 @@ async function createKernel(opts) {
       tools.clear();
       panels.clear();
       roles.clear();
+      roleToolGrants.clear();
       runtimes.clear();
       isolations.clear();
       knowledge.clear();
@@ -2604,6 +2654,7 @@ import { join as join12 } from "node:path";
 var BUILTIN_ROLES = [
   {
     id: "coordinator",
+    builtin: true,
     category: "coordinator",
     name: "\u4E3B\u63A7\u7F16\u6392",
     icon: "\u{1F9ED}",
@@ -2654,13 +2705,14 @@ var BUILTIN_ROLES = [
   },
   {
     id: "worker.dev",
+    builtin: true,
     category: "worker",
     name: "\u5F00\u53D1\u6267\u884C",
     icon: "\u{1F4BB}",
     color: "#7c3aed",
     promptInjection: "\u4F60\u5728\u9694\u79BB\u7684 git worktree \u4E2D\u72EC\u7ACB\u5B8C\u6210\u5355\u4E2A\u5DE5\u5355\uFF0C\u63D0\u4EA4 wb_submit \u524D\u5148\u8DD1\u5B8C preCheck\uFF08typecheck \u4E0E\u6D4B\u8BD5\uFF09\u5E76\u786E\u4FDD\u901A\u8FC7\uFF1B\u9047\u963B\u585E\u8BF7\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002",
     tools: {
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role", "wb_mobile"]
+      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"]
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "cordis", isolation: "git-worktree", preCheck: ["npm run typecheck", "npm run test"] },
@@ -2674,6 +2726,7 @@ var BUILTIN_ROLES = [
   },
   {
     id: "worker.research",
+    builtin: true,
     category: "worker",
     name: "\u7814\u7A76\u5206\u6790",
     icon: "\u{1F52C}",
@@ -2681,7 +2734,7 @@ var BUILTIN_ROLES = [
     promptInjection: "\u4F60\u901A\u8FC7\u5E38\u9A7B Python \u8FD0\u884C\u65F6\uFF08wb_python\uFF09\u8FDB\u884C\u6570\u636E\u5206\u6790\u4E0E\u79D1\u7814\u8BA1\u7B97\uFF0C\u4EA7\u51FA\u53EF\u590D\u73B0\u7684\u7ED3\u679C\u4E0E\u4F7F\u7528\u8BF4\u660E\uFF0C\u5B8C\u6210\u540E\u8C03 wb_submit \u4EA4\u5377\uFF1B\u9047\u963B\u585E\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002",
     tools: {
       allow: ["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"],
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role", "wb_mobile"],
+      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
       pythonRuntime: true
     },
     knowledgeMounts: ["rag:local", "data:workspace-readonly", "workbench:lessons"],
@@ -2696,6 +2749,7 @@ var BUILTIN_ROLES = [
   },
   {
     id: "qa.blackbox",
+    builtin: true,
     category: "qa",
     name: "\u9ED1\u76D2\u9A8C\u6536",
     icon: "\u{1F50D}",
@@ -2715,7 +2769,8 @@ var BUILTIN_ROLES = [
         "read",
         "read_file",
         "read_image"
-      ]
+      ],
+      deny: ["wb_ticket"]
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:preview", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },
@@ -2956,6 +3011,8 @@ function mergeRoles(parent, child) {
     rules: uniq2([...parent?.rules ?? [], ...child.rules]),
     qaHint: child.qaHint
   };
+  const childBuiltin = child.builtin;
+  if (childBuiltin !== void 0) result.builtin = childBuiltin;
   if (child.extends) result.extends = child.extends;
   const skipQa = child.skipQa ?? parent?.skipQa;
   if (skipQa !== void 0) result.skipQa = skipQa;
@@ -3047,6 +3104,43 @@ function readRestrictable(tools, scope) {
     return [];
   }
 }
+function matchingRegisteredTools(role, registeredTools) {
+  if (!registeredTools) return [];
+  const deny = new Set(uniq2(role.tools.deny ?? []));
+  const out = [];
+  for (const tool of registeredTools) {
+    const name = typeof tool?.name === "string" ? tool.name.trim() : "";
+    if (!name || deny.has(name) || !Array.isArray(tool.roles)) continue;
+    if (tool.roles.includes(role.id) || tool.roles.includes(role.category)) out.push(name);
+  }
+  return uniq2(out);
+}
+function matchesGrantPattern(toolName, pattern) {
+  const pat = pattern.trim();
+  return Boolean(pat) && (pat === toolName || pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1)));
+}
+function matchingRoleToolGrants(role, grants, candidateNames) {
+  if (!grants) return [];
+  const deny = new Set(uniq2(role.tools.deny ?? []));
+  const candidates = candidateNames ? uniq2(candidateNames) : void 0;
+  const out = [];
+  for (const grant of grants) {
+    const grantRoles = Array.isArray(grant?.roles) ? uniq2(grant.roles) : [];
+    if (!grantRoles.includes(role.id) && !grantRoles.includes(role.category)) continue;
+    for (const rawPattern of grant.allow ?? []) {
+      const pat = typeof rawPattern === "string" ? rawPattern.trim() : "";
+      if (!pat) continue;
+      if (candidates) {
+        for (const name of candidates) {
+          if (!deny.has(name) && matchesGrantPattern(name, pat)) out.push(name);
+        }
+      } else if (!pat.endsWith("*") && !deny.has(pat)) {
+        out.push(pat);
+      }
+    }
+  }
+  return uniq2(out);
+}
 function applyRoleConfinement(agentLike, role, opts) {
   const tools = agentLike.ctx?.tools;
   const requestedDeny = uniq2(role.tools.deny ?? []);
@@ -3056,7 +3150,9 @@ function applyRoleConfinement(agentLike, role, opts) {
   if (restrictable.length === 0) return { applied: false, denied: [], skipped: requestedDeny };
   const known = new Set(restrictable);
   const skipped = requestedDeny.filter((name) => !known.has(name));
-  const mergedAllow = role.tools.allow === void 0 ? void 0 : uniq2([...role.tools.allow, ...opts?.extraAllowedTools ?? []]);
+  const autoAllowed = (role.builtin === true || opts?.inheritsBuiltinAllow === true) && opts?.registeredTools ? matchingRegisteredTools(role, opts.registeredTools) : [];
+  const grantedAllowed = matchingRoleToolGrants(role, opts?.roleToolGrants, restrictable);
+  const mergedAllow = role.tools.allow === void 0 ? void 0 : uniq2([...role.tools.allow, ...opts?.extraAllowedTools ?? [], ...autoAllowed, ...grantedAllowed]);
   const allow = mergedAllow === void 0 ? void 0 : new Set(mergedAllow);
   const deny = new Set(requestedDeny);
   const finalDeny = restrictable.filter((name) => deny.has(name) || allow !== void 0 && !allow.has(name));
@@ -9160,7 +9256,26 @@ var mount = (chassis, env) => {
         });
       }
       if (action === "status" || action === "snapshot") {
-        return { ok: true, ...engine.snapshot() };
+        let companionExtra = {};
+        try {
+          const raw2 = chassis.getStateContributions?.()?.mobileCompanion?.();
+          if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) {
+            const rec = raw2;
+            const dev = rec.mobileDevice && typeof rec.mobileDevice === "object" && !Array.isArray(rec.mobileDevice) ? rec.mobileDevice : void 0;
+            const companionSummary = rec.companionSummary ?? {
+              lanListening: Boolean(rec.lanListening),
+              ...typeof rec.lanPort === "number" ? { lanPort: rec.lanPort } : {},
+              online: Boolean(dev?.online),
+              ...typeof dev?.deviceId === "string" ? { deviceId: dev.deviceId } : {}
+            };
+            companionExtra = {
+              companionSummary,
+              ...dev?.manifest !== void 0 ? { mobileDevice: { manifest: dev.manifest } } : {}
+            };
+          }
+        } catch {
+        }
+        return { ok: true, ...engine.snapshot(), ...companionExtra };
       }
       throw new Error(`\u672A\u77E5\u7684 wb_orchestrator \u64CD\u4F5C\uFF1A${action}`);
     }
@@ -9418,6 +9533,23 @@ function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
     child.stdin.end(stdinText, "utf8");
   });
 }
+function registerDropinGrants(grants, chassis, dynamicProvides, disposers) {
+  if (!Array.isArray(grants)) return;
+  for (const raw2 of grants) {
+    if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) continue;
+    const rec = raw2;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const roles = Array.isArray(rec.roles) ? rec.roles.filter((r) => typeof r === "string" && r.trim().length > 0).map((r) => r.trim()) : [];
+    const allow = Array.isArray(rec.allow) ? rec.allow.filter((a) => typeof a === "string" && a.trim().length > 0).map((a) => a.trim()) : [];
+    if (!id || roles.length === 0) continue;
+    const clean2 = { id, roles, allow };
+    chassis.registerRoleToolGrant?.(clean2);
+    dynamicProvides?.add(`grant:${id}`);
+    if (!chassis.registerRoleToolGrant && disposers) {
+      disposers.push(() => chassis.unregisterRoleToolGrant?.(id));
+    }
+  }
+}
 async function runPythonDropin(filePath, funcName, args, callCtx, pythonBin, timeoutMs) {
   const payload = JSON.stringify({ args, ctx: callCtx });
   const candidates = pythonBin ? [pythonBin] : process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
@@ -9572,6 +9704,13 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
         dynamicProvides.add(`role:${role.id}`);
         disposers.push(() => chassis.unregisterRole?.(role.id));
       },
+      registerRoleToolGrant(grant) {
+        chassis.registerRoleToolGrant?.(grant);
+        if (grant?.id?.trim()) {
+          dynamicProvides.add(`grant:${grant.id.trim()}`);
+          disposers.push(() => chassis.unregisterRoleToolGrant?.(grant.id.trim()));
+        }
+      },
       registerPanel(p) {
         chassis.registerPanel(p);
         dynamicProvides.add(`panel:${p.id}`);
@@ -9612,6 +9751,7 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
       }
     };
     try {
+      registerDropinGrants(def.roleToolGrants, trackedChassis, dynamicProvides, disposers);
       for (const tool of tools) trackedChassis.registerTool(tool);
       if (typeof def.mount === "function") {
         const mountRet = await def.mount(trackedChassis, env);
@@ -12819,10 +12959,10 @@ function buildSections(ctx) {
       title: "\u8DE8\u7AEF\u5916\u63A5\u4E0E\u624B\u673A\u9065\u63A7\u600E\u4E48\u4E00\u952E\u95ED\u73AF",
       summary: `\u5728\u5916\u90E8 AI \u5BA2\u6237\u7AEF\u6216\u624B\u673A\u7AEF\u4E5F\u80FD\u9065\u63A7\u672C\u5DE5\u4F5C\u53F0\uFF1A\u8DE8\u7AEF\u89E6\u624B\u53EA\u5199 15 \u884C\u4F11\u7720\u95E8\u94C3\uFF0C\u624B\u673A\u9065\u63A7\u63D0\u4F9B\u6781\u7B80\u6838\u5FC3\u7F51\u5173\u4E0E\u4F34\u4FA3\u751F\u6001\u3002\u5DF2\u63A5\u5165\uFF1A${oneLine(linked)}\uFF1B\u5DF2\u68C0\u6D4B\u5F85\u63A5\u5165\uFF1A${oneLine(detected)}\u3002`,
       steps: [
-        "\u5916\u90E8\u684C\u9762\u5BA2\u6237\u7AEF\uFF1A\u5728\u300C\u8DE8\u7AEF\u5927\u8111\u89E6\u624B\u300D\u70B9\u300C\u4E00\u952E\u63A5\u5165\u300D\uFF0C\u6216\u8C03 `wb_bridge action=link targetId=claude-code`\uFF1B\u5199\u5165\u53D7\u7BA1 SKILL.md + scripts/wb.mjs \u526F\u672C\u3002",
-        `\u53BB\u5916\u90E8\u5BA2\u6237\u7AEF\u7C98\u8D34\u5524\u9192\u53E3\u4EE4\uFF1A\u300C${WAKE_PROMPT}\u300D\uFF1B\`scripts/mcp-bridge.mjs\` \u4F1A\u4ECE \`/state\` \u52A8\u6001\u540C\u6B65\u5168\u90E8\u5185\u7F6E\u53CA\u70ED\u63D2\u62D4\u5DE5\u5177/\u89D2\u8272\u3002`,
-        '\u624B\u673A\u7AEF\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF1A\u6253\u5F00\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u6216\u8C03 `wb_remote(action="guide")`\uFF0C\u652F\u6301\u81EA\u5E26\u624B\u673A\u7F51\u9875 `/remote/ui`\uFF08`lanMobileUiUrl` \u8FD4\u56DE\u771F\u5B9E\u5C40\u57DF\u7F51\u5730\u5740 + \u96F6\u4F9D\u8D56\u7EAF ES5 SVG \u4E8C\u7EF4\u7801 `37-a-qr-svg.js` \u626B\u7801\u76F4\u8FDE\uFF09\u3001`GET /remote/state?sinceSeq=<n>` \u589E\u91CF\u62C9\u53D6\u3001`\u6025\u5355\uFF1Axxx` \u8C41\u514D\u5CF0\u8C37\u9650\u6D41\u76F4\u6D3E\u3001`\u8349\u7A3F\uFF1Axxx` \u76F4\u843D\u84DD\u56FE\u8349\u7A3F\u672C\u3001\u5C40\u57DF\u7F51/\u79C1\u7F51 Webhook\u3001`dsh-im` \u4EE5\u53CA\u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u3002',
-        "\u8DE8\u7AEF\u5B9E\u62CD\u56DE\u4F20\u95ED\u73AF\uFF1A`wb_mobile`\uFF08\u5BF9 `coordinator` / `worker` / `qa` \u5F00\u653E\uFF0C\u652F\u6301 `registerPreview`\uFF09\u4E0E `POST /remote/mobile/artifact` \u53EF\u628A\u624B\u673A\u7AEF\u622A\u56FE/\u5B9E\u62CD\u56FE\u76F4\u63A5\u843D\u76D8\u6CE8\u518C\u5230\u539F\u578B\u6C99\u76D8\u5E76\u5524\u9192\u5173\u8054\u5DE5\u5355\u3002",
+        "\u5916\u90E8\u684C\u9762\u5BA2\u6237\u7AEF\uFF1A\u5728\u300C\u8DE8\u7AEF\u5927\u8111\u89E6\u624B\u300D\u70B9\u300C\u4E00\u952E\u63A5\u5165\u300D\uFF0C\u6216\u8C03 `wb_bridge action=link targetId=claude-code`\uFF1B\u5199\u5165\u53D7\u7BA1 SKILL.md + scripts/wb.mjs \u526F\u672C\uFF1B\u4E5F\u53EF\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F4CB} \u590D\u5236 AI \u63A5\u5165\u5F15\u5BFC\u5361\u300D\u76F4\u63A5\u590D\u5236 `/remote/skill.md` \u4E0E Streamable HTTP MCP \u5165\u53E3\u3002",
+        `\u53BB\u5916\u90E8\u5BA2\u6237\u7AEF\u7C98\u8D34\u5524\u9192\u53E3\u4EE4\uFF1A\u300C${WAKE_PROMPT}\u300D\uFF1B\`scripts/mcp-bridge.mjs\` \u4ECE \`/state\` \u52A8\u6001\u540C\u6B65\u5DE5\u5177/\u89D2\u8272\uFF0C\u8FDC\u7A0B AI \u4EA6\u53EF\u76F4\u8FDE \`GET ${ctx.apiBase}/remote/skill.md\`\uFF08\`?token=\` / Bearer / \u56DE\u73AF\u514D\u5BC6\uFF09\u4E0E Streamable HTTP \`POST ${ctx.apiBase}/remote/mcp\`\u3002`,
+        '\u624B\u673A\u7AEF\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF1A\u6253\u5F00\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u6216\u8C03 `wb_remote(action="guide")`\uFF0C\u652F\u6301\u81EA\u5E26\u624B\u673A\u7F51\u9875 `/remote/ui`\uFF08`lanMobileUiUrl` + \u7EAF ES5 SVG \u4E8C\u7EF4\u7801 `37-a-qr-svg.js`\uFF09\u3001`GET /remote/state?sinceSeq=<n>`\u3001`\u6025\u5355\uFF1Axxx`\u3001`\u8349\u7A3F\uFF1Axxx`\u3001\u5C40\u57DF\u7F51 Webhook\u3001`dsh-im` \u4E0E\u4F34\u4FA3 `manifest` + `companionSummary` \u900F\u51FA\u3002',
+        "\u8DE8\u7AEF\u5B9E\u62CD\u56DE\u4F20\u95ED\u73AF\uFF1A`wb_mobile`\uFF08\u5BF9 `coordinator` / `worker` / `qa` \u5F00\u653E\uFF0C`registerPreview: true` \u65F6\u81EA\u52A8\u900F\u4F20 `includeScreenshot: true`\uFF09\u4E0E `POST /remote/mobile/artifact` \u53EF\u628A\u624B\u673A\u5B9E\u62CD\u56FE\u76F4\u63A5\u843D\u76D8\u6CE8\u518C\u5230\u539F\u578B\u6C99\u76D8\u5E76\u5524\u9192\u5DE5\u5355\u3002",
         `\u6D3B\u8BF4\u660E\u4E66\u968F\u65F6\u53EF\u53D6\uFF1AGET ${ctx.apiBase}/manual \u6216 \`wb_bridge action=manual\`\uFF08\u672C\u5730\u56DE\u73AF\u4E00\u884C curl \u76F4\u8C03\uFF0C\u65E0\u9700\u591A\u4F59\u81EA\u5B9A\u4E49\u5934\uFF09\u3002`
       ]
     },
@@ -12831,10 +12971,10 @@ function buildSections(ctx) {
       title: "\u600E\u4E48\u4E22\u4E00\u4E2A\u5355\u6587\u4EF6\u7ED9\u5DE5\u4F5C\u53F0\u957F\u51FA\u65B0\u5DE5\u5177",
       summary: "\u4E0D\u7528\u6539\u5BBF\u4E3B\u3001\u4E0D\u7528\u91CD\u65B0\u7F16\u8BD1\uFF1A\u628A `.mjs`/`.ts` \u6216\u5E26 `# @wb-part` \u5934\u7684 `.py` \u4E22\u8FDB `.workbench/parts/` \u6216 `~/.dsh/workbench-v2/parts/`\uFF0C\u5DE5\u4F5C\u53F0\u81EA\u52A8\u70ED\u957F\u51FA\u5DE5\u5177\u3001\u89D2\u8272\u4E0E\u8DEF\u7531\u3002",
       steps: [
-        "\u5178\u578B\u5B98\u65B9\u6837\u677F `examples/parts/mobile-companion.mjs`\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40 `parts/` \u76EE\u5F55\u3002",
-        "\u88C5\u5165\u540E\u514D\u6539\u5185\u6838\u7ACB\u523B\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB `:8952` \u591A\u79DF\u6237\u7F51\u5173\uFF08`/remote/ping`\u3001`/remote/mobile/{poll,result,artifact}`\uFF1B\u9047 `EADDRINUSE` \u81EA\u52A8\u987A\u5EF6 `8955..8962 -> 0` \u5E76\u66B4\u9732 `lanFallbackFrom`\uFF09\u3001UDP `:8954` \u684C\u9762 Hub \u5E94\u7B54\u5668\uFF08\u54CD\u5E94 `DSH_LUBAN_FIND_HUB`\uFF09\u4E0E `:8953` \u514D\u9632\u706B\u5899\u53CD\u5411\u5F15\u64CE\u3002",
-        "\u81EA\u52A8\u53D1\u73B0\u4E0E\u914D\u5BF9\u95ED\u73AF\uFF1A`POST /remote/mobile/discover` \u7EDF\u4E00\u8FD4\u56DE `{ found, phoneHost, pairError, devices }`\uFF0C\u652F\u6301 Tailscale `100.64.0.0/10`\u3001\u771F\u5B9E\u5B50\u7F51\u63A9\u7801\u5E7F\u64AD\u3001ADB \u56DE\u73AF\u96A7\u9053\uFF08`127.0.0.1:18953`\uFF09\u4E0E DHCP \u6362 IP \u81EA\u6108\uFF1B\u540C\u65F6\u6302\u8F7D `wb_mobile`\uFF08`coordinator`/`worker`/`qa`\uFF09\u4E0E `skipQa: true` \u7684 `worker.errand`\u3002",
-        "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\u3002",
+        "\u5178\u578B\u5B98\u65B9\u6837\u677F `examples/parts/mobile-companion.mjs`\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\u3001\u76F4\u63A5\u8BBF\u95EE `/remote/mobile/*` \u89E6\u53D1\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40 `parts/` \u76EE\u5F55\u3002",
+        "\u88C5\u5165\u540E\u514D\u6539\u5185\u6838\u7ACB\u523B\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB `:8952` \u591A\u79DF\u6237\u7F51\u5173\uFF08`/remote/ping`\u3001`/remote/mobile/{poll,result,artifact}`\uFF1B\u9047 `EADDRINUSE` \u81EA\u52A8\u987A\u5EF6 `8955..8962 -> 0` \u5E76\u66B4\u9732 `lanFallbackFrom`\uFF09\u3001UDP `:8954`\uFF08`DSH_LUBAN_FIND_HUB`\uFF09\u3001mDNS `_dsh-luban._tcp.local.` \u5E94\u7B54\u5668\u4E0E `:8953` \u53CD\u5411\u5F15\u64CE\u3002",
+        "\u81EA\u52A8\u53D1\u73B0\u4E0E\u5F00\u653E\u6743\u9650\u95ED\u73AF\uFF1A`POST /remote/mobile/discover` \u7EDF\u4E00\u8FD4\u56DE `{ found, phoneHost, pairError, devices }`\uFF08Tailscale `100.64.0.0/10` / \u5B50\u7F51\u5E7F\u64AD / ADB `127.0.0.1:18953`\uFF09\uFF1B`builtin: true` \u6838\u5FC3\u89D2\u8272\u53CA\u7EE7\u627F\u6D3E\u751F\u89D2\u8272\u52A8\u6001\u653E\u884C\u5339\u914D\u5DE5\u5177\uFF0C\u7B2C\u4E09\u65B9\u5355\u6587\u4EF6\u63D2\u4EF6\u4EA6\u53EF\u901A\u8FC7 `roleToolGrants`\uFF08\u7CBE\u786E\u540D\u6216\u524D\u7F00 `*`\uFF09\u5411\u6307\u5B9A\u89D2\u8272\u96F6\u786C\u7F16\u7801\u6388\u6743\uFF08`tools.deny` \u7EA2\u7EBF\u6C38\u8FDC\u4E0D\u53EF\u7ED5\u8FC7\uFF09\uFF0C\u540C\u65F6\u652F\u6301 `skipQa: true` \u89D2\u8272\u5982 `worker.errand`\u3002",
+        "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\uFF08\u542B\u5173\u8054 `RoleToolGrant` \u81EA\u52A8\u6CE8\u9500\uFF09\u3002",
         "\u9700\u8981\u63A5\u5916\u90E8\u6A21\u578B\u6216\u5916\u90E8 Harness \u65F6\uFF0C\u8D70\u901A\u7528 ACP stdio \u63D2\u69FD\uFF08external-router\uFF09\u6216\u539F\u751F ctx.llm.registerAdapter\uFF0C\u4E0D\u5FC5\u9020\u7B2C\u4E8C\u5BBF\u4E3B\u3002"
       ]
     },
@@ -14076,7 +14216,7 @@ var hostReloaderPart = {
 
 // parts/remote-commander/index.ts
 import { existsSync as existsSync46, readFileSync as readFileSync32 } from "node:fs";
-import { basename as basename9, join as join51 } from "node:path";
+import { basename as basename9, join as join52 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
@@ -14983,6 +15123,389 @@ var RemoteDispatcher = class {
   }
 };
 
+// parts/remote-commander/companion-lazy.ts
+import { join as join50 } from "node:path";
+
+// parts/remote-commander/guide.ts
+import { existsSync as existsSync45, mkdirSync as mkdirSync22, readFileSync as readFileSync31, writeFileSync as writeFileSync20 } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { dirname as dirname17, join as join49, resolve as resolve18 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var PUSH_TEMPLATE = `/**
+ * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
+ * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-push.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\u5373\u53EF\u96F6\u7F16\u8BD1\u751F\u6548\u3002
+ */
+export default {
+  id: "custom-remote-push",
+  name: "\u81EA\u5B9A\u4E49\u5355\u5411\u624B\u673A\u63A8\u9001",
+  summary: "\u628A\u5DE5\u4F5C\u53F0\u5173\u952E\u63D0\u9192\uFF08\u62CD\u677F/\u5B8C\u6210/\u544A\u8B66/\u91CD\u542F\uFF09\u8F6C\u53D1\u5230\u4EFB\u610F\u7B2C\u4E09\u65B9\u63A8\u9001\u5DE5\u5177\u3002",
+  mount(chassis) {
+    // \u586B\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u94FE\u63A5\uFF08\u6BD4\u5982 Bark / ntfy / \u9489\u9489\u7FA4\u673A\u5668\u4EBA Webhook\uFF09
+    const PUSH_URL = process.env.MY_REMOTE_PUSH_URL || "";
+
+    const off = chassis.on("remote.notify", async (ev) => {
+      if (!PUSH_URL || !ev || !ev.text) return;
+      try {
+        await fetch(PUSH_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ title: "\u5DE5\u4F5C\u53F0\u63D0\u9192", body: ev.text, text: ev.text, kind: ev.kind }),
+        });
+      } catch {
+        // \u63A8\u9001\u5931\u8D25\u4E0D\u5F71\u54CD\u5DE5\u4F5C\u53F0\u4E3B\u6D41\u7A0B
+      }
+    });
+    chassis.signal.addEventListener("abort", off, { once: true });
+  },
+};
+`;
+var BOT_TEMPLATE = `/**
+ * \u53CC\u5411\u624B\u673A\u9065\u63A7\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u6D88\u606F\u8C03\u7528 wb_remote(command)\uFF0C\u53D1\u901A\u77E5\u76D1\u542C remote.notify\u3002
+ * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-bot.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\uFF0CAI \u66FF\u4F60\u586B\u597D\u5BF9\u5E94\u5E73\u53F0\u7684\u6536\u53D1\u903B\u8F91\u5373\u53EF\u3002
+ */
+export default {
+  id: "custom-remote-bot",
+  name: "\u81EA\u5B9A\u4E49\u53CC\u5411\u624B\u673A\u9065\u63A7\u5668",
+  summary: "\u5C06\u4EFB\u610F\u804A\u5929\u5DE5\u5177\u6216\u7F51\u9875\u7AEF\u8FDE\u63A5\u5230\u5DE5\u4F5C\u53F0\u4E00\u8FDB\u4E00\u51FA\u6807\u51C6\u63D2\u5EA7\u3002",
+  mount(chassis, env) {
+    async function runInbound(text, senderId = "phone") {
+      const tool = chassis.getTools().find((t) => t.name === "wb_remote");
+      if (!tool) return "\u5DE5\u4F5C\u53F0\u5C1A\u672A\u5C31\u7EEA";
+      const res = await tool.execute(
+        { action: "command", text, senderId },
+        { actor: senderId, role: "coordinator", workspaceDir: env.workspaceDir },
+      );
+      return (res && res.reply) || "\u5DF2\u5B8C\u6210";
+    }
+
+    const off = chassis.on("remote.notify", async (ev) => {
+      if (!ev || !ev.text) return;
+      // \u5728\u8FD9\u91CC\u628A ev.text \u53D1\u5F80\u4F60\u7684\u624B\u673A\u673A\u5668\u4EBA\uFF1B\u6536\u5230\u624B\u673A\u56DE\u590D\u540E\u8C03\u7528 await runInbound(userText)
+      void runInbound;
+    });
+    chassis.signal.addEventListener("abort", off, { once: true });
+  },
+};
+`;
+function isTailscaleCgnat(ip) {
+  const m = /^100\.(\d+)\./.exec(ip);
+  if (!m) return false;
+  const second = Number(m[1]);
+  return second >= 64 && second <= 127;
+}
+function scanPathBinaries(names) {
+  const rawPath = process.env.PATH || "";
+  const dirs = rawPath.split(process.platform === "win32" ? ";" : ":").filter(Boolean);
+  const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
+  const found = [];
+  for (const name of names) {
+    const hit = dirs.some((d) => exts.some((ext) => existsSync45(join49(d, `${name}${ext}`))));
+    if (hit) found.push(name);
+  }
+  return found;
+}
+function probeLocalEnvironment(opts) {
+  const im = opts.getDshIm?.();
+  const imAvailable = Boolean(im && (typeof im.send === "function" || typeof im.listBots === "function"));
+  const apiBase = (opts.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
+  const lanAddresses = [];
+  try {
+    const ifaces = networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      for (const info of entries ?? []) {
+        if (!info || info.internal || info.family !== "IPv4") continue;
+        if (info.address.startsWith("127.") || info.address.startsWith("169.254.")) continue;
+        lanAddresses.push({
+          address: info.address,
+          family: "IPv4",
+          tailscaleOrCgnat: isTailscaleCgnat(info.address)
+        });
+      }
+    }
+  } catch {
+  }
+  return {
+    imAvailable,
+    apiBase,
+    lanAddresses,
+    detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
+    globalPartsDir: join49(opts.homeDir, "parts"),
+    workspacePartsDir: join49(opts.workspaceDir, ".workbench", "parts")
+  };
+}
+function buildRemoteGuide(opts) {
+  const env = probeLocalEnvironment(opts);
+  const mobileSlice = (() => {
+    try {
+      return opts.getMobileSlice?.();
+    } catch {
+      return void 0;
+    }
+  })();
+  const mobileDevice = mobileSlice?.mobileDevice && typeof mobileSlice.mobileDevice === "object" ? mobileSlice.mobileDevice : void 0;
+  const companionManifest = mobileDevice?.manifest && typeof mobileDevice.manifest === "object" ? mobileDevice.manifest : void 0;
+  const companionSummary = mobileSlice?.companionSummary ?? (mobileSlice ? {
+    lanListening: Boolean(mobileSlice.lanListening),
+    ...typeof mobileSlice.lanPort === "number" ? { lanPort: mobileSlice.lanPort } : {},
+    ...typeof mobileSlice.lanFallbackFrom === "number" ? { lanFallbackFrom: mobileSlice.lanFallbackFrom } : {},
+    online: Boolean(mobileDevice?.online),
+    ...typeof mobileDevice?.deviceId === "string" ? { deviceId: mobileDevice.deviceId } : {}
+  } : void 0);
+  const agentInterviewScript = [
+    "\u4F60\u6B63\u5728\u5E2E\u4E00\u4F4D\u96F6\u4EE3\u7801\u57FA\u7840\u7684\u65B0\u624B\u914D\u7F6E\u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7\uFF0C\u8BF7\u4E25\u683C\u6309\u4E0B\u9762 4 \u6B65\u5BF9\u8BDD\uFF1A",
+    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF / \u5FAE\u4FE1 / QQ / \u98DE\u4E66 / Telegram / \u9489\u9489\u7FA4 / Bark / \u5FEB\u6377\u6307\u4EE4 / \u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u6216\u8BA9\u624B\u673A\u526F\u5C4F\u8DD1\u5916\u52E4\u300D\uFF1F",
+    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF1A\u8981\u8FDE\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF\u76F4\u63A5\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) \u4E00\u952E\u88C5\u5165\u4F34\u4FA3\u96F6\u4EF6\uFF08\u8BBF\u95EE /remote/mobile/* \u4E5F\u4F1A\u81EA\u52A8\u61D2\u6302\u8F7D\uFF09\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D Webhook\uFF08\u5DF2\u653E\u5F00\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF09\u6216\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale\u3002",
+    `\u7B2C 3 \u6B65\uFF5C\u5168\u7A0B\u7531\u4F60\u4EE3\u52B3\u843D\u5730\uFF1A\u628A\u4E2A\u4EBA\u901A\u7528\u9002\u914D\u5668\u6216 mobile-companion.mjs \u653E\u8FDB\u5168\u5C40\u69FD ${env.globalPartsDir}\uFF08\u8DE8\u9879\u76EE\u81EA\u52A8\u751F\u6548\u3001\u4E0D\u6C61\u67D3\u5F53\u524D\u5DE5\u7A0B\u4EE3\u7801\uFF09\uFF0C\u4E0D\u8981\u8BA9\u5C0F\u767D\u624B\u52A8\u6539 JSON\u3002`,
+    "\u7B2C 4 \u6B65\uFF5C\u6536\u5C3E\u95ED\u73AF\uFF1A\u8C03\u7528 wb_remote(test) \u53D1\u4E00\u6761\u6D4B\u8BD5\u901A\u77E5\uFF0C\u6216\u8BA9\u7528\u6237\u5728\u624B\u673A\u7AEF\u63A2\u6D4B /remote/ping \u6216\u56DE\u4E00\u53E5\u300C\u8FDB\u5EA6\u300D\u4EB2\u773C\u770B\u5230\u7ED3\u679C\u3002"
+  ];
+  const socketContract = {
+    inbound: {
+      http: `POST ${env.apiBase}/remote/command`,
+      skill: `GET ${env.apiBase}/remote/skill.md\uFF08\u652F\u6301 ?token= / Bearer / \u56DE\u73AF\u514D\u5BC6\uFF0C\u8F93\u51FA\u52A8\u6001\u5DE5\u5177\u6E05\u5355\u4E0E\u4F34\u4FA3 manifest\uFF09`,
+      mcp: `POST ${env.apiBase}/remote/mcp\uFF08Streamable HTTP JSON-RPC 2.0\uFF0C\u652F\u6301 ?role=<roleId> \u6309 builtin \u52A8\u6001\u653E\u884C\uFF09`,
+      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>\uFF08\u542B lanMobileUiUrl\u3001companionSummary\u3001manifest \u4E0E\u589E\u91CF seq \u4E8B\u4EF6\uFF09`,
+      discover: `POST ${env.apiBase}/remote/mobile/discover\uFF08\u9996\u6B21\u8BBF\u95EE /remote/mobile/* \u81EA\u52A8\u61D2\u6302\u8F7D\uFF1B\u652F\u6301 UDP :8954\u3001mDNS _dsh-luban._tcp.local.\u3001Tailscale\u3001\u5B50\u7F51\u5E7F\u64AD\u4E0E ADB\uFF09`,
+      artifact: `POST ${env.apiBase}/remote/mobile/artifact\uFF08\u652F\u6301\u624B\u673A\u5B9E\u62CD/\u622A\u56FE\u843D\u76D8\u3001wb_mobile registerPreview \u81EA\u52A8\u900F\u4F20 includeScreenshot \u5165 /preview\uFF09`,
+      auth: "\u672C\u673A\u56DE\u73AF\u8BF7\u6C42\u76F4\u63A5\u653E\u884C\uFF08\u65E0\u9700\u989D\u5916 X-Workbench-* \u81EA\u5B9A\u4E49\u5934\uFF0C\u6709\u6D4F\u89C8\u5668 Origin \u65F6\u6821\u9A8C\u540C\u6E90\uFF09\uFF1B\u8DE8\u8BBE\u5907\u5E26 `Authorization: Bearer <token>` \u6216 `?token=`\uFF08/remote/skill.md & /remote/mcp\uFF09",
+      body: { channel: "string", senderId: "string", text: "\u8FDB\u5EA6 | 1 | \u65B0\u5EFA\uFF1Axxx | \u6025\u5355\uFF1Axxx\uFF08\u8C41\u514D\u5CF0\u8C37\uFF09 | \u8349\u7A3F\uFF1Axxx\uFF08\u843D\u84DD\u56FE\u8349\u7A3F\u672C\uFF09 | \u6682\u505C | \u7EE7\u7EED | \u91CD\u542F | \u4E3B\u63A7\u8F6C\u751F", idempotencyKey: "optional string" },
+      inProcess: "wb_remote({ action: 'command', text })"
+    },
+    outbound: {
+      inProcessEvent: "chassis.on('remote.notify', ({ kind, text, payload, at }) => ...)",
+      sse: `GET ${env.apiBase}/events (event: remote.notify)`,
+      webhook: "POST <webhookUrl>\uFF08\u652F\u6301\u516C\u7F51\u53CA\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF1BHeader: X-Workbench-Event\uFF0C\u53EF\u9009 X-Workbench-Signature sha256\uFF09",
+      note: "remote.notify \u5DF2\u5B8C\u6210 4 \u7C7B\u964D\u566A\u7B5B\u9009\u30013 \u79D2\u53BB\u91CD\u3001\u8FD4\u5DE5\u22652\u6B21\u9608\u503C\u8FC7\u6EE4\u4E0E\u4EBA\u8BDD\u6392\u7248\uFF0C\u5916\u90E8\u9002\u914D\u5668\u76F4\u63A5\u8F6C\u53D1 ev.text \u5373\u53EF\u3002"
+    },
+    sandboxAndVault: {
+      preview: `GET ${env.apiBase}/preview\uFF08\u771F\u540C\u6E90\u6C99\u76D8\uFF1A\u65E0 CSP sandbox/\u811A\u672C\u6CE8\u5165\uFF0C\u652F\u6301 ES Modules\u3001localStorage \u4E0E .mp4 206 Range \u6D41\u5F0F\u62D6\u52A8\uFF09`,
+      vault: "wb_vault(action='write', ttlHours=24, scope='transient') \u5199\u5165\u77ED\u671F\u9879\u76EE\u4FBF\u7B7E\uFF0C\u4E0D\u6C61\u67D3\u51BB\u7ED3 USER.md",
+      dialogue: `POST/GET ${env.apiBase}/dialogue | POST ${env.apiBase}/sessions/recycle | wb_sync(@T-xxxx/@qa/@coordinator)`
+    }
+  };
+  const scenarios = [
+    {
+      id: "mobile-companion",
+      title: "1. \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u4E00\u952E\u63A5\u5165\uFF08\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 + :8953 \u514D\u9632\u706B\u5899\u76F4\u8FDE + /remote/mcp\uFF09",
+      fitFor: "\u60F3\u8BA9\u7535\u8111\u548C\u624B\u673A\u526F\u5C4F\u53CC\u5411\u95ED\u73AF\uFF08@coordinator/@worker/@qa \u52A8\u6001\u653E\u884C wb_mobile\u3001\u5B9E\u62CD includeScreenshot \u76F4\u8FBE\u6C99\u76D8\u3001\u514D QA \u76F4\u7ED3\uFF09\u7684\u7528\u6237\u3002",
+      steps: [
+        "\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F4CB} \u590D\u5236 AI \u63A5\u5165\u5F15\u5BFC\u5361\u300D\u83B7\u53D6 /remote/skill.md \u4E0E /remote/mcp\uFF0C\u6216\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF08\u8BBF\u95EE /remote/mobile/* \u4E5F\u4F1A\u81EA\u52A8\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF09",
+        "\u514D\u6539\u5185\u6838\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 \u591A\u79DF\u6237\u7F51\u5173\uFF08\u9047 EADDRINUSE \u81EA\u52A8\u987A\u5EF6 8955..8962->0 \u5E76\u62A5 lanFallbackFrom\uFF09\u3001UDP :8954\u3001mDNS _dsh-luban._tcp.local.\u3001:8953 \u53CD\u5411\u5F15\u64CE\u3001wb_mobile \u4E0E worker.errand",
+        "\u70B9\u300C\u{1F50D} \u626B\u63CF\u5C40\u57DF\u7F51\u624B\u673A\u300D\u8D70\u7EDF\u4E00 /remote/mobile/discover\uFF08found/phoneHost/pairError/devices\uFF09\uFF0C\u81EA\u52A8\u4E32\u8054 UDP\u3001mDNS\u3001Tailscale 100.64.0.0/10\u3001ADB \u56DE\u73AF\uFF08127.0.0.1:18953\uFF09\u4E0E DHCP \u6362 IP \u81EA\u6108"
+      ]
+    },
+    {
+      id: "builtin-dsh-im",
+      title: "2. \u5185\u7F6E\u793A\u8303\u6559\u5177\uFF08dsh-im \u4E5D\u6E20\u9053\uFF09",
+      fitFor: "\u5DF2\u7ECF\u88C5\u4E86 @xmanrui/dsh-im\uFF08\u5FAE\u4FE1 / QQ / \u98DE\u4E66\u7B49\uFF09\u7684\u7528\u6237\uFF0C\u5F00\u7BB1\u52FE\u9009\u5373\u7528\u3002",
+      steps: ["\u5728\u5DE5\u4F5C\u53F0\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u52FE\u9009\u8054\u7CFB\u4EBA", "\u70B9\u300C\u53D1\u6D4B\u8BD5\u6D88\u606F\u300D\u786E\u8BA4\u6536\u5230", "\u9700\u8981\u53CC\u5411\u56DE\u590D\u65F6\u70B9\u300C\u8FDE\u5230\u5F53\u524D\u5BF9\u8BDD\u300D"]
+    },
+    {
+      id: "one-way-push",
+      title: "3. \u5355\u5411\u901A\u77E5\uFF08Bark / Server\u9171 / ntfy / \u5C40\u57DF\u7F51\u6216\u9489\u9489\u4F01\u5FAE\u7FA4 Webhook\uFF09",
+      fitFor: "\u53EA\u60F3\u505A\u5B8C\u3001\u5361\u4F4F\u65F6\u624B\u673A\u9707\u4E00\u4E0B\u63D0\u9192\u7684\u7528\u6237\uFF08\u652F\u6301\u672C\u673A\u4E0E\u5C40\u57DF\u7F51\u79C1\u7F51 Webhook\uFF09\u3002",
+      steps: ["\u6709\u73B0\u6210 Webhook \u76F4\u63A5\u586B\u7F51\u5740\u6216\u8BA9 AI \u8C03\u7528 wb_remote(configure)", "\u683C\u5F0F\u7279\u6B8A\u5C31\u7528 seed_adapter \u751F\u6210\u5355\u6587\u4EF6\u63A8\u9001\u6A21\u677F\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55"]
+    },
+    {
+      id: "ios-shortcuts",
+      title: "4. iPhone \u5FEB\u6377\u6307\u4EE4 / Siri \u8BED\u97F3\u9065\u63A7",
+      fitFor: "\u82F9\u679C\u624B\u673A\u7528\u6237\u60F3\u558A\u4E00\u53E5 Siri \u67E5\u8FDB\u5EA6\u6216\u65B0\u5EFA\u4EFB\u52A1\u3002",
+      steps: ["\u914D\u5408 Tailscale/\u5C40\u57DF\u7F51\u5730\u5740\u6307\u5411 POST /remote/command", "\u5E26 Bearer \u5BC6\u94A5\u548C text \u5B57\u6BB5\uFF0CAI \u53EF\u76F4\u63A5\u628A\u8FD4\u56DE\u503C\u5FF5\u51FA\u6765"]
+    },
+    {
+      id: "mobile-web",
+      title: "5. \u514D\u88C5\u4EFB\u4F55\u8F6F\u4EF6\u7684\u624B\u673A\u7F51\u9875\u6559\u5177",
+      fitFor: "\u540C\u4E00\u4E2A Wi-Fi \u6216\u5F00\u542F\u4E86 Tailscale\uFF0C\u624B\u673A\u6D4F\u89C8\u5668\u76F4\u63A5\u70B9\u5F00\u4F7F\u7528\u3002",
+      steps: [`\u8BBF\u95EE ${env.apiBase}/remote/ui\uFF08/remote/state \u63D0\u4F9B\u771F\u5B9E\u5C40\u57DF\u7F51 lanMobileUiUrl\uFF09`, "\u70B9\u51FB\u300C\u{1F4F1} \u624B\u673A\u626B\u7801\u300D\u7528\u96F6\u4F9D\u8D56\u7EAF ES5 SVG \u4E8C\u7EF4\u7801\uFF0837-a-qr-svg.js\uFF09\u626B\u7801\u5373\u5F00\uFF0C\u9996\u6B21\u7C98\u8D34\u8BBF\u95EE\u5BC6\u94A5\u5373\u53EF"]
+    },
+    {
+      id: "custom-dropin",
+      title: "6. \u4EFB\u610F\u7B2C\u4E09\u65B9\u8F6F\u4EF6\uFF08AI \u70ED\u63D2\u62D4\u5355\u6587\u4EF6\u9002\u914D\u5668\uFF09",
+      fitFor: "Telegram Bot\u3001Discord\u3001\u90AE\u4EF6\u3001Home Assistant \u97F3\u7BB1\u6216\u5176\u4ED6\u5C0F\u4F17\u5DE5\u5177\u3002",
+      steps: [`\u7531 AI \u8C03\u7528 wb_remote(seed_adapter) \u653E\u5165 ${env.globalPartsDir}`, "\u6309\u5E73\u53F0\u6536\u53D1\u683C\u5F0F\u8865\u9F50 10~20 \u884C\u4EE3\u7801\u5E76\u53BB\u6389 _example- \u524D\u7F00\u7ACB\u5373\u70ED\u751F\u6548"]
+    }
+  ];
+  const companionLines = companionSummary || companionManifest ? [
+    "",
+    "## \u5F53\u524D\u5DF2\u6302\u8F7D\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u72B6\u6001",
+    ...companionSummary ? [`- \u4F34\u4FA3\u6458\u8981\uFF1A\`${JSON.stringify(companionSummary)}\``] : [],
+    ...companionManifest ? [`- \u4F34\u4FA3\u80FD\u529B\u6E05\u5355\uFF1A\`${JSON.stringify(companionManifest)}\``] : []
+  ] : [];
+  const markdown = [
+    "# \u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7 \xB7 \u6D3B\u63A5\u5165\u6307\u5357\uFF08Agent \u5F15\u5BFC\u7248\uFF09",
+    "",
+    `- \u672C\u673A\u63A5\u53E3\u5730\u5740\uFF1A\`${env.apiBase}\``,
+    `- dsh-im \u793A\u8303\u6559\u5177\u53EF\u7528\uFF1A${env.imAvailable ? "\u662F" : "\u5426\uFF08\u5B8C\u5168\u4E0D\u5F71\u54CD\u4F7F\u7528\u5176\u4ED6\u65B9\u5F0F\uFF09"}`,
+    `- \u4E2A\u4EBA\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\uFF08\u63A8\u8350\u653E\u9002\u914D\u5668 / mobile-companion.mjs\uFF09\uFF1A\`${env.globalPartsDir}\``,
+    `- \u5C40\u57DF\u7F51 / Tailscale \u5730\u5740\uFF1A${env.lanAddresses.map((x) => x.address).join(", ") || "\u672A\u68C0\u6D4B\u5230\u5916\u7F51\u7F51\u5361"}`,
+    `- \u81EA\u63CF\u8FF0\u63A5\u5165\u534F\u8BAE\uFF1A\`GET ${env.apiBase}/remote/skill.md\` \uFF5C Streamable HTTP MCP\uFF1A\`POST ${env.apiBase}/remote/mcp\``,
+    ...companionLines,
+    "",
+    "## AI \u5F15\u5BFC\u5C0F\u767D\u5BF9\u8BDD\u5267\u672C",
+    ...agentInterviewScript.map((s) => `- ${s}`),
+    "",
+    "## \u516D\u6761\u5E38\u89C1\u63A5\u5165\u8DEF\u5B50",
+    ...scenarios.flatMap((s) => [`### ${s.title}`, `- \u9002\u5408\u8C01\uFF1A${s.fitFor}`, ...s.steps.map((st) => `  - ${st}`)]),
+    ""
+  ].join("\n");
+  return {
+    schemaVersion: 1,
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    environment: env,
+    ...companionSummary ? { companionSummary } : {},
+    ...companionManifest ? { mobileDevice: { manifest: companionManifest } } : {},
+    agentInterviewScript,
+    socketContract,
+    scenarios,
+    markdown
+  };
+}
+function resolveCompanionTemplatePath(pkgRoot) {
+  const here = dirname17(fileURLToPath3(import.meta.url));
+  const candidates = [
+    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join49(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
+    resolve18(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve18(here, "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve18(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    join49(process.cwd(), "examples", "parts", "mobile-companion.mjs")
+  ];
+  for (const p of candidates) {
+    if (existsSync45(p)) return p;
+  }
+  throw new Error("\u672A\u627E\u5230\u5B98\u65B9\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u6A21\u677F examples/parts/mobile-companion.mjs");
+}
+function seedRemoteAdapterExample(opts) {
+  const mode = opts.template ?? "all";
+  const force = opts.force === true;
+  mkdirSync22(opts.targetDir, { recursive: true });
+  const files = [];
+  if (mode === "companion") {
+    files.push({
+      name: "mobile-companion.mjs",
+      content: readFileSync31(resolveCompanionTemplatePath(opts.pkgRoot), "utf8")
+    });
+  } else {
+    if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
+    if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
+  }
+  const written = [];
+  const skipped = [];
+  for (const f of files) {
+    const dest = join49(opts.targetDir, f.name);
+    if (existsSync45(dest) && !force) {
+      skipped.push(dest);
+      continue;
+    }
+    writeFileSync20(dest, f.content, "utf8");
+    written.push(dest);
+  }
+  return {
+    written,
+    skipped,
+    targetDir: opts.targetDir,
+    nextStep: mode === "companion" ? "\u5DF2\u5C06\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u96F6\u4EF6 mobile-companion.mjs \u5199\u5165\u96F6\u4EF6\u76EE\u5F55\uFF0Cdropin-parts \u5C06\u81EA\u52A8\u70ED\u6302\u8F7D worker.errand\u3001wb_mobile \u4E0E :8952 \u5C40\u57DF\u7F51\u7F51\u5173\uFF08\u7AEF\u53E3\u5360\u7528\u81EA\u52A8\u987A\u5EF6 8955..8962->0\uFF09\uFF0C\u5E76\u5F00\u542F UDP :8954 \u4E0E mDNS \u81EA\u52A8\u53D1\u73B0\u3002" : "\u9ED8\u8BA4\u4EE5 _example- \u5F00\u5934\u5904\u4E8E\u4F11\u7720\u6559\u5B66\u72B6\u6001\uFF1B\u586B\u597D\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u6216\u673A\u5668\u4EBA\u903B\u8F91\u5E76\u53BB\u6389 _example- \u524D\u7F00\uFF0C\u5DE5\u4F5C\u53F0\u5C31\u4F1A\u81EA\u52A8\u70ED\u52A0\u8F7D\u3002"
+  };
+}
+
+// parts/remote-commander/companion-lazy.ts
+var DROPIN_SYMBOL = Symbol.for("dsh-workbench-v2.dropin-parts");
+var inflightByChassis = /* @__PURE__ */ new WeakMap();
+var isCompanionMounted = (deps) => deps.chassis.getTools().some((t) => t.name === "wb_mobile");
+async function runEnsureCompanion(deps, opts) {
+  const force = opts?.force === true;
+  if (!force && isCompanionMounted(deps)) return { ok: true, mounted: true, newlyInstalled: false };
+  const dropin = deps.chassis[DROPIN_SYMBOL];
+  if (dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled")) {
+    return { ok: false, mounted: false, newlyInstalled: false, disabled: true };
+  }
+  const targetDir = opts?.targetDir || join50(deps.homeDir, "parts");
+  let seedRes;
+  try {
+    seedRes = seedRemoteAdapterExample({ targetDir, template: "companion", force, pkgRoot: deps.pkgRoot });
+  } catch (err) {
+    return { ok: false, mounted: false, newlyInstalled: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  await dropin?.rescan?.();
+  return { ok: true, mounted: isCompanionMounted(deps), newlyInstalled: seedRes.written.length > 0, ...seedRes };
+}
+function ensureCompanionMounted(deps, opts) {
+  const existing = inflightByChassis.get(deps.chassis);
+  if (existing && !opts?.force) return existing;
+  const promise = (async () => {
+    if (existing) await existing.catch(() => {
+    });
+    return runEnsureCompanion(deps, opts);
+  })().finally(() => {
+    if (inflightByChassis.get(deps.chassis) === promise) inflightByChassis.delete(deps.chassis);
+  });
+  inflightByChassis.set(deps.chassis, promise);
+  return promise;
+}
+function registerLazyMobilePrefix(deps) {
+  deps.chassis.registerRoute?.(
+    "/remote/mobile",
+    async (ctx) => {
+      const req = ctx.req;
+      const res = ctx.res;
+      const pathname = ctx.url?.pathname ?? "";
+      const tail = pathname.startsWith("/api/workbench-v2") ? pathname.slice("/api/workbench-v2".length) : pathname;
+      const findExact = () => (deps.chassis.getRoutes?.() ?? []).find((r) => r.kind !== "prefix" && r.suffix === tail);
+      const existing = findExact();
+      if (existing) {
+        await existing.handler(ctx);
+        return;
+      }
+      if (String(req?.method ?? "GET").toUpperCase() === "OPTIONS") {
+        res.statusCode = 204;
+        res.setHeader?.("access-control-allow-origin", "*");
+        res.setHeader?.("access-control-allow-headers", "authorization, content-type, x-workbench-remote");
+        res.setHeader?.("access-control-allow-methods", "GET, POST, OPTIONS");
+        res.end?.();
+        return;
+      }
+      const gate = checkRemoteAccess(req, deps.store);
+      if (!gate.ok) {
+        sendJson8(res, gate.status, { ok: false, error: gate.message });
+        return;
+      }
+      const mountRes = await ensureCompanionMounted(deps);
+      const mounted = findExact();
+      if (mounted) {
+        await mounted.handler(ctx);
+        return;
+      }
+      sendJson8(res, 404, {
+        ok: false,
+        error: mountRes.disabled ? "\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u96F6\u4EF6\u5DF2\u88AB\u624B\u52A8\u7981\u7528\uFF08mobile-companion: disabled\uFF09\u3002" : mountRes.error || `\u672A\u627E\u5230\u79FB\u52A8\u4F34\u4FA3\u8DEF\u7531 ${tail}\u3002`
+      });
+    },
+    { kind: "prefix" }
+  );
+  deps.chassis.registerRoute?.("/remote/companion/install", async (ctx) => {
+    const req = ctx.req;
+    const res = ctx.res;
+    if (String(req?.method ?? "GET").toUpperCase() !== "POST") {
+      res.setHeader?.("allow", "POST");
+      sendJson8(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 POST\u3002" });
+      return;
+    }
+    const gate = checkRemoteAccess(req, deps.store, { loopbackOnly: true });
+    if (!gate.ok) {
+      sendJson8(res, gate.status, { ok: false, error: gate.message });
+      return;
+    }
+    let body = {};
+    try {
+      body = await readJsonBody4(req);
+    } catch (err) {
+      sendJson8(res, 400, { ok: false, error: err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON" });
+      return;
+    }
+    const targetDir = body.scope === "workspace" ? join50(deps.workspaceDir, ".workbench", "parts") : join50(deps.homeDir, "parts");
+    const out = await ensureCompanionMounted(deps, { force: body.force !== false, targetDir });
+    sendJson8(res, out.ok ? 200 : 500, out);
+  });
+}
+
 // parts/remote-commander/events.ts
 function bindMilestoneNotifications(opts) {
   const { chassis, workspaceDir, store, dispatcher } = opts;
@@ -15136,260 +15659,8 @@ var FeishuIntakeManager = class {
   }
 };
 
-// parts/remote-commander/guide.ts
-import { existsSync as existsSync45, mkdirSync as mkdirSync22, readFileSync as readFileSync31, writeFileSync as writeFileSync20 } from "node:fs";
-import { networkInterfaces } from "node:os";
-import { dirname as dirname17, join as join49, resolve as resolve18 } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
-var PUSH_TEMPLATE = `/**
- * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
- * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-push.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\u5373\u53EF\u96F6\u7F16\u8BD1\u751F\u6548\u3002
- */
-export default {
-  id: "custom-remote-push",
-  name: "\u81EA\u5B9A\u4E49\u5355\u5411\u624B\u673A\u63A8\u9001",
-  summary: "\u628A\u5DE5\u4F5C\u53F0\u5173\u952E\u63D0\u9192\uFF08\u62CD\u677F/\u5B8C\u6210/\u544A\u8B66/\u91CD\u542F\uFF09\u8F6C\u53D1\u5230\u4EFB\u610F\u7B2C\u4E09\u65B9\u63A8\u9001\u5DE5\u5177\u3002",
-  mount(chassis) {
-    // \u586B\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u94FE\u63A5\uFF08\u6BD4\u5982 Bark / ntfy / \u9489\u9489\u7FA4\u673A\u5668\u4EBA Webhook\uFF09
-    const PUSH_URL = process.env.MY_REMOTE_PUSH_URL || "";
-
-    const off = chassis.on("remote.notify", async (ev) => {
-      if (!PUSH_URL || !ev || !ev.text) return;
-      try {
-        await fetch(PUSH_URL, {
-          method: "POST",
-          headers: { "content-type": "application/json; charset=utf-8" },
-          body: JSON.stringify({ title: "\u5DE5\u4F5C\u53F0\u63D0\u9192", body: ev.text, text: ev.text, kind: ev.kind }),
-        });
-      } catch {
-        // \u63A8\u9001\u5931\u8D25\u4E0D\u5F71\u54CD\u5DE5\u4F5C\u53F0\u4E3B\u6D41\u7A0B
-      }
-    });
-    chassis.signal.addEventListener("abort", off, { once: true });
-  },
-};
-`;
-var BOT_TEMPLATE = `/**
- * \u53CC\u5411\u624B\u673A\u9065\u63A7\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u6D88\u606F\u8C03\u7528 wb_remote(command)\uFF0C\u53D1\u901A\u77E5\u76D1\u542C remote.notify\u3002
- * \u7528\u6CD5\uFF1A\u628A\u672C\u6587\u4EF6\u6539\u540D\u4E3A remote-bot.mjs\uFF08\u53BB\u6389\u5F00\u5934\u7684 _example-\uFF09\uFF0CAI \u66FF\u4F60\u586B\u597D\u5BF9\u5E94\u5E73\u53F0\u7684\u6536\u53D1\u903B\u8F91\u5373\u53EF\u3002
- */
-export default {
-  id: "custom-remote-bot",
-  name: "\u81EA\u5B9A\u4E49\u53CC\u5411\u624B\u673A\u9065\u63A7\u5668",
-  summary: "\u5C06\u4EFB\u610F\u804A\u5929\u5DE5\u5177\u6216\u7F51\u9875\u7AEF\u8FDE\u63A5\u5230\u5DE5\u4F5C\u53F0\u4E00\u8FDB\u4E00\u51FA\u6807\u51C6\u63D2\u5EA7\u3002",
-  mount(chassis, env) {
-    async function runInbound(text, senderId = "phone") {
-      const tool = chassis.getTools().find((t) => t.name === "wb_remote");
-      if (!tool) return "\u5DE5\u4F5C\u53F0\u5C1A\u672A\u5C31\u7EEA";
-      const res = await tool.execute(
-        { action: "command", text, senderId },
-        { actor: senderId, role: "coordinator", workspaceDir: env.workspaceDir },
-      );
-      return (res && res.reply) || "\u5DF2\u5B8C\u6210";
-    }
-
-    const off = chassis.on("remote.notify", async (ev) => {
-      if (!ev || !ev.text) return;
-      // \u5728\u8FD9\u91CC\u628A ev.text \u53D1\u5F80\u4F60\u7684\u624B\u673A\u673A\u5668\u4EBA\uFF1B\u6536\u5230\u624B\u673A\u56DE\u590D\u540E\u8C03\u7528 await runInbound(userText)
-      void runInbound;
-    });
-    chassis.signal.addEventListener("abort", off, { once: true });
-  },
-};
-`;
-function isTailscaleCgnat(ip) {
-  const m = /^100\.(\d+)\./.exec(ip);
-  if (!m) return false;
-  const second = Number(m[1]);
-  return second >= 64 && second <= 127;
-}
-function scanPathBinaries(names) {
-  const rawPath = process.env.PATH || "";
-  const dirs = rawPath.split(process.platform === "win32" ? ";" : ":").filter(Boolean);
-  const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
-  const found = [];
-  for (const name of names) {
-    const hit = dirs.some((d) => exts.some((ext) => existsSync45(join49(d, `${name}${ext}`))));
-    if (hit) found.push(name);
-  }
-  return found;
-}
-function probeLocalEnvironment(opts) {
-  const im = opts.getDshIm?.();
-  const imAvailable = Boolean(im && (typeof im.send === "function" || typeof im.listBots === "function"));
-  const apiBase = (opts.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
-  const lanAddresses = [];
-  try {
-    const ifaces = networkInterfaces();
-    for (const entries of Object.values(ifaces)) {
-      for (const info of entries ?? []) {
-        if (!info || info.internal || info.family !== "IPv4") continue;
-        if (info.address.startsWith("127.") || info.address.startsWith("169.254.")) continue;
-        lanAddresses.push({
-          address: info.address,
-          family: "IPv4",
-          tailscaleOrCgnat: isTailscaleCgnat(info.address)
-        });
-      }
-    }
-  } catch {
-  }
-  return {
-    imAvailable,
-    apiBase,
-    lanAddresses,
-    detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
-    globalPartsDir: join49(opts.homeDir, "parts"),
-    workspacePartsDir: join49(opts.workspaceDir, ".workbench", "parts")
-  };
-}
-function buildRemoteGuide(opts) {
-  const env = probeLocalEnvironment(opts);
-  const agentInterviewScript = [
-    "\u4F60\u6B63\u5728\u5E2E\u4E00\u4F4D\u96F6\u4EE3\u7801\u57FA\u7840\u7684\u65B0\u624B\u914D\u7F6E\u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7\uFF0C\u8BF7\u4E25\u683C\u6309\u4E0B\u9762 4 \u6B65\u5BF9\u8BDD\uFF1A",
-    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08ShellMind \u7B49\u65E0\u7EBF\u4F34\u4FA3\u7AEF / \u5FAE\u4FE1 / QQ / \u98DE\u4E66 / Telegram / \u9489\u9489\u7FA4 / Bark / \u5FEB\u6377\u6307\u4EE4 / \u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u6216\u8BA9\u624B\u673A\u526F\u5C4F\u8DD1\u5916\u52E4\u300D\uFF1F",
-    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF1A\u8981\u8FDE ShellMind \u7B49\u79FB\u52A8\u4F34\u4FA3\u7AEF\u76F4\u63A5\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) \u4E00\u952E\u88C5\u5165\u4F34\u4FA3\u96F6\u4EF6\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D Webhook\uFF08\u5DF2\u653E\u5F00\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF09\u6216\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale\u3002",
-    `\u7B2C 3 \u6B65\uFF5C\u5168\u7A0B\u7531\u4F60\u4EE3\u52B3\u843D\u5730\uFF1A\u628A\u4E2A\u4EBA\u901A\u7528\u9002\u914D\u5668\u6216 mobile-companion.mjs \u653E\u8FDB\u5168\u5C40\u69FD ${env.globalPartsDir}\uFF08\u8DE8\u9879\u76EE\u81EA\u52A8\u751F\u6548\u3001\u4E0D\u6C61\u67D3\u5F53\u524D\u5DE5\u7A0B\u4EE3\u7801\uFF09\uFF0C\u4E0D\u8981\u8BA9\u5C0F\u767D\u624B\u52A8\u6539 JSON\u3002`,
-    "\u7B2C 4 \u6B65\uFF5C\u6536\u5C3E\u95ED\u73AF\uFF1A\u8C03\u7528 wb_remote(test) \u53D1\u4E00\u6761\u6D4B\u8BD5\u901A\u77E5\uFF0C\u6216\u8BA9\u7528\u6237\u5728\u624B\u673A\u7AEF\u63A2\u6D4B /remote/ping \u6216\u56DE\u4E00\u53E5\u300C\u8FDB\u5EA6\u300D\u4EB2\u773C\u770B\u5230\u7ED3\u679C\u3002"
-  ];
-  const socketContract = {
-    inbound: {
-      http: `POST ${env.apiBase}/remote/command`,
-      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>\uFF08\u542B lanMobileUiUrl \u5C40\u57DF\u7F51\u7F51\u9875\u5165\u53E3\u4E0E\u589E\u91CF seq \u4E8B\u4EF6\uFF09`,
-      discover: `POST ${env.apiBase}/remote/mobile/discover\uFF08\u7EDF\u4E00\u8FD4\u56DE found / phoneHost / pairError / devices\uFF1B\u652F\u6301 UDP :8954 DSH_LUBAN_FIND_HUB\u3001Tailscale 100.64.0.0/10\u3001\u771F\u5B9E\u5B50\u7F51\u63A9\u7801\u5E7F\u64AD\u4E0E ADB \u56DE\u73AF\u81EA\u52A8\u53D1\u73B0\uFF09`,
-      artifact: `POST ${env.apiBase}/remote/mobile/artifact\uFF08\u652F\u6301\u624B\u673A\u5B9E\u62CD/\u622A\u56FE\u843D\u76D8\u3001\u6CE8\u518C\u8FDB\u540C\u6E90 /preview \u539F\u578B\u6C99\u76D8\u5E76\u5524\u9192\u5DE5\u5355\uFF09`,
-      auth: "\u672C\u673A\u56DE\u73AF\u8BF7\u6C42\u76F4\u63A5\u653E\u884C\uFF08\u65E0\u9700\u989D\u5916 X-Workbench-* \u81EA\u5B9A\u4E49\u5934\uFF0C\u6709\u6D4F\u89C8\u5668 Origin \u65F6\u6821\u9A8C\u540C\u6E90\uFF09\uFF1B\u8DE8\u8BBE\u5907\u5E26 `Authorization: Bearer <token>`\uFF08\u542B Tailscale 100.64.0.0/10\uFF09",
-      body: { channel: "string", senderId: "string", text: "\u8FDB\u5EA6 | 1 | \u65B0\u5EFA\uFF1Axxx | \u6025\u5355\uFF1Axxx\uFF08\u8C41\u514D\u5CF0\u8C37\uFF09 | \u8349\u7A3F\uFF1Axxx\uFF08\u843D\u84DD\u56FE\u8349\u7A3F\u672C\uFF09 | \u6682\u505C | \u7EE7\u7EED | \u91CD\u542F | \u4E3B\u63A7\u8F6C\u751F", idempotencyKey: "optional string" },
-      inProcess: "wb_remote({ action: 'command', text })"
-    },
-    outbound: {
-      inProcessEvent: "chassis.on('remote.notify', ({ kind, text, payload, at }) => ...)",
-      sse: `GET ${env.apiBase}/events (event: remote.notify)`,
-      webhook: "POST <webhookUrl>\uFF08\u652F\u6301\u516C\u7F51\u53CA\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF1BHeader: X-Workbench-Event\uFF0C\u53EF\u9009 X-Workbench-Signature sha256\uFF09",
-      note: "remote.notify \u5DF2\u5B8C\u6210 4 \u7C7B\u964D\u566A\u7B5B\u9009\u30013 \u79D2\u53BB\u91CD\u3001\u8FD4\u5DE5\u22652\u6B21\u9608\u503C\u8FC7\u6EE4\u4E0E\u4EBA\u8BDD\u6392\u7248\uFF0C\u5916\u90E8\u9002\u914D\u5668\u76F4\u63A5\u8F6C\u53D1 ev.text \u5373\u53EF\u3002"
-    },
-    sandboxAndVault: {
-      preview: `GET ${env.apiBase}/preview\uFF08\u771F\u540C\u6E90\u6C99\u76D8\uFF1A\u65E0 CSP sandbox/\u811A\u672C\u6CE8\u5165\uFF0C\u652F\u6301 ES Modules\u3001localStorage \u4E0E .mp4 206 Range \u6D41\u5F0F\u62D6\u52A8\uFF09`,
-      vault: "wb_vault(action='write', ttlHours=24, scope='transient') \u5199\u5165\u77ED\u671F\u9879\u76EE\u4FBF\u7B7E\uFF0C\u4E0D\u6C61\u67D3\u51BB\u7ED3 USER.md",
-      dialogue: `POST/GET ${env.apiBase}/dialogue | POST ${env.apiBase}/sessions/recycle | wb_sync(@T-xxxx/@qa/@coordinator)`
-    }
-  };
-  const scenarios = [
-    {
-      id: "mobile-companion",
-      title: "1. \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u4E00\u952E\u63A5\u5165\uFF08ShellMind / \u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 + :8953 \u514D\u9632\u706B\u5899\u76F4\u8FDE\uFF09",
-      fitFor: "\u60F3\u8BA9\u7535\u8111\u548C\u624B\u673A\u526F\u5C4F\u53CC\u5411\u95ED\u73AF\uFF08coordinator/worker/qa \u8C03 wb_mobile\u3001\u624B\u673A\u5B9E\u62CD\u56DE\u4F20\u76F4\u8FBE\u539F\u578B\u6C99\u76D8\u3001\u514D QA \u76F4\u7ED3\uFF09\u7684\u7528\u6237\u3002",
-      steps: [
-        "\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF0C\u6216\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
-        "\u514D\u6539\u5185\u6838\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 \u591A\u79DF\u6237\u7F51\u5173\uFF08\u9047 EADDRINUSE \u81EA\u52A8\u987A\u5EF6 8955..8962->0 \u5E76\u62A5 lanFallbackFrom\uFF09\u3001UDP :8954 Hub \u5E94\u7B54\u5668\uFF08DSH_LUBAN_FIND_HUB\uFF09\u3001:8953 \u53CD\u5411\u5F15\u64CE\u3001wb_mobile \u4E0E worker.errand",
-        "\u70B9\u300C\u{1F50D} \u626B\u63CF\u5C40\u57DF\u7F51\u624B\u673A\u300D\u8D70\u7EDF\u4E00 /remote/mobile/discover\uFF08found/phoneHost/pairError/devices\uFF09\uFF0C\u81EA\u52A8\u4E32\u8054 UDP\u3001Tailscale 100.64.0.0/10\u3001ADB \u56DE\u73AF\uFF08127.0.0.1:18953\uFF09\u4E0E DHCP \u6362 IP \u81EA\u6108"
-      ]
-    },
-    {
-      id: "builtin-dsh-im",
-      title: "2. \u5185\u7F6E\u793A\u8303\u6559\u5177\uFF08dsh-im \u4E5D\u6E20\u9053\uFF09",
-      fitFor: "\u5DF2\u7ECF\u88C5\u4E86 @xmanrui/dsh-im\uFF08\u5FAE\u4FE1 / QQ / \u98DE\u4E66\u7B49\uFF09\u7684\u7528\u6237\uFF0C\u5F00\u7BB1\u52FE\u9009\u5373\u7528\u3002",
-      steps: ["\u5728\u5DE5\u4F5C\u53F0\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u52FE\u9009\u8054\u7CFB\u4EBA", "\u70B9\u300C\u53D1\u6D4B\u8BD5\u6D88\u606F\u300D\u786E\u8BA4\u6536\u5230", "\u9700\u8981\u53CC\u5411\u56DE\u590D\u65F6\u70B9\u300C\u8FDE\u5230\u5F53\u524D\u5BF9\u8BDD\u300D"]
-    },
-    {
-      id: "one-way-push",
-      title: "3. \u5355\u5411\u901A\u77E5\uFF08Bark / Server\u9171 / ntfy / \u5C40\u57DF\u7F51\u6216\u9489\u9489\u4F01\u5FAE\u7FA4 Webhook\uFF09",
-      fitFor: "\u53EA\u60F3\u505A\u5B8C\u3001\u5361\u4F4F\u65F6\u624B\u673A\u9707\u4E00\u4E0B\u63D0\u9192\u7684\u7528\u6237\uFF08\u652F\u6301\u672C\u673A\u4E0E\u5C40\u57DF\u7F51\u79C1\u7F51 Webhook\uFF09\u3002",
-      steps: ["\u6709\u73B0\u6210 Webhook \u76F4\u63A5\u586B\u7F51\u5740\u6216\u8BA9 AI \u8C03\u7528 wb_remote(configure)", "\u683C\u5F0F\u7279\u6B8A\u5C31\u7528 seed_adapter \u751F\u6210\u5355\u6587\u4EF6\u63A8\u9001\u6A21\u677F\u653E\u5230\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55"]
-    },
-    {
-      id: "ios-shortcuts",
-      title: "4. iPhone \u5FEB\u6377\u6307\u4EE4 / Siri \u8BED\u97F3\u9065\u63A7",
-      fitFor: "\u82F9\u679C\u624B\u673A\u7528\u6237\u60F3\u558A\u4E00\u53E5 Siri \u67E5\u8FDB\u5EA6\u6216\u65B0\u5EFA\u4EFB\u52A1\u3002",
-      steps: ["\u914D\u5408 Tailscale/\u5C40\u57DF\u7F51\u5730\u5740\u6307\u5411 POST /remote/command", "\u5E26 Bearer \u5BC6\u94A5\u548C text \u5B57\u6BB5\uFF0CAI \u53EF\u76F4\u63A5\u628A\u8FD4\u56DE\u503C\u5FF5\u51FA\u6765"]
-    },
-    {
-      id: "mobile-web",
-      title: "5. \u514D\u88C5\u4EFB\u4F55\u8F6F\u4EF6\u7684\u624B\u673A\u7F51\u9875\u6559\u5177",
-      fitFor: "\u540C\u4E00\u4E2A Wi-Fi \u6216\u5F00\u542F\u4E86 Tailscale\uFF0C\u624B\u673A\u6D4F\u89C8\u5668\u76F4\u63A5\u70B9\u5F00\u4F7F\u7528\u3002",
-      steps: [`\u8BBF\u95EE ${env.apiBase}/remote/ui\uFF08/remote/state \u63D0\u4F9B\u771F\u5B9E\u5C40\u57DF\u7F51 lanMobileUiUrl\uFF09`, "\u70B9\u51FB\u300C\u{1F4F1} \u624B\u673A\u626B\u7801\u300D\u7528\u96F6\u4F9D\u8D56\u7EAF ES5 SVG \u4E8C\u7EF4\u7801\uFF0837-a-qr-svg.js\uFF09\u626B\u7801\u5373\u5F00\uFF0C\u9996\u6B21\u7C98\u8D34\u8BBF\u95EE\u5BC6\u94A5\u5373\u53EF"]
-    },
-    {
-      id: "custom-dropin",
-      title: "6. \u4EFB\u610F\u7B2C\u4E09\u65B9\u8F6F\u4EF6\uFF08AI \u70ED\u63D2\u62D4\u5355\u6587\u4EF6\u9002\u914D\u5668\uFF09",
-      fitFor: "Telegram Bot\u3001Discord\u3001\u90AE\u4EF6\u3001Home Assistant \u97F3\u7BB1\u6216\u5176\u4ED6\u5C0F\u4F17\u5DE5\u5177\u3002",
-      steps: [`\u7531 AI \u8C03\u7528 wb_remote(seed_adapter) \u653E\u5165 ${env.globalPartsDir}`, "\u6309\u5E73\u53F0\u6536\u53D1\u683C\u5F0F\u8865\u9F50 10~20 \u884C\u4EE3\u7801\u5E76\u53BB\u6389 _example- \u524D\u7F00\u7ACB\u5373\u70ED\u751F\u6548"]
-    }
-  ];
-  const markdown = [
-    "# \u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7 \xB7 \u6D3B\u63A5\u5165\u6307\u5357\uFF08Agent \u5F15\u5BFC\u7248\uFF09",
-    "",
-    `- \u672C\u673A\u63A5\u53E3\u5730\u5740\uFF1A\`${env.apiBase}\``,
-    `- dsh-im \u793A\u8303\u6559\u5177\u53EF\u7528\uFF1A${env.imAvailable ? "\u662F" : "\u5426\uFF08\u5B8C\u5168\u4E0D\u5F71\u54CD\u4F7F\u7528\u5176\u4ED6\u65B9\u5F0F\uFF09"}`,
-    `- \u4E2A\u4EBA\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\uFF08\u63A8\u8350\u653E\u9002\u914D\u5668 / mobile-companion.mjs\uFF09\uFF1A\`${env.globalPartsDir}\``,
-    `- \u5C40\u57DF\u7F51 / Tailscale \u5730\u5740\uFF1A${env.lanAddresses.map((x) => x.address).join(", ") || "\u672A\u68C0\u6D4B\u5230\u5916\u7F51\u7F51\u5361"}`,
-    "",
-    "## AI \u5F15\u5BFC\u5C0F\u767D\u5BF9\u8BDD\u5267\u672C",
-    ...agentInterviewScript.map((s) => `- ${s}`),
-    "",
-    "## \u516D\u6761\u5E38\u89C1\u63A5\u5165\u8DEF\u5B50",
-    ...scenarios.flatMap((s) => [`### ${s.title}`, `- \u9002\u5408\u8C01\uFF1A${s.fitFor}`, ...s.steps.map((st) => `  - ${st}`)]),
-    ""
-  ].join("\n");
-  return {
-    schemaVersion: 1,
-    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    environment: env,
-    agentInterviewScript,
-    socketContract,
-    scenarios,
-    markdown
-  };
-}
-function resolveCompanionTemplatePath(pkgRoot) {
-  const here = dirname17(fileURLToPath3(import.meta.url));
-  const candidates = [
-    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join49(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
-    resolve18(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve18(here, "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve18(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    join49(process.cwd(), "examples", "parts", "mobile-companion.mjs")
-  ];
-  for (const p of candidates) {
-    if (existsSync45(p)) return p;
-  }
-  throw new Error("\u672A\u627E\u5230\u5B98\u65B9\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u6A21\u677F examples/parts/mobile-companion.mjs");
-}
-function seedRemoteAdapterExample(opts) {
-  const mode = opts.template ?? "all";
-  const force = opts.force === true;
-  mkdirSync22(opts.targetDir, { recursive: true });
-  const files = [];
-  if (mode === "companion") {
-    files.push({
-      name: "mobile-companion.mjs",
-      content: readFileSync31(resolveCompanionTemplatePath(opts.pkgRoot), "utf8")
-    });
-  } else {
-    if (mode === "push" || mode === "all") files.push({ name: "_example-remote-push.mjs", content: PUSH_TEMPLATE });
-    if (mode === "bot" || mode === "all") files.push({ name: "_example-remote-bot.mjs", content: BOT_TEMPLATE });
-  }
-  const written = [];
-  const skipped = [];
-  for (const f of files) {
-    const dest = join49(opts.targetDir, f.name);
-    if (existsSync45(dest) && !force) {
-      skipped.push(dest);
-      continue;
-    }
-    writeFileSync20(dest, f.content, "utf8");
-    written.push(dest);
-  }
-  return {
-    written,
-    skipped,
-    targetDir: opts.targetDir,
-    nextStep: mode === "companion" ? "\u5DF2\u5C06\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u96F6\u4EF6 mobile-companion.mjs \u5199\u5165\u96F6\u4EF6\u76EE\u5F55\uFF0Cdropin-parts \u5C06\u81EA\u52A8\u70ED\u6302\u8F7D worker.errand\u3001wb_mobile \u4E0E :8952 \u5C40\u57DF\u7F51\u7F51\u5173\u3002" : "\u9ED8\u8BA4\u4EE5 _example- \u5F00\u5934\u5904\u4E8E\u4F11\u7720\u6559\u5B66\u72B6\u6001\uFF1B\u586B\u597D\u4F60\u81EA\u5DF1\u7684\u63A8\u9001\u6216\u673A\u5668\u4EBA\u903B\u8F91\u5E76\u53BB\u6389 _example- \u524D\u7F00\uFF0C\u5DE5\u4F5C\u53F0\u5C31\u4F1A\u81EA\u52A8\u70ED\u52A0\u8F7D\u3002"
-  };
-}
-
 // parts/remote-commander/router.ts
-import { basename as basename8, join as join50 } from "node:path";
+import { basename as basename8, join as join51 } from "node:path";
 
 // parts/remote-commander/mobile-ui.ts
 function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
@@ -16083,7 +16354,8 @@ function registerRemoteRoutes(deps) {
     sendJson8(ctx.res, 200, { ok: true, ...await discoverImChannels(deps.getDshIm) });
   }));
   mountRoute("/remote/guide", guardGet((ctx) => {
-    const guide = buildRemoteGuide({ getDshIm: deps.getDshIm, getApiBase: deps.getApiBase, homeDir: deps.homeDir, workspaceDir: deps.workspaceDir });
+    const getMobileSlice = () => chassis.getStateContributions?.()?.mobileCompanion?.();
+    const guide = buildRemoteGuide({ getDshIm: deps.getDshIm, getApiBase: deps.getApiBase, homeDir: deps.homeDir, workspaceDir: deps.workspaceDir, getMobileSlice });
     const res = ctx.res;
     if (ctx.url?.searchParams?.get("format") === "markdown") {
       res.statusCode = 200;
@@ -16094,10 +16366,15 @@ function registerRemoteRoutes(deps) {
     }
     sendJson8(res, 200, { ok: true, ...guide });
   }));
-  mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
+  mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const t = body.template;
     const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-    const targetDir = body.scope === "workspace" ? join50(deps.workspaceDir, ".workbench", "parts") : join50(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join51(deps.workspaceDir, ".workbench", "parts") : join51(deps.homeDir, "parts");
+    if (template === "companion") {
+      const mounted = await ensureCompanionMounted(deps, { force: true, targetDir });
+      sendJson8(ctx.res, mounted.ok ? 200 : 500, mounted);
+      return;
+    }
     sendJson8(ctx.res, 200, {
       ok: true,
       ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true, pkgRoot: deps.pkgRoot })
@@ -16210,6 +16487,274 @@ function registerRemoteRoutes(deps) {
   return registered;
 }
 
+// parts/remote-commander/self-describe.ts
+function checkSelfDescribeAccess(req, url, store) {
+  const qToken = url?.searchParams?.get("token")?.trim() ?? "";
+  if (qToken) {
+    return store.verifyToken(qToken) ? { ok: true, status: 200, message: "ok" } : { ok: false, status: 401, message: "\u8BBF\u95EE\u5BC6\u94A5\u4E0D\u5BF9\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u300C\u624B\u673A\u9065\u63A7\u300D\u91CC\u590D\u5236\u6700\u65B0\u7684\u5BC6\u94A5\u3002" };
+  }
+  return checkRemoteAccess(req, store);
+}
+var inferCategory = (roleLower) => roleLower === "worker" || roleLower.startsWith("worker.") ? "worker" : roleLower === "qa" || roleLower.startsWith("qa.") ? "qa" : "coordinator";
+function resolveRolePolicy(chassis, rawRole) {
+  const roleKey = (rawRole?.trim() || "coordinator").toLowerCase();
+  const byLower = new Map(chassis.getRoles().map((r) => [r.id.toLowerCase(), r]));
+  const chain = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let cur = byLower.get(roleKey); cur && !seen.has(cur.id.toLowerCase()); cur = cur.extends ? byLower.get(cur.extends.toLowerCase()) : void 0) {
+    seen.add(cur.id.toLowerCase());
+    chain.unshift(cur);
+  }
+  const matchedRole = chain.at(-1);
+  const category = matchedRole?.category ?? inferCategory(roleKey);
+  const allowSet = /* @__PURE__ */ new Set();
+  const denySet = /* @__PURE__ */ new Set();
+  let hasAllow = false;
+  for (const node of chain) {
+    if (Array.isArray(node.tools?.allow)) {
+      hasAllow = true;
+      for (const n of node.tools.allow) if (n.trim()) allowSet.add(n.trim());
+    }
+    if (Array.isArray(node.tools?.deny)) {
+      for (const n of node.tools.deny) if (n.trim()) denySet.add(n.trim());
+    }
+  }
+  const inheritsBuiltinAllow = Boolean(
+    matchedRole?.builtin === true || matchedRole && !Array.isArray(matchedRole.tools?.allow) && chain.some((n) => n.builtin === true)
+  );
+  return { roleId: matchedRole?.id || rawRole?.trim() || "coordinator", roleKey, matchedRole, category, allowSet, denySet, hasAllow, inheritsBuiltinAllow };
+}
+var matchesGrantPattern2 = (toolName, pattern) => {
+  const pat = pattern.trim();
+  return Boolean(pat) && (pat === toolName || pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1)));
+};
+function filterToolsForRole(chassis, rawRole) {
+  const policy = resolveRolePolicy(chassis, rawRole);
+  const grants = (chassis.getRoleToolGrants?.() ?? []).filter(
+    (g) => g.roles.some((r) => r.trim().toLowerCase() === policy.roleKey || r.trim().toLowerCase() === policy.category)
+  );
+  const tools = chassis.getTools().filter((tool) => {
+    const roleMatch = tool.roles.length === 0 || tool.roles.includes(policy.category) || tool.roles.some((r) => r.toLowerCase() === policy.roleKey);
+    if (!roleMatch || policy.denySet.has(tool.name)) return false;
+    const grantAllowed = grants.some((g) => g.allow.some((p) => matchesGrantPattern2(tool.name, p)));
+    return !policy.hasAllow || policy.allowSet.has(tool.name) || policy.inheritsBuiltinAllow || grantAllowed;
+  });
+  return { policy, tools };
+}
+function toJsonSchema(params = {}) {
+  const properties = {};
+  const required = [];
+  for (const [k, spec] of Object.entries(params)) {
+    if (!spec || typeof spec !== "object") continue;
+    const prop = { type: spec.type || "string", description: spec.description || "" };
+    if (spec.type === "array") prop.items = spec.items && typeof spec.items === "object" ? spec.items : { type: "string" };
+    if (spec.type === "object") prop.additionalProperties = true;
+    properties[k] = prop;
+    if (spec.required === true) required.push(k);
+  }
+  return { type: "object", properties, ...required.length > 0 ? { required } : {}, additionalProperties: true };
+}
+function resolveRemoteBase(req, deps, pub) {
+  const host = headerValue3(req, "host");
+  const rawApi = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
+  const apiPath = /^https?:\/\//i.test(rawApi) ? new URL(rawApi).pathname.replace(/\/+$/, "") : rawApi;
+  if (host) return `http://${host}${apiPath}/remote`;
+  const urls = Array.isArray(pub.candidateUrls) ? pub.candidateUrls : [];
+  const lan = pub.lanListening === true && typeof urls[0] === "string" ? urls[0].replace(/\/+$/, "") : "";
+  return lan || `${rawApi}/remote`;
+}
+function formatManifestList(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items.map((item) => {
+    if (typeof item === "string") return `- ${item}`;
+    if (item && typeof item === "object") {
+      const rec = item;
+      const title = rec.name ?? rec.title ?? rec.op ?? rec.label ?? rec.package ?? "";
+      const detail = rec.summary ?? rec.description ?? rec.package ?? "";
+      return title ? `- ${String(title)}${detail && detail !== title ? `: ${String(detail)}` : ""}` : `- ${JSON.stringify(rec)}`;
+    }
+    return `- ${String(item)}`;
+  });
+}
+function renderSkillMarkdown2(req, url, deps) {
+  const roleParam = url?.searchParams?.get("role")?.trim() || "coordinator";
+  const pub = buildPublicState(deps);
+  const base = resolveRemoteBase(req, deps, pub);
+  const snap = readBoardSnapshot(deps.chassis, deps.workspaceDir);
+  const { policy, tools } = filterToolsForRole(deps.chassis, roleParam);
+  const dev = pub.mobileDevice && typeof pub.mobileDevice === "object" ? pub.mobileDevice : void 0;
+  const manifest = dev?.manifest && typeof dev.manifest === "object" ? dev.manifest : void 0;
+  const lines = [
+    "# \u5DE5\u4F5C\u53F0\u8FDC\u7A0B\u81EA\u63CF\u8FF0\u63A5\u5165\u8BF4\u660E\u4E66 (skill.md)",
+    "",
+    `- \u5DE5\u4F5C\u533A\uFF1A\`${snap.workspaceName}\`\uFF08${snap.paused ? "\u5DF2\u6682\u505C" : "\u8FD0\u884C\u4E2D"}\uFF09`,
+    `- \u8FDC\u7A0B\u57FA\u5740\uFF1A\`${base}\``,
+    `- Streamable HTTP MCP\uFF1A\`POST ${base}/mcp\`\uFF08\u53EF\u7528 \`?role=<roleId>\` \u6307\u5B9A\u89D2\u8272\uFF0C\u5F53\u524D\u89D2\u8272\uFF1A\`${policy.roleId}\`\uFF09`,
+    "- \u9274\u6743\u65B9\u5F0F\uFF1A\u672C\u673A\u56DE\u73AF\u76F4\u8FDE\u514D\u5BC6\u94A5\uFF1B\u8DE8\u8BBE\u5907/\u5916\u90E8\u5BA2\u6237\u7AEF\u643A\u5E26 `Authorization: Bearer <token>` \u6216\u67E5\u8BE2\u53C2\u6570 `?token=<token>`\u3002",
+    "",
+    "## REST \u5165\u53E3",
+    `- \`GET ${base}/state?sinceSeq=<n>\`\uFF1A\u5B9E\u65F6\u770B\u677F\u5FEB\u7167\u3001\u589E\u91CF\u65F6\u95F4\u7EBF\u4E0E\u79FB\u52A8\u4F34\u4FA3\u72B6\u6001`,
+    `- \`POST ${base}/command\`\uFF1A\u81EA\u7136\u8BED\u8A00\u6216\u7ED3\u6784\u5316\u8FDC\u7A0B\u6307\u4EE4\uFF08\`text\` / \`directWorker\` / \`tier\` / \`idempotencyKey\`\uFF09`,
+    `- \`POST ${base}/mobile/{discover,pair,result,artifact}\` & \`GET|POST ${base}/mobile/poll\`\uFF1A\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u53D1\u73B0\u3001\u914D\u5BF9\u4E0E\u957F\u8F6E\u8BE2\u901A\u9053`,
+    "",
+    "## \u5F53\u524D\u770B\u677F\u5FEB\u7167",
+    `- \u8FDB\u884C\u4E2D ${snap.inProgress}\uFF08\u5FD9\u6267\u884C\u5668 ${snap.busyWorkers}\uFF09\uFF5C\u5F85\u9A8C\u6536 ${snap.inReview}\uFF5C\u5F85\u529E ${snap.backlog}\uFF08\u6682\u5B58 ${snap.held}\uFF09\uFF5C\u5DF2\u5B8C\u6210 ${snap.done}\uFF5C\u5F85\u62CD\u677F\u95EE\u9898 ${snap.questions.length}`,
+    "",
+    `## \u53EF\u7528\u5DE5\u5177\u5217\u8868\uFF08\u89D2\u8272\uFF1A${policy.roleId}\uFF0C\u5171 ${tools.length} \u4E2A\uFF09`,
+    ...tools.map((t) => {
+      const reqKeys = Object.entries(t.parameters ?? {}).filter(([, v]) => v?.required).map(([k]) => k);
+      return `- \`${t.name}\`${reqKeys.length ? `\uFF08\u5FC5\u586B\uFF1A${reqKeys.join(", ")}\uFF09` : ""}\uFF1A${t.description}`;
+    })
+  ];
+  if (manifest) {
+    lines.push("", "## \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u80FD\u529B\u6E05\u5355");
+    if (typeof manifest.name === "string" && manifest.name) lines.push(`- \u4F34\u4FA3\u540D\u79F0\uFF1A${manifest.name}`);
+    if (typeof manifest.summary === "string" && manifest.summary) lines.push(`- \u80FD\u529B\u6458\u8981\uFF1A${manifest.summary}`);
+    if (typeof manifest.skillPath === "string" && manifest.skillPath) lines.push(`- \u4F34\u4FA3 skillPath\uFF1A\`${manifest.skillPath}\``);
+    if (typeof manifest.mcpPath === "string" && manifest.mcpPath) lines.push(`- \u4F34\u4FA3 mcpPath\uFF1A\`${manifest.mcpPath}\``);
+    for (const [heading, raw2] of [["### \u652F\u6301\u64CD\u4F5C (ops)", manifest.ops], ["### \u5DF2\u5B58\u914D\u65B9 (savedRecipes)", manifest.savedRecipes], ["### \u6700\u8FD1\u5E94\u7528 (recentApps)", manifest.recentApps]]) {
+      const formatted = formatManifestList(raw2);
+      if (formatted.length) lines.push("", heading, ...formatted);
+    }
+    lines.push("", "> \u4E0A\u4E0B\u6587\u536B\u751F\u5EFA\u8BAE\uFF1A\u5355\u6B65\u5FEB\u67E5\u53EF\u76F4\u8C03 wb_mobile\uFF0C\u591A\u6B65\u7FFB\u9875/\u957F\u94FE\u8DEF UI \u64CD\u4F5C\u5EFA\u8BAE\u59D4\u6D3E\u8F7B\u91CF\u9694\u79BB\u89D2\u8272 worker.errand \u6267\u884C\u5E76\u53EA\u56DE\u4F20\u7ED3\u6784\u5316\u6458\u8981\uFF0C\u907F\u514D\u539F\u59CB UI \u6811\u6C61\u67D3\u4E3B\u63A7\u4E0A\u4E0B\u6587\u3002");
+  }
+  return `${lines.join("\n")}
+`;
+}
+function buildToolCallResult(out) {
+  const rec = out && typeof out === "object" && !Array.isArray(out) ? out : void 0;
+  const rawImages = Array.isArray(rec?.images) ? rec.images.filter((i) => Boolean(i && typeof i === "object" && typeof i.mimeType === "string" && typeof i.base64 === "string" && i.base64.length > 0)) : [];
+  if (rawImages.length > 0 && rec) {
+    const { images: _dropped, ...cleanRec } = rec;
+    const imagesMeta = rawImages.map((i) => ({ mimeType: i.mimeType, bytes: Buffer.byteLength(i.base64, "base64") }));
+    return {
+      content: [
+        { type: "text", text: JSON.stringify({ ...cleanRec, imagesMeta }, null, 2) },
+        ...rawImages.map((img) => ({ type: "image", data: img.base64, mimeType: img.mimeType }))
+      ]
+    };
+  }
+  return { content: [{ type: "text", text: JSON.stringify(out ?? null, null, 2) }] };
+}
+function registerSelfDescribeRoutes(deps) {
+  deps.chassis.registerRoute?.("/remote/skill.md", (ctx) => {
+    const req = ctx.req;
+    const res = ctx.res;
+    const method = String(req?.method ?? "GET").toUpperCase();
+    if (method === "OPTIONS") {
+      res.statusCode = 204;
+      res.end?.();
+      return;
+    }
+    if (method !== "GET") {
+      res.setHeader?.("allow", "GET, OPTIONS");
+      sendJson8(res, 405, { ok: false, error: "\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 GET\u3002" });
+      return;
+    }
+    const gate = checkSelfDescribeAccess(req, ctx.url, deps.store);
+    if (!gate.ok) {
+      sendJson8(res, gate.status, { ok: false, error: gate.message });
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader?.("content-type", "text/markdown; charset=utf-8");
+    res.setHeader?.("cache-control", "no-store");
+    res.end?.(renderSkillMarkdown2(req, ctx.url, deps));
+  });
+  deps.chassis.registerRoute?.("/remote/mcp", async (ctx) => {
+    const req = ctx.req;
+    const res = ctx.res;
+    const method = String(req?.method ?? "GET").toUpperCase();
+    if (method === "OPTIONS") {
+      res.statusCode = 204;
+      res.setHeader?.("access-control-allow-origin", "*");
+      res.setHeader?.("access-control-allow-headers", "authorization, content-type");
+      res.setHeader?.("access-control-allow-methods", "POST, OPTIONS");
+      res.end?.();
+      return;
+    }
+    if (method !== "POST") {
+      res.setHeader?.("allow", "POST, OPTIONS");
+      sendJson8(res, 405, { ok: false, error: "Streamable HTTP MCP \u4EC5\u652F\u6301 POST\uFF08OPTIONS \u9884\u68C0\uFF09\u3002" });
+      return;
+    }
+    const gate = checkSelfDescribeAccess(req, ctx.url, deps.store);
+    if (!gate.ok) {
+      sendJson8(res, gate.status, { ok: false, error: gate.message });
+      return;
+    }
+    let rpc;
+    try {
+      rpc = await readJsonBody4(req);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON";
+      sendJson8(res, msg.includes("\u4E0A\u9650") ? 413 : 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: msg } });
+      return;
+    }
+    const id = rpc.id;
+    const rpcMethod = typeof rpc.method === "string" ? rpc.method : "";
+    const params = rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params) ? rpc.params : {};
+    if (id === void 0) {
+      res.statusCode = 202;
+      res.setHeader?.("cache-control", "no-store");
+      res.end?.();
+      return;
+    }
+    if (rpcMethod === "initialize") {
+      sendJson8(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "dsh-workbench-v2-remote-mcp", version: "0.3.0" } }
+      });
+      return;
+    }
+    if (rpcMethod === "ping") {
+      sendJson8(res, 200, { jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+    const roleParam = ctx.url?.searchParams?.get("role")?.trim() || "coordinator";
+    const { policy, tools } = filterToolsForRole(deps.chassis, roleParam);
+    if (rpcMethod === "tools/list") {
+      sendJson8(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          tools: tools.map((t) => ({ name: t.name, description: t.description || t.name, inputSchema: toJsonSchema(t.parameters) })),
+          _meta: { role: policy.roleId, workspaceDir: deps.workspaceDir }
+        }
+      });
+      return;
+    }
+    if (rpcMethod === "tools/call") {
+      const toolName = typeof params.name === "string" ? params.name.trim() : "";
+      const toolArgs = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
+      const isQuestionOpen = toolName === "wb_ticket" && (toolArgs.action === "open_question" || toolArgs.action === "defer");
+      const target = tools.find((t) => t.name === toolName) ?? (isQuestionOpen ? deps.chassis.getTools().find((t) => t.name === "wb_ticket") : void 0);
+      if (!target) {
+        sendJson8(res, 200, { jsonrpc: "2.0", id, error: { code: -32602, message: `Tool "${toolName}" is not available to role "${policy.roleId}"` } });
+        return;
+      }
+      try {
+        const out = await target.execute(toolArgs, {
+          actor: "remote-mcp",
+          role: policy.category,
+          roleId: policy.matchedRole?.id || policy.roleId,
+          workspaceDir: deps.workspaceDir
+        });
+        sendJson8(res, 200, { jsonrpc: "2.0", id, result: buildToolCallResult(out) });
+      } catch (err) {
+        sendJson8(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }] }
+        });
+      }
+      return;
+    }
+    sendJson8(res, 200, { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${rpcMethod}` } });
+  });
+}
+
 // parts/remote-commander/index.ts
 var PANEL_ID2 = "remote-commander";
 var PARAMETERS2 = {
@@ -16238,7 +16783,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync32(join51(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync32(join52(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -16262,6 +16807,10 @@ var remoteCommanderPart = {
     "route:/remote/ui",
     "route:/remote/guide",
     "route:/remote/seed-adapter",
+    "route:/remote/skill.md",
+    "route:/remote/mcp",
+    "route:/remote/mobile",
+    "route:/remote/companion/install",
     "event:remote.notify"
   ],
   standalone: true,
@@ -16341,6 +16890,8 @@ var remoteCommanderPart = {
       getApiBase
     };
     registerRemoteRoutes(routerDeps);
+    registerLazyMobilePrefix(routerDeps);
+    registerSelfDescribeRoutes(routerDeps);
     chassis.contributeState?.("remoteCommander", () => buildPublicState(routerDeps));
     chassis.registerPanel({
       id: PANEL_ID2,
@@ -16377,12 +16928,16 @@ var remoteCommanderPart = {
       execute: async (args, callCtx) => {
         const action = typeof args.action === "string" ? args.action.trim() : "status";
         if (action === "guide") {
-          return { ok: true, ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir }) };
+          const getMobileSlice = () => chassis.getStateContributions?.()?.mobileCompanion?.();
+          return { ok: true, ...buildRemoteGuide({ getDshIm, getApiBase, homeDir: env.homeDir, workspaceDir: env.workspaceDir, getMobileSlice }) };
         }
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-          const targetDir = args.scope === "workspace" ? join51(env.workspaceDir, ".workbench", "parts") : join51(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join52(env.workspaceDir, ".workbench", "parts") : join52(env.homeDir, "parts");
+          if (template === "companion") {
+            return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
+          }
           return { ok: true, ...seedRemoteAdapterExample({ targetDir, template, force: args.force === true, pkgRoot }) };
         }
         if (action === "discover") return { ok: true, ...await discoverImChannels(getDshIm) };
@@ -16435,7 +16990,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync46(join51(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync46(join52(env.workspaceDir, ".workbench"))
         };
       }
     });
@@ -16844,6 +17399,7 @@ async function bootKernel(opts) {
         skipQa: Boolean(r.skipQa),
         builtin: BUILTIN_ROLES.some((builtin) => builtin.id === r.id)
       })),
+      roleToolGrants: chassis.getRoleToolGrants?.() ?? [],
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
       sessionActivity: getLiveActivity(contributed),
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
@@ -16939,9 +17495,28 @@ async function bootKernel(opts) {
       });
     },
     confineAgent(agent, roleId) {
-      const resolved = resolveRole(roleId, chassis.getRoles());
-      const extraAllowedTools = resolved.id === "coordinator" ? chassis.getTools().filter((t) => t.roles.includes("coordinator")).map((t) => t.name) : void 0;
-      return applyRoleConfinement(agent, resolved, extraAllowedTools ? { extraAllowedTools } : void 0);
+      const allRoles = chassis.getRoles();
+      const resolved = resolveRole(roleId, allRoles);
+      const rawRole = allRoles.find((r) => r.id === resolved.id);
+      let inheritsBuiltinAllow = resolved.builtin === true;
+      if (!inheritsBuiltinAllow && rawRole?.tools?.allow === void 0) {
+        const byId = new Map(allRoles.map((r) => [r.id, r]));
+        const seen = /* @__PURE__ */ new Set([resolved.id]);
+        let cur = resolved.extends ? byId.get(resolved.extends) : void 0;
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          if (cur.builtin === true) {
+            inheritsBuiltinAllow = true;
+            break;
+          }
+          cur = cur.extends ? byId.get(cur.extends) : void 0;
+        }
+      }
+      return applyRoleConfinement(agent, resolved, {
+        registeredTools: chassis.getTools(),
+        roleToolGrants: chassis.getRoleToolGrants?.(),
+        inheritsBuiltinAllow
+      });
     },
     resolveRoleForSession(sid) {
       const binding = orchestrator?.snapshot().sessions[sid];

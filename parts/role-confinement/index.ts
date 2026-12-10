@@ -1,7 +1,7 @@
 /** role-confinement: inheritable role tree plus physical DSH tool-space confinement. */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PartDefinition, PartEnv, RoleProvider, WorkbenchChassis } from "../../core/contracts.ts";
+import type { PartDefinition, PartEnv, RoleProvider, RoleToolGrant, WorkbenchChassis } from "../../core/contracts.ts";
 import { BUILTIN_ROLES } from "./builtin-roles.ts";
 import { customRoleDirs, mountRoleTool } from "./role-tool.ts";
 
@@ -15,6 +15,8 @@ export interface RoleLimitResult { role: RoleProvider; truncated: boolean }
 const CATEGORIES = ["coordinator", "worker", "qa"] as const;
 type Category = (typeof CATEGORIES)[number];
 type ToolRestriction = { deny?: string[]; allow?: string[] };
+type RoleWithBuiltin = RoleProvider & { builtin?: boolean };
+export type RegisteredToolLike = { name: string; roles?: readonly string[] };
 type AgentLike = { session?: unknown; ctx?: { tools?: { view?: (scope: unknown) => { restrictableNames?: Iterable<string> } | undefined; restrict?: (filter: ToolRestriction) => unknown } } };
 export interface ConfinementResult { applied: boolean; denied: string[]; skipped: string[]; disposable?: unknown }
 function uniq(values: Iterable<string>): string[] {
@@ -64,7 +66,7 @@ function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): Role
   if (preCheck !== undefined) runtime.preCheck = [...preCheck];
   if (model !== undefined) runtime.model = { ...model };
   if (driver !== undefined) runtime.driver = driver;
-  const result: RoleProvider = {
+  const result: RoleWithBuiltin = {
     id: child.id,
     category: child.category,
     name: child.name,
@@ -76,6 +78,8 @@ function mergeRoles(parent: RoleProvider | undefined, child: RoleProvider): Role
     rules: uniq([...(parent?.rules ?? []), ...child.rules]),
     qaHint: child.qaHint,
   };
+  const childBuiltin = (child as RoleWithBuiltin).builtin;
+  if (childBuiltin !== undefined) result.builtin = childBuiltin;
   if (child.extends) result.extends = child.extends;
   const skipQa = child.skipQa ?? parent?.skipQa;
   if (skipQa !== undefined) result.skipQa = skipQa;
@@ -185,14 +189,68 @@ function readRestrictable(tools: NonNullable<AgentLike["ctx"]>["tools"], scope: 
   }
 }
 
+/** Collect non-denied registered tools whose roles match the role's id or category. */
+export function matchingRegisteredTools(
+  role: Pick<RoleProvider, "id" | "category" | "tools">,
+  registeredTools?: Iterable<RegisteredToolLike>,
+): string[] {
+  if (!registeredTools) return [];
+  const deny = new Set(uniq(role.tools.deny ?? []));
+  const out: string[] = [];
+  for (const tool of registeredTools) {
+    const name = typeof tool?.name === "string" ? tool.name.trim() : "";
+    if (!name || deny.has(name) || !Array.isArray(tool.roles)) continue;
+    if (tool.roles.includes(role.id) || tool.roles.includes(role.category)) out.push(name);
+  }
+  return uniq(out);
+}
+
+function matchesGrantPattern(toolName: string, pattern: string): boolean {
+  const pat = pattern.trim();
+  return Boolean(pat) && (pat === toolName || (pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1))));
+}
+
+/** Collect non-denied tool names allowed by active RoleToolGrants (exact or trailing `*` prefix). */
+export function matchingRoleToolGrants(
+  role: Pick<RoleProvider, "id" | "category" | "tools">,
+  grants?: Iterable<RoleToolGrant>,
+  candidateNames?: Iterable<string>,
+): string[] {
+  if (!grants) return [];
+  const deny = new Set(uniq(role.tools.deny ?? []));
+  const candidates = candidateNames ? uniq(candidateNames) : undefined;
+  const out: string[] = [];
+  for (const grant of grants) {
+    const grantRoles = Array.isArray(grant?.roles) ? uniq(grant.roles) : [];
+    if (!grantRoles.includes(role.id) && !grantRoles.includes(role.category)) continue;
+    for (const rawPattern of grant.allow ?? []) {
+      const pat = typeof rawPattern === "string" ? rawPattern.trim() : "";
+      if (!pat) continue;
+      if (candidates) {
+        for (const name of candidates) {
+          if (!deny.has(name) && matchesGrantPattern(name, pat)) out.push(name);
+        }
+      } else if (!pat.endsWith("*") && !deny.has(pat)) {
+        out.push(pat);
+      }
+    }
+  }
+  return uniq(out);
+}
+
 /**
  * Intersect a role's desired deny set with the host's actual restrictable names.
  * DSH throws on unknown names, so only known names may reach tools.restrict().
  */
 export function applyRoleConfinement(
   agentLike: AgentLike,
-  role: RoleProvider,
-  opts?: { extraAllowedTools?: string[] },
+  role: RoleWithBuiltin,
+  opts?: {
+    extraAllowedTools?: string[];
+    registeredTools?: Iterable<RegisteredToolLike>;
+    roleToolGrants?: Iterable<RoleToolGrant>;
+    inheritsBuiltinAllow?: boolean;
+  },
 ): ConfinementResult {
   const tools = agentLike.ctx?.tools;
   const requestedDeny = uniq(role.tools.deny ?? []);
@@ -202,7 +260,13 @@ export function applyRoleConfinement(
   if (restrictable.length === 0) return { applied: false, denied: [], skipped: requestedDeny };
   const known = new Set(restrictable);
   const skipped = requestedDeny.filter((name) => !known.has(name));
-  const mergedAllow = role.tools.allow === undefined ? undefined : uniq([...role.tools.allow, ...(opts?.extraAllowedTools ?? [])]);
+  const autoAllowed = (role.builtin === true || opts?.inheritsBuiltinAllow === true) && opts?.registeredTools
+    ? matchingRegisteredTools(role, opts.registeredTools)
+    : [];
+  const grantedAllowed = matchingRoleToolGrants(role, opts?.roleToolGrants, restrictable);
+  const mergedAllow = role.tools.allow === undefined
+    ? undefined
+    : uniq([...role.tools.allow, ...(opts?.extraAllowedTools ?? []), ...autoAllowed, ...grantedAllowed]);
   const allow = mergedAllow === undefined ? undefined : new Set(mergedAllow);
   const deny = new Set(requestedDeny);
   const finalDeny = restrictable.filter((name) => deny.has(name) || (allow !== undefined && !allow.has(name)));

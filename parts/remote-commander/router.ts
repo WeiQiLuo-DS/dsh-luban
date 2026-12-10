@@ -5,6 +5,7 @@ import {
   buildPublicState, checkRemoteAccess, readBoardSnapshot, readJsonBody, sendJson,
   type ReqLike, type ResLike, type RouterDeps,
 } from "./auth.ts";
+import { ensureCompanionMounted } from "./companion-lazy.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
 import { clipText, formatHelpCard, formatStatusCard, formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
@@ -218,7 +219,8 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
   }));
 
   mountRoute("/remote/guide", guardGet((ctx) => {
-    const guide = buildRemoteGuide({ getDshIm: deps.getDshIm, getApiBase: deps.getApiBase, homeDir: deps.homeDir, workspaceDir: deps.workspaceDir });
+    const getMobileSlice = () => chassis.getStateContributions?.()?.mobileCompanion?.() as Record<string, unknown> | undefined;
+    const guide = buildRemoteGuide({ getDshIm: deps.getDshIm, getApiBase: deps.getApiBase, homeDir: deps.homeDir, workspaceDir: deps.workspaceDir, getMobileSlice });
     const res = ctx.res as ResLike;
     if (ctx.url?.searchParams?.get("format") === "markdown") {
       res.statusCode = 200; res.setHeader?.("content-type", "text/markdown; charset=utf-8"); res.setHeader?.("cache-control", "no-store");
@@ -228,10 +230,15 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     sendJson(res, 200, { ok: true, ...guide });
   }));
 
-  mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, (body, ctx) => {
+  mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const t = body.template;
     const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
     const targetDir = body.scope === "workspace" ? join(deps.workspaceDir, ".workbench", "parts") : join(deps.homeDir, "parts");
+    if (template === "companion") {
+      const mounted = await ensureCompanionMounted(deps, { force: true, targetDir });
+      sendJson(ctx.res as ResLike, mounted.ok ? 200 : 500, mounted);
+      return;
+    }
     sendJson(ctx.res as ResLike, 200, {
       ok: true,
       ...seedRemoteAdapterExample({ targetDir, template, force: body.force === true, pkgRoot: deps.pkgRoot }),

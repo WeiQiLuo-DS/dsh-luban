@@ -157,6 +157,7 @@ export function createHostBridge({
     const chassis = kernel?.getChassis?.();
     const roles = typeof chassis?.getRoles === "function" ? chassis.getRoles() : [];
     const tools = typeof chassis?.getTools === "function" ? chassis.getTools() : [];
+    const grants = typeof chassis?.getRoleToolGrants === "function" ? chassis.getRoleToolGrants() : [];
     const chainAllowDeny = [];
     const seen = new Set();
     let cur = Array.isArray(roles) ? roles.find((r) => r?.id === roleId) : undefined;
@@ -169,16 +170,27 @@ export function createHostBridge({
       });
       cur = cur.extends && Array.isArray(roles) ? roles.find((r) => r?.id === cur.extends) : undefined;
     }
-    const coordToolNames = Array.isArray(tools)
-      ? tools.filter((t) => Array.isArray(t?.roles) && t.roles.includes("coordinator")).map((t) => t.name).sort()
-      : [];
+    const toolSignature = Array.isArray(tools)
+      ? tools
+          .filter((t) => t && typeof t.name === "string")
+          .map((t) => `${t.name}:${Array.isArray(t.roles) ? t.roles.join(",") : ""}`)
+          .sort()
+          .join("|")
+      : "";
+    const grantSignature = Array.isArray(grants)
+      ? grants
+          .filter((g) => g && typeof g.id === "string")
+          .map((g) => `${g.id}:${Array.isArray(g.roles) ? [...g.roles].sort().join(",") : ""}:${Array.isArray(g.allow) ? [...g.allow].sort().join(",") : ""}`)
+          .sort()
+          .join("|")
+      : "";
     let restrictable = [];
     try {
       const tSvc = agent?.ctx?.tools;
       const v = tSvc?.view?.(agent) ?? (agent?.ctx !== undefined ? tSvc?.view?.(agent.ctx) : undefined);
       if (v?.restrictableNames) restrictable = [...v.restrictableNames].sort();
     } catch { /* ignore */ }
-    return JSON.stringify({ roleId, chainAllowDeny, coordToolNames, restrictable });
+    return JSON.stringify({ roleId, chainAllowDeny, toolSignature, grantSignature, restrictable });
   }
 
   function applyConfinementOnce(kernel, agent, roleId, forceReapply = false) {

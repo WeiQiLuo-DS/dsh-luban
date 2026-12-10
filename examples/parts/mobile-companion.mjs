@@ -1,20 +1,24 @@
 /**
- * 官方单文件热插拔生态零件：无线移动伴侣生态桥（ShellMind v2.9.0 无线伴侣协议）。
+ * 官方单文件热插拔生态零件：无线移动伴侣生态桥（无线伴侣 v2 协议）。
  * 放入 `<homeDir>/parts/mobile-companion.mjs` 或 `<workspace>/.workbench/parts/mobile-companion.mjs`
  * 即可零编译热挂载 `worker.errand`、`wb_mobile`、`/remote/ping`、`/remote/mobile/{poll,result,discover,pair}`、
- * `:8952` 局域网网关以及零防火墙出站反连引擎（`:8953` + UDP `:8954`）。
+ * `:8952` 局域网网关以及零防火墙出站反连引擎（`:8953` + UDP `:8954` + mDNS `:5353`）。
  */
 import { execFile } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import dgram from "node:dgram";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { hostname, networkInterfaces } from "node:os";
+import { homedir, hostname, networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const PRESENCE_TTL_MS = 90_000;
 const DEFAULT_COMPANION_PORT = 8953;
 const DISCOVER_UDP_PORT = 8954;
+const MDNS_PORT = 5353;
+const MDNS_MULTICAST_ADDR = "224.0.0.251";
+const MDNS_SERVICE_TYPE = "_dsh-luban._tcp.local.";
+const MDNS_META_QUERY = "_services._dns-sd._udp.local.";
 const FALLBACK_LAN_PORTS = [8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962, 0];
 const OUTBOX_MAX_PROCESSED = 256;
 const HUB_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
@@ -37,6 +41,8 @@ function getOrCreateHub() {
       fallbackFrom: undefined,
       udpSocket: null,
       udpPort: 0,
+      mdnsSocket: null,
+      mdnsPort: 0,
       workspaces: new Map(),
       starting: null,
       requestedPort: -1,
@@ -141,8 +147,284 @@ async function openHubUdpResponder(hub, port) {
   });
 }
 
+function decodeDnsName(buf, startOffset) {
+  const labels = [];
+  let offset = startOffset;
+  let endOffset = -1;
+  let jumps = 0;
+  while (offset < buf.length) {
+    const len = buf[offset];
+    if (len === 0) {
+      if (endOffset === -1) endOffset = offset + 1;
+      return { name: labels.length ? `${labels.join(".")}.` : ".", nextOffset: endOffset };
+    }
+    if ((len & 0xc0) === 0xc0) {
+      if (offset + 1 >= buf.length) return null;
+      if (endOffset === -1) endOffset = offset + 2;
+      jumps += 1;
+      if (jumps > 16) return null;
+      const ptr = ((len & 0x3f) << 8) | buf[offset + 1];
+      if (ptr >= buf.length) return null;
+      offset = ptr;
+      continue;
+    }
+    if ((len & 0xc0) !== 0) return null;
+    offset += 1;
+    if (offset + len > buf.length) return null;
+    labels.push(buf.subarray(offset, offset + len).toString("utf8"));
+    offset += len;
+  }
+  return null;
+}
+
+function encodeDnsName(fqdn) {
+  const parts = String(fqdn || "").replace(/\.+$/, "").split(".").filter(Boolean);
+  const chunks = [];
+  for (const part of parts) {
+    const b = Buffer.from(part, "utf8");
+    if (b.length === 0 || b.length > 63) continue;
+    chunks.push(Buffer.from([b.length]), b);
+  }
+  chunks.push(Buffer.from([0]));
+  return Buffer.concat(chunks);
+}
+
+function encodeDnsTxtRdata(entries) {
+  const chunks = [];
+  for (const entry of entries) {
+    const b = Buffer.from(String(entry), "utf8");
+    if (b.length > 255) continue;
+    chunks.push(Buffer.from([b.length]), b);
+  }
+  return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.from([0]);
+}
+
+function encodeDnsSrvRdata(port, targetFqdn) {
+  const head = Buffer.alloc(6);
+  head.writeUInt16BE(0, 0);
+  head.writeUInt16BE(0, 2);
+  head.writeUInt16BE(port, 4);
+  return Buffer.concat([head, encodeDnsName(targetFqdn)]);
+}
+
+function encodeDnsARdata(ip) {
+  const parts = String(ip).split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return Buffer.from(parts);
+}
+
+function encodeDnsRr(name, type, rrClass, ttl, rdata) {
+  const nameBuf = encodeDnsName(name);
+  const meta = Buffer.alloc(10);
+  meta.writeUInt16BE(type, 0);
+  meta.writeUInt16BE(rrClass, 2);
+  meta.writeUInt32BE(ttl, 4);
+  meta.writeUInt16BE(rdata.length, 8);
+  return Buffer.concat([nameBuf, meta, rdata]);
+}
+
+function buildMdnsResponsePacket(msg, hubPort) {
+  if (!Buffer.isBuffer(msg) || msg.length < 12) return null;
+  const reqId = msg.readUInt16BE(0);
+  const flags = msg.readUInt16BE(2);
+  if ((flags & 0x8000) !== 0) return null;
+  const qdcount = msg.readUInt16BE(4);
+  if (qdcount === 0) return null;
+
+  let offset = 12;
+  const questions = [];
+  for (let i = 0; i < qdcount; i += 1) {
+    const decoded = decodeDnsName(msg, offset);
+    if (!decoded) return null;
+    offset = decoded.nextOffset;
+    if (offset + 4 > msg.length) return null;
+    const qtype = msg.readUInt16BE(offset);
+    const qclass = msg.readUInt16BE(offset + 2);
+    offset += 4;
+    const baseClass = qclass & 0x7fff;
+    if (baseClass !== 1 && baseClass !== 255) continue;
+    questions.push({ qname: decoded.name.toLowerCase(), qtype, isQu: (qclass & 0x8000) !== 0 });
+  }
+  if (questions.length === 0) return null;
+
+  const rawHost = String(hostname() || "dsh-luban")
+    .replace(/\.local\.?$/i, "")
+    .replace(/[^a-zA-Z0-9-]/g, "-")
+    .replace(/^-+|-+$/g, "") || "dsh-luban";
+  const hostFqdn = `${rawHost.slice(0, 63)}.local.`;
+  const instanceFqdn = `${rawHost.slice(0, 48)}.${MDNS_SERVICE_TYPE}`;
+  const txtRdata = encodeDnsTxtRdata([
+    "v=2",
+    "service=dsh-luban",
+    "path=/api/workbench-v2/remote",
+    "mcp=/api/workbench-v2/remote/mcp",
+    "skill=/api/workbench-v2/remote/skill.md",
+  ]);
+  const srvRdata = encodeDnsSrvRdata(hubPort, hostFqdn);
+  const lanIps = listRankedLanIpv4().map((r) => r.ip);
+  if (lanIps.length === 0) lanIps.push("127.0.0.1");
+
+  const answerMap = new Map();
+  const extraMap = new Map();
+  const addRec = (targetMap, name, type, cacheFlush, ttl, rdata) => {
+    if (!rdata) return;
+    const key = `${name.toLowerCase()}|${type}|${rdata.toString("hex")}`;
+    if (!targetMap.has(key)) targetMap.set(key, { name, type, cacheFlush, ttl, rdata });
+  };
+  const addARecs = (targetMap, cacheFlush) => {
+    for (const ip of lanIps) {
+      addRec(targetMap, hostFqdn, 1, cacheFlush, 120, encodeDnsARdata(ip));
+    }
+  };
+
+  let matchedAny = false;
+  let anyQu = false;
+  for (const q of questions) {
+    const { qname, qtype, isQu } = q;
+    if (qname === MDNS_META_QUERY) {
+      if (qtype === 12 || qtype === 255) {
+        matchedAny = true;
+        if (isQu) anyQu = true;
+        addRec(answerMap, MDNS_META_QUERY, 12, false, 4500, encodeDnsName(MDNS_SERVICE_TYPE));
+      }
+    } else if (qname === MDNS_SERVICE_TYPE) {
+      if (qtype === 12 || qtype === 255) {
+        matchedAny = true;
+        if (isQu) anyQu = true;
+        addRec(answerMap, MDNS_SERVICE_TYPE, 12, false, 4500, encodeDnsName(instanceFqdn));
+        addRec(extraMap, instanceFqdn, 33, true, 120, srvRdata);
+        addRec(extraMap, instanceFqdn, 16, true, 4500, txtRdata);
+        addARecs(extraMap, true);
+      }
+    } else if (qname === instanceFqdn.toLowerCase()) {
+      if (qtype === 33 || qtype === 16 || qtype === 255) {
+        matchedAny = true;
+        if (isQu) anyQu = true;
+        if (qtype === 33 || qtype === 255) {
+          addRec(answerMap, instanceFqdn, 33, true, 120, srvRdata);
+          addARecs(extraMap, true);
+        }
+        if (qtype === 16 || qtype === 255) {
+          addRec(answerMap, instanceFqdn, 16, true, 4500, txtRdata);
+        }
+      }
+    } else if (qname === hostFqdn.toLowerCase()) {
+      if (qtype === 1 || qtype === 255) {
+        matchedAny = true;
+        if (isQu) anyQu = true;
+        addARecs(answerMap, true);
+      }
+    }
+  }
+  if (!matchedAny || answerMap.size === 0) return null;
+
+  for (const key of answerMap.keys()) extraMap.delete(key);
+  return {
+    reqId,
+    anyQu,
+    buildBytes(sendUnicast) {
+      const header = Buffer.alloc(12);
+      header.writeUInt16BE(sendUnicast ? reqId : 0, 0);
+      header.writeUInt16BE(0x8400, 2);
+      header.writeUInt16BE(0, 4);
+      header.writeUInt16BE(answerMap.size, 6);
+      header.writeUInt16BE(0, 8);
+      header.writeUInt16BE(extraMap.size, 10);
+      const chunks = [header];
+      for (const rec of answerMap.values()) {
+        const cls = !sendUnicast && rec.cacheFlush ? 0x8001 : 0x0001;
+        chunks.push(encodeDnsRr(rec.name, rec.type, cls, rec.ttl, rec.rdata));
+      }
+      for (const rec of extraMap.values()) {
+        const cls = !sendUnicast && rec.cacheFlush ? 0x8001 : 0x0001;
+        chunks.push(encodeDnsRr(rec.name, rec.type, cls, rec.ttl, rec.rdata));
+      }
+      return Buffer.concat(chunks);
+    },
+  };
+}
+
+async function closeHubMdnsResponder(hub) {
+  const sock = hub.mdnsSocket;
+  hub.mdnsSocket = null;
+  hub.mdnsPort = 0;
+  if (!sock) return;
+  await new Promise((resolveDone) => {
+    try {
+      sock.close(() => resolveDone());
+    } catch {
+      resolveDone();
+    }
+  });
+}
+
+async function openHubMdnsResponder(hub, mdnsPort = MDNS_PORT) {
+  await closeHubMdnsResponder(hub);
+  if (!Number.isInteger(mdnsPort) || mdnsPort <= 0) return;
+  await new Promise((resolveDone) => {
+    let sock;
+    try {
+      sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    } catch {
+      resolveDone();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolveDone();
+    };
+    sock.on("error", () => {
+      if (!settled) {
+        try { sock.close(); } catch { /* ignore */ }
+        done();
+      }
+    });
+    sock.on("message", (msg, rinfo) => {
+      if (!hub.listening || hub.port <= 0) return;
+      if (!isPrivateOrLoopbackPeer(rinfo?.address)) return;
+      const built = buildMdnsResponsePacket(msg, hub.port);
+      if (!built) return;
+      const sendUnicast = built.anyQu || rinfo.port !== MDNS_PORT;
+      const packet = built.buildBytes(sendUnicast);
+      try {
+        if (sendUnicast) {
+          sock.send(packet, rinfo.port, rinfo.address);
+        } else {
+          sock.send(packet, mdnsPort, MDNS_MULTICAST_ADDR);
+        }
+      } catch { /* ignore */ }
+    });
+    try {
+      sock.bind(mdnsPort, "0.0.0.0", () => {
+        hub.mdnsSocket = sock;
+        hub.mdnsPort = mdnsPort;
+        let joined = false;
+        for (const nic of listRankedLanIpv4()) {
+          try {
+            sock.addMembership(MDNS_MULTICAST_ADDR, nic.ip);
+            joined = true;
+          } catch { /* ignore */ }
+        }
+        if (!joined) {
+          try { sock.addMembership(MDNS_MULTICAST_ADDR); } catch { /* ignore */ }
+        }
+        try { sock.setMulticastTTL?.(255); } catch { /* ignore */ }
+        try { sock.setMulticastLoopback?.(true); } catch { /* ignore */ }
+        sock.unref?.();
+        done();
+      });
+    } catch {
+      try { sock.close(); } catch { /* ignore */ }
+      done();
+    }
+  });
+}
+
 async function closeHubServer(hub) {
   await closeHubUdpResponder(hub);
+  await closeHubMdnsResponder(hub);
   const srv = hub.server;
   hub.server = null;
   hub.listening = false;
@@ -164,7 +446,7 @@ function createHubHttpServer(hub) {
     const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress;
     if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "拒绝非局域网/热点私有网段访问。" }); return; }
     res.setHeader("access-control-allow-origin", "*");
-    res.setHeader("access-control-allow-headers", "authorization, content-type, x-workbench-remote");
+    res.setHeader("access-control-allow-headers", "authorization, content-type, x-workbench-remote, accept, mcp-session-id, mcp-protocol-version");
     res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
     if ((req.method || "GET").toUpperCase() === "OPTIONS") { res.statusCode = 204; res.end(); return; }
 
@@ -234,6 +516,8 @@ async function applyHubServerState(hub, desiredPort, opts = {}) {
     ? opts.udpDiscoverPort
     : DISCOVER_UDP_PORT;
   const disableUdpResponder = opts.disableUdpResponder === true;
+  const mdnsPort = Number.isInteger(opts.mdnsPort) && opts.mdnsPort > 0 ? opts.mdnsPort : MDNS_PORT;
+  const disableMdnsResponder = opts.disableMdnsResponder === true;
 
   if (hub.workspaces.size === 0) {
     hub.requestedPort = desiredPort;
@@ -248,6 +532,9 @@ async function applyHubServerState(hub, desiredPort, opts = {}) {
     hub.error = undefined;
     if (!disableUdpResponder && (!hub.udpSocket || hub.udpPort !== udpDiscoverPort)) {
       await openHubUdpResponder(hub, udpDiscoverPort);
+    }
+    if (!disableMdnsResponder && (!hub.mdnsSocket || hub.mdnsPort !== mdnsPort)) {
+      await openHubMdnsResponder(hub, mdnsPort);
     }
     return;
   }
@@ -271,6 +558,9 @@ async function applyHubServerState(hub, desiredPort, opts = {}) {
         hub.fallbackFrom = desiredPort > 0 && attempt.port !== desiredPort ? desiredPort : undefined;
         if (!disableUdpResponder) {
           await openHubUdpResponder(hub, udpDiscoverPort);
+        }
+        if (!disableMdnsResponder) {
+          await openHubMdnsResponder(hub, mdnsPort);
         }
         return;
       }
@@ -479,11 +769,14 @@ function resolvePortOption(cfgVal, diskVal, envRaw, fallback) {
 
 function findAdbBinary() {
   const exe = process.platform === "win32" ? "adb.exe" : "adb";
+  const home = homedir();
   const envCandidates = [
     typeof process.env.DSH_ADB_PATH === "string" ? process.env.DSH_ADB_PATH.trim() : "",
     process.env.ANDROID_HOME ? join(process.env.ANDROID_HOME, "platform-tools", exe) : "",
     process.env.ANDROID_SDK_ROOT ? join(process.env.ANDROID_SDK_ROOT, "platform-tools", exe) : "",
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Android", "Sdk", "platform-tools", exe) : "",
+    home ? join(home, "Library", "Android", "sdk", "platform-tools", exe) : "",
+    home ? join(home, "Android", "Sdk", "platform-tools", exe) : "",
   ].filter(Boolean);
   for (const candidate of envCandidates) {
     try {
@@ -657,6 +950,92 @@ function isTransportFailure(err) {
     || /超时|timeout|socket hang up/i.test(String(err?.message ?? ""));
 }
 
+function cleanManifestStr(val) {
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function sanitizeManifestItems(arr, limit, kind) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (out.length >= limit) break;
+    if (typeof item === "string") {
+      const s = item.trim();
+      if (s) out.push(s);
+    } else if (kind !== "ops" && item && typeof item === "object" && !Array.isArray(item)) {
+      const clean = {};
+      for (const k of ["id", "name", "title", "description", "packageName", "appName", "label"]) {
+        const v = cleanManifestStr(item[k]);
+        if (v) clean[k] = v;
+      }
+      if (Object.keys(clean).length > 0) out.push(clean);
+    } else if (kind === "ops" && item && typeof item === "object") {
+      const opName = cleanManifestStr(item.op || item.name);
+      if (opName) out.push(opName);
+    }
+  }
+  return out;
+}
+
+function hasTopLevelManifestKeys(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  return Boolean(
+    cleanManifestStr(raw.mcpPath)
+    || cleanManifestStr(raw.skillPath)
+    || cleanManifestStr(raw.summary)
+    || Array.isArray(raw.savedRecipes)
+    || Array.isArray(raw.recentApps)
+    || Array.isArray(raw.ops),
+  );
+}
+
+function normalizeCompanionManifest(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const name = cleanManifestStr(raw.name) || cleanManifestStr(raw.deviceName);
+  const cvRaw = Number(raw.contractVersion);
+  const contractVersion = Number.isInteger(cvRaw) && cvRaw > 0 ? cvRaw : undefined;
+  const portRaw = Number(raw.port);
+  const port = Number.isInteger(portRaw) && portRaw >= 1 && portRaw <= 65535 ? portRaw : undefined;
+  const mcpPath = cleanManifestStr(raw.mcpPath);
+  const skillPath = cleanManifestStr(raw.skillPath);
+  const summary = cleanManifestStr(raw.summary);
+  const savedRecipes = sanitizeManifestItems(raw.savedRecipes, 32, "recipes");
+  const recentApps = sanitizeManifestItems(raw.recentApps, 32, "apps");
+  const ops = sanitizeManifestItems(raw.ops, 48, "ops");
+  const hasAny = Boolean(
+    name || mcpPath || skillPath || summary || savedRecipes.length > 0 || recentApps.length > 0 || ops.length > 0,
+  );
+  if (!hasAny) return null;
+  const fetchedAt = cleanManifestStr(raw.fetchedAt) || new Date().toISOString();
+  return {
+    ...(name ? { name } : {}),
+    ...(contractVersion !== undefined ? { contractVersion } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(mcpPath ? { mcpPath } : {}),
+    ...(skillPath ? { skillPath } : {}),
+    ...(summary ? { summary } : {}),
+    savedRecipes,
+    recentApps,
+    ops,
+    fetchedAt,
+  };
+}
+
+async function fetchCompanionManifest(normalizedHost, token = "", timeoutMs = 1100) {
+  if (!normalizedHost) return null;
+  try {
+    const res = await requestCompanionJson(normalizedHost, "GET", "/companion/manifest", { token, timeoutMs });
+    const status = res?.[HTTP_STATUS_SYM] || 0;
+    if (status >= 400 || res?.ok === false) return null;
+    if (res?.manifest && typeof res.manifest === "object") {
+      return normalizeCompanionManifest(res.manifest);
+    }
+    return normalizeCompanionManifest(res);
+  } catch {
+    return null;
+  }
+}
+
 function buildMockRes() {
   const state = { statusCode: 200, headers: {}, chunks: [] };
   const res = {
@@ -696,7 +1075,7 @@ function matchChassisRoute(routes, suffix) {
 export default {
   id: "mobile-companion",
   name: "无线移动伴侣生态桥",
-  summary: "热插拔无线移动伴侣生态：动态注册 worker.errand、开放式 wb_mobile 工具、ShellMind :8953 零防火墙直连、UDP :8954 自动发现与 :8952 局域网网关。",
+  summary: "热插拔无线移动伴侣生态：动态注册 worker.errand、开放式 wb_mobile 工具、无线移动伴侣客户端 :8953 零防火墙直连、UDP :8954 / mDNS 自动发现与 :8952 局域网网关。",
   async mount(chassis, env) {
     const config = env?.config ?? {};
     const cfgReader = createConfigReader(env.homeDir, config);
@@ -704,6 +1083,8 @@ export default {
     const disableLanDiscovery = config.disableLanDiscovery === true;
     const disableOutboundLoop = config.disableOutboundLoop === true;
     const disableUdpResponder = config.disableUdpResponder === true;
+    const disableMdnsResponder = config.disableMdnsResponder === true || (Boolean(process.env.VITEST) && config.enableMdnsInTest !== true);
+    const mdnsPort = Number.isInteger(config.mdnsPort) && config.mdnsPort > 0 ? config.mdnsPort : MDNS_PORT;
     const getCompanionPort = () => cfgReader.snapshot().companionPort;
     const getDiscoverUdpPort = () => cfgReader.snapshot().discoverUdpPort;
 
@@ -749,7 +1130,19 @@ export default {
 
     const getPresence = () => {
       const fresh = lastPollMs > 0 && Date.now() - lastPollMs < PRESENCE_TTL_MS;
-      return { ...device, online: fresh, ...(device.capabilities ? { capabilities: [...device.capabilities] } : {}) };
+      return {
+        ...device,
+        online: fresh,
+        ...(device.capabilities ? { capabilities: [...device.capabilities] } : {}),
+        ...(device.manifest ? {
+          manifest: {
+            ...device.manifest,
+            ...(Array.isArray(device.manifest.savedRecipes) ? { savedRecipes: [...device.manifest.savedRecipes] } : {}),
+            ...(Array.isArray(device.manifest.recentApps) ? { recentApps: [...device.manifest.recentApps] } : {}),
+            ...(Array.isArray(device.manifest.ops) ? { ops: [...device.manifest.ops] } : {}),
+          },
+        } : {}),
+      };
     };
 
     const getOutboundState = () => ({
@@ -826,6 +1219,8 @@ export default {
       strictLanPort: snap.strictLanPort,
       udpDiscoverPort: snap.discoverUdpPort,
       disableUdpResponder,
+      mdnsPort,
+      disableMdnsResponder,
     });
 
     const unregisterFromHub = () => {
@@ -860,7 +1255,11 @@ export default {
       if (!host) return null;
       try {
         const res = await requestCompanionJson(host, "GET", "/companion/ping", { timeoutMs });
-        if (res?.ok === true && (res.service === "shellmind-mobile" || Number(res.contractVersion) >= 2)) {
+        if (res?.ok === true && (
+          res.service === "mobile-companion"
+          || Number(res.contractVersion) >= 2
+          || (typeof res.service === "string" && res.service.endsWith("-mobile"))
+        )) {
           return { host, ping: res };
         }
       } catch { /* unreachable */ }
@@ -1081,19 +1480,27 @@ export default {
       const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked"
         ? guardRaw
         : (device.guardState || "normal");
+      const incomingManifest = pingRes.manifest && typeof pingRes.manifest === "object"
+        ? normalizeCompanionManifest(pingRes.manifest)
+        : hasTopLevelManifestKeys(pingRes)
+          ? normalizeCompanionManifest(pingRes)
+          : null;
+      const nextManifest = incomingManifest || device.manifest || null;
       const caps = Array.isArray(pingRes.capabilities)
         ? pingRes.capabilities.filter((c) => typeof c === "string" && c.trim().length > 0)
-        : device.capabilities;
+        : device.capabilities || (nextManifest?.ops?.length ? [...nextManifest.ops] : undefined);
+      const nextDeviceName = typeof pingRes.deviceName === "string" && pingRes.deviceName.trim()
+        ? pingRes.deviceName.trim()
+        : (device.deviceName || nextManifest?.name || "");
       device = {
         ...device,
         online: true,
         deviceId: typeof pingRes.deviceId === "string" && pingRes.deviceId.trim()
           ? pingRes.deviceId.trim()
-          : (device.deviceId || "shellmind-mobile"),
-        ...(typeof pingRes.deviceName === "string" && pingRes.deviceName.trim()
-          ? { deviceName: pingRes.deviceName.trim() }
-          : device.deviceName ? { deviceName: device.deviceName } : {}),
+          : (device.deviceId || "mobile-companion"),
+        ...(nextDeviceName ? { deviceName: nextDeviceName } : {}),
         ...(caps ? { capabilities: caps } : {}),
+        ...(nextManifest ? { manifest: nextManifest } : {}),
         guardState,
         transport: "outbound-8953",
         companionUrl: `http://${normalizedHost}`,
@@ -1181,8 +1588,14 @@ export default {
       outboundPaired = true;
       consecutiveTransportFailures = 0;
       lastOutboundError = "";
-      updateDeviceFromCompanion(normalizedHost, pingRes);
-      emitProgress(`已直连配对手机伴侣 ${device.deviceName || normalizedHost}`, {
+      const pingManifest = pingRes.manifest && typeof pingRes.manifest === "object"
+        ? normalizeCompanionManifest(pingRes.manifest)
+        : hasTopLevelManifestKeys(pingRes)
+          ? normalizeCompanionManifest(pingRes)
+          : null;
+      const fetchedManifest = pingManifest ? null : await fetchCompanionManifest(normalizedHost, snap.token, 1100);
+      updateDeviceFromCompanion(normalizedHost, fetchedManifest ? { ...pingRes, manifest: fetchedManifest } : pingRes);
+      emitProgress(`已直连配对手机伴侣 ${device.manifest?.name || device.deviceName || normalizedHost}`, {
         deviceId: device.deviceId,
         companionUrl: `http://${normalizedHost}`,
       });
@@ -1275,7 +1688,7 @@ export default {
         const suffix = targetUrl.pathname.slice("/api/workbench-v2".length);
         const route = matchChassisRoute(routes, suffix);
         if (route) {
-          const defaultGet = suffix === "/state" || suffix === "/remote/state" || suffix === "/remote/ping" || suffix === "/remote/discover" || suffix === "/remote/guide";
+          const defaultGet = suffix === "/state" || suffix === "/remote/state" || suffix === "/remote/ping" || suffix === "/remote/discover" || suffix === "/remote/guide" || suffix === "/remote/skill.md";
           const method = typeof payload.method === "string" && payload.method.trim()
             ? payload.method.trim().toUpperCase()
             : defaultGet ? "GET" : "POST";
@@ -1318,7 +1731,7 @@ export default {
           : {}),
         ...(payload.questionId !== undefined ? { questionId: payload.questionId } : {}),
         ...(payload.answer !== undefined ? { answer: payload.answer } : {}),
-        channel: "shellmind-mobile",
+        channel: typeof payload.channel === "string" && payload.channel.trim() ? payload.channel.trim() : "mobile-companion",
         senderId: typeof payload.senderId === "string" && payload.senderId.trim() ? payload.senderId.trim() : "mobile",
       };
       try {
@@ -1357,7 +1770,7 @@ export default {
 
       const knownId = typeof device.deviceId === "string" ? device.deviceId.trim() : "";
       const hitId = typeof hit.ping?.deviceId === "string" ? hit.ping.deviceId.trim() : "";
-      if (knownId && knownId !== "shellmind-mobile" && hitId && hitId !== knownId) {
+      if (knownId && knownId !== "mobile-companion" && hitId && hitId !== knownId) {
         return false;
       }
 
@@ -1369,7 +1782,7 @@ export default {
       if (hit.host !== snap.companionHost) {
         cfgReader.savePatch({ companionHost: hit.host });
       }
-      emitProgress(`自动重连手机伴侣 ${device.deviceName || hit.host}`, {
+      emitProgress(`自动重连手机伴侣 ${device.manifest?.name || device.deviceName || hit.host}`, {
         deviceId: device.deviceId,
         companionUrl: `http://${hit.host}`,
       });
@@ -1392,6 +1805,18 @@ export default {
           } else {
             consecutiveTransportFailures += 1;
             await tryAutoHealCompanionHost(snap);
+          }
+        }
+
+        if (activePhoneHost && !device.manifest) {
+          const m = await fetchCompanionManifest(activePhoneHost, snap.token, 1100);
+          if (m) {
+            device = {
+              ...device,
+              manifest: m,
+              ...(!device.capabilities && m.ops?.length ? { capabilities: [...m.ops] } : {}),
+              ...(!device.deviceName && m.name ? { deviceName: m.name } : {}),
+            };
           }
         }
 
@@ -1640,19 +2065,40 @@ export default {
       }
       const disc = await discoverCompanion({ quickOnly: false });
       let pairError;
+      let discManifest = null;
       if (disc.found) {
         const pairingCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
         const pairRes = await connectAndPairPhone(disc.found, pairingCode);
         if (!pairRes.ok) pairError = pairRes.error;
+        discManifest = device.manifest
+          || (disc.ping?.manifest && typeof disc.ping.manifest === "object" ? normalizeCompanionManifest(disc.ping.manifest) : null)
+          || (hasTopLevelManifestKeys(disc.ping) ? normalizeCompanionManifest(disc.ping) : null);
+        if (!discManifest) {
+          discManifest = await fetchCompanionManifest(disc.found, cfgReader.snapshot().token, 1100);
+        }
+        if (discManifest) {
+          device = {
+            ...device,
+            manifest: discManifest,
+            ...(!device.capabilities && discManifest.ops?.length ? { capabilities: [...discManifest.ops] } : {}),
+            ...(!device.deviceName && discManifest.name ? { deviceName: discManifest.name } : {}),
+          };
+        }
       }
       const presence = getPresence();
       const deviceHosts = [...new Set([...(disc.found ? [disc.found] : []), ...disc.candidates])];
-      const devices = deviceHosts.map((host) => ({
-        host,
-        name: (host === disc.found && (disc.ping?.deviceName || presence.deviceName))
-          ? String(disc.ping?.deviceName || presence.deviceName)
-          : host,
-      }));
+      const devices = deviceHosts.map((host) => {
+        const isFound = host === disc.found;
+        const m = isFound ? (discManifest || presence.manifest) : undefined;
+        const name = isFound
+          ? String(m?.name || disc.ping?.deviceName || presence.deviceName || host)
+          : host;
+        return {
+          host,
+          name,
+          ...(m ? { manifest: m, ...(m.summary ? { summary: m.summary } : {}) } : {}),
+        };
+      });
       sendJson(res, 200, {
         ok: true,
         found: disc.found,
@@ -1694,7 +2140,7 @@ export default {
         if (!disc.found) {
           sendJson(res, 404, {
             ok: false,
-            error: "局域网内未发现开启 ShellMind 伴侣服务（:8953）的手机，请确认手机与电脑同网段后手动输入手机 IP。",
+            error: "局域网内未发现开启无线移动伴侣客户端（:8953）的手机，请确认手机与电脑同网段后手动输入手机 IP。",
             candidates: disc.candidates,
           });
           return;
@@ -1724,11 +2170,17 @@ export default {
         sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
         return;
       }
+      const incomingManifest = body.manifest && typeof body.manifest === "object"
+        ? normalizeCompanionManifest(body.manifest)
+        : null;
+      const nextManifest = incomingManifest || device.manifest || null;
       const deviceId = typeof body.deviceId === "string" && body.deviceId.trim() ? body.deviceId.trim() : device.deviceId || "mobile-companion";
-      const deviceName = typeof body.deviceName === "string" && body.deviceName.trim() ? body.deviceName.trim() : device.deviceName;
+      const deviceName = typeof body.deviceName === "string" && body.deviceName.trim()
+        ? body.deviceName.trim()
+        : (device.deviceName || nextManifest?.name);
       const caps = Array.isArray(body.capabilities)
         ? body.capabilities.filter((c) => typeof c === "string" && c.trim().length > 0)
-        : device.capabilities;
+        : device.capabilities || (nextManifest?.ops?.length ? [...nextManifest.ops] : undefined);
       const wasOnline = getPresence().online;
       lastPollMs = Date.now();
       last8952PollMs = lastPollMs;
@@ -1739,10 +2191,11 @@ export default {
         deviceId,
         ...(deviceName ? { deviceName } : {}),
         ...(caps ? { capabilities: caps } : {}),
+        ...(nextManifest ? { manifest: nextManifest } : {}),
         guardState: device.guardState,
         lastSeenAt: new Date(lastPollMs).toISOString(),
       };
-      if (!wasOnline) emitProgress(`手机伴侣 ${deviceName || deviceId} 已上线就绪`, { deviceId });
+      if (!wasOnline) emitProgress(`手机伴侣 ${nextManifest?.name || deviceName || deviceId} 已上线就绪`, { deviceId });
 
       const immediate = queue.shift();
       if (immediate) { sendJson(res, 200, { ok: true, contractVersion: 2, action: immediate, serverTime: new Date().toISOString() }); return; }
@@ -1814,6 +2267,7 @@ export default {
         reason: { type: "string", description: "可选：交由机主接管说明" },
         ticketId: { type: "string", description: "可选：关联工单号" },
         readOnly: { type: "boolean", description: "可选：只读标志" },
+        includeScreenshot: { type: "boolean", description: "可选：要求手机伴侣回传当前画面截图（registerPreview 为 true 时自动开启）" },
         registerPreview: { type: "boolean", description: "可选：将手机回传截图保存至原型目录并注册到原型沙盘（wb_plan preview）" },
         previewLabel: { type: "string", description: "可选：注册到原型沙盘时的可读标签" },
         timeoutMs: { type: "number", description: "可选：等待手机回传超时毫秒（默认 25000，上限 45000）" },
@@ -1836,6 +2290,9 @@ export default {
         delete params.allowQueueOffline;
         delete params.registerPreview;
         delete params.previewLabel;
+        if (registerPreview && params.includeScreenshot === undefined && params.screenshot === undefined) {
+          params.includeScreenshot = true;
+        }
 
         const action = { actionId: `mob-${randomUUID().slice(0, 8)}`, op, params, createdAt: new Date().toISOString(), ...(ticketId ? { ticketId } : {}) };
         const snap = cfgReader.snapshot();
@@ -1895,7 +2352,13 @@ export default {
           try {
             const res = await requestCompanionJson(targetHost, "POST", "/companion/exec", {
               token: snap.token,
-              body: { actionId: action.actionId, ...(ticketId ? { ticketId } : {}), op, params },
+              body: {
+                actionId: action.actionId,
+                ...(ticketId ? { ticketId } : {}),
+                op,
+                ...(params.includeScreenshot === true ? { includeScreenshot: true } : {}),
+                params,
+              },
               timeoutMs,
             });
             const guardRaw = typeof res?.guardState === "string" ? res.guardState.trim() : "";
@@ -1961,6 +2424,30 @@ export default {
       },
     });
 
+    const buildCompanionSummary = () => {
+      const presence = getPresence();
+      const m = presence.manifest;
+      const name = m?.name || presence.deviceName || "无线移动伴侣客户端";
+      const statusLabel = presence.online ? "在线" : "离线";
+      const parts = [`${name}（${statusLabel}）`];
+      if (m?.summary) parts.push(`能力简介：${m.summary}`);
+      const formatEntry = (x) => {
+        if (typeof x === "string") return x;
+        if (x && typeof x === "object") return x.name || x.title || x.appName || x.label || x.id || x.packageName || "";
+        return "";
+      };
+      const recipes = Array.isArray(m?.savedRecipes) ? m.savedRecipes.map(formatEntry).filter(Boolean) : [];
+      if (recipes.length > 0) parts.push(`已存配方：${recipes.slice(0, 12).join("、")}`);
+      const apps = Array.isArray(m?.recentApps) ? m.recentApps.map(formatEntry).filter(Boolean) : [];
+      if (apps.length > 0) parts.push(`最近应用：${apps.slice(0, 12).join("、")}`);
+      const ops = Array.isArray(m?.ops) && m.ops.length > 0
+        ? m.ops
+        : Array.isArray(presence.capabilities) ? presence.capabilities : [];
+      if (ops.length > 0) parts.push(`可用操作：${ops.slice(0, 24).join(", ")}`);
+      parts.push("单步快查可直调 wb_mobile（如 bg_search），多步翻页或长链路 UI 操作请委派轻量隔离角色 worker.errand 执行并只回传结构化摘要，避免原始 UI 树污染主控上下文。");
+      return parts.join(" | ");
+    };
+
     chassis.contributeState?.("mobileCompanion", () => {
       const listening = isEntryActiveInHub() && hub.listening;
       const port = activeLanPort();
@@ -1975,6 +2462,7 @@ export default {
         ...(hub.error && !listening ? { lanError: hub.error } : {}),
         candidateUrls: computeCandidateUrls(port),
         mobileDevice: getPresence(),
+        companionSummary: buildCompanionSummary(),
         pendingMobileActions: queue.map((a) => ({ actionId: a.actionId, op: a.op, createdAt: a.createdAt, ...(a.ticketId ? { ticketId: a.ticketId } : {}) })),
         outbound: getOutboundState(),
       };

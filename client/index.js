@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "9fbb5ae2726c";
+      var CLIENT_BUNDLE_HASH = "cd3b4d787415";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -5085,8 +5085,91 @@ function collectCompanionCandidates(scan) {
   return out;
 }
 
+function buildRemoteAiBootstrapCard(state, rc, tok) {
+  var mc = state && state.mobileCompanion && typeof state.mobileCompanion === "object" ? state.mobileCompanion : null;
+  var mob = mc && mc.mobileDevice && typeof mc.mobileDevice === "object" ? mc.mobileDevice : null;
+  var man = mob && mob.manifest && typeof mob.manifest === "object" ? mob.manifest : null;
+  var apiOrigin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
+  var rawBase = (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0])
+    ? mc.candidateUrls[0]
+    : (apiOrigin + API + "/remote");
+  var base = String(rawBase || "").replace(/\/+$/, "");
+  var tokenText = String(tok || "").trim();
+  var lines = [
+    "### DSH 鲁班工作台 · AI 接入引导卡",
+    "- Skill 说明书: " + base + "/skill.md" + (tokenText ? ("?token=" + tokenText) : ""),
+    "- Streamable HTTP MCP: " + base + "/mcp",
+    tokenText ? ("- Authorization: Bearer " + tokenText) : "- Authorization: Bearer <token>",
+    "- 本机动态端点发现文件: ~/.dsh/workbench-v2/runtime-endpoint.json",
+  ];
+  if (man) {
+    var cName = String(man.name || (mob && mob.deviceName) || "无线移动伴侣客户端");
+    var cBase = (mob && mob.companionUrl) ? String(mob.companionUrl).replace(/\/+$/, "") : "";
+    if (man.skillPath) {
+      var sPath = String(man.skillPath);
+      var sFull = (!/^https?:\/\//i.test(sPath) && cBase) ? (cBase + (sPath.charAt(0) === "/" ? "" : "/") + sPath) : sPath;
+      lines.push("- 伴侣客户端 (" + cName + ") Skill 路径: " + sFull);
+    }
+    if (man.mcpPath) {
+      var mPath = String(man.mcpPath);
+      var mFull = (!/^https?:\/\//i.test(mPath) && cBase) ? (cBase + (mPath.charAt(0) === "/" ? "" : "/") + mPath) : mPath;
+      lines.push("- 伴侣客户端 (" + cName + ") MCP 路径: " + mFull);
+    }
+  }
+  return lines.join("\n");
+}
+
+function copyRemoteAiBootstrapCard(state, rc) {
+  var existingTok = state && state.remoteRevealedToken ? String(state.remoteRevealedToken).trim() : "";
+  if (existingTok) {
+    var readyCard = buildRemoteAiBootstrapCard(state, rc, existingTok);
+    bridgeCopyText(readyCard, "已复制 AI 接入引导卡");
+    return Promise.resolve(readyCard);
+  }
+  if (typeof fetch !== "function") {
+    var offlineCard = buildRemoteAiBootstrapCard(state, rc, "");
+    bridgeCopyText(offlineCard, "已复制 AI 接入引导卡");
+    return Promise.resolve(offlineCard);
+  }
+  store.set({ remoteBusy: "ai-card" });
+  return remotePostJson(URLS.remote + "/token", { action: "reveal" }).then(function (res) {
+    var tok = (res && res.token) ? String(res.token).trim() : "";
+    store.set({ remoteBusy: "", remoteRevealedToken: tok });
+    var curState = (typeof store.get === "function" ? store.get() : null) || state;
+    var card = buildRemoteAiBootstrapCard(curState, rc, tok);
+    bridgeCopyText(card, "已复制 AI 接入引导卡");
+    return card;
+  }).catch(function (err) {
+    store.set({ remoteBusy: "" });
+    flash("获取访问密钥失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+
+function renderRemoteAiCardButton(state, rc) {
+  var busy = state && state.remoteBusy === "ai-card";
+  return h("button", {
+    type: "button",
+    className: "wb-btn",
+    "data-remote-ai-card": "true",
+    disabled: busy,
+    onClick: function () { copyRemoteAiBootstrapCard(state, rc); },
+  }, busy ? "生成引导卡…" : "📋 复制 AI 接入引导卡");
+}
+
 function renderCompanionOutboundControls(state, mc) {
   var ob = (mc && mc.outbound && typeof mc.outbound === "object") ? mc.outbound : {};
+  var mob = (mc && mc.mobileDevice && typeof mc.mobileDevice === "object") ? mc.mobileDevice : {};
+  var man = (mob && mob.manifest && typeof mob.manifest === "object") ? mob.manifest : null;
+  var manifestParts = [];
+  if (man) {
+    if (man.name) manifestParts.push(String(man.name));
+    if (man.summary) manifestParts.push(String(man.summary));
+    var rCount = Array.isArray(man.savedRecipes) ? man.savedRecipes.length : 0;
+    var oCount = Array.isArray(man.ops) ? man.ops.length : 0;
+    if (rCount || oCount || !manifestParts.length) manifestParts.push("配方 " + rCount + " · 操作 " + oCount);
+  }
+  var manifestLine = manifestParts.length ? manifestParts.join(" · ") : "";
   var active = ob.active === true;
   var scanning = state && state.remoteBusy === "mobile-discover";
   var pairing = state && state.remoteBusy === "mobile-pair";
@@ -5106,6 +5189,7 @@ function renderCompanionOutboundControls(state, mc) {
       type: "button", className: "wb-btn", "data-companion-discover": "true",
       disabled: scanning || pairing, onClick: companionDiscover,
     }, scanning ? "扫描中…" : "🔍 扫描局域网手机")),
+  manifestLine ? h("span", { className: "wb-muted", "data-companion-manifest": "true" }, manifestLine) : null,
   active && ob.companionUrl ? h("span", { className: "wb-muted" },
     "直连地址：" + ob.companionUrl + (ob.paired ? " · 已配对" : "") + (typeof ob.relayedCount === "number" ? (" · 已中继 " + ob.relayedCount + " 次") : "")) : null,
   ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + ob.error) : null,
@@ -5385,7 +5469,8 @@ function remoteCommanderBody(state, compact) {
       h("div", { className: "wb-row" },
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
         h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),
-        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "📱 教我用手机网页 / 快捷指令"))),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "📱 教我用手机网页 / 快捷指令"),
+        typeof renderRemoteAiCardButton === "function" ? renderRemoteAiCardButton(state, rc) : null)),
     remoteCompanionCard(state, rc),
     h("div", { className: "wb-card" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },

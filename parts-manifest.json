@@ -226,6 +226,10 @@
         "route:/remote/ui",
         "route:/remote/guide",
         "route:/remote/seed-adapter",
+        "route:/remote/skill.md",
+        "route:/remote/mcp",
+        "route:/remote/mobile",
+        "route:/remote/companion/install",
         "event:remote.notify"
       ],
       "standalone": true,

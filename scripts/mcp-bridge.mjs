@@ -57,11 +57,13 @@ function resolveRolePolicy(rawRole, rolesList) {
   let category = inferCategoryFromRole(roleKey);
   const allowSet = new Set();
   const denySet = new Set();
+  let hasAllow = false;
   for (const node of chain) {
     if (node.category === "coordinator" || node.category === "worker" || node.category === "qa") {
       category = node.category;
     }
     if (Array.isArray(node.tools?.allow)) {
+      hasAllow = true;
       for (const name of node.tools.allow) {
         if (typeof name === "string" && name.trim()) allowSet.add(name.trim());
       }
@@ -72,24 +74,57 @@ function resolveRolePolicy(rawRole, rolesList) {
       }
     }
   }
+  const matchedRole = chain[chain.length - 1];
+  const inheritsBuiltinAllow = Boolean(
+    matchedRole?.builtin === true ||
+    (matchedRole && !Array.isArray(matchedRole.tools?.allow) && chain.some((n) => n.builtin === true)),
+  );
   return {
-    matchedRole: chain[chain.length - 1],
+    matchedRole,
     category,
     allowSet,
     denySet,
+    hasAllow,
+    inheritsBuiltinAllow,
   };
 }
 
-function isDynamicToolAllowed(tool, rawRole, rolesList = []) {
+function matchesGrantPattern(toolName, pattern) {
+  const pat = typeof pattern === "string" ? pattern.trim() : "";
+  return Boolean(pat) && (pat === toolName || (pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1))));
+}
+
+function isDynamicToolAllowed(tool, rawRole, rolesList = [], grantsList = []) {
   const toolName = String(tool?.name || "").trim();
   if (!toolName) return false;
-  const { matchedRole, category, allowSet, denySet } = resolveRolePolicy(rawRole, rolesList);
+  const roleKey = String(rawRole || "").trim().toLowerCase() || "coordinator";
+  const { matchedRole, category, allowSet, denySet, hasAllow, inheritsBuiltinAllow } = resolveRolePolicy(rawRole, rolesList);
   const hasExplicitRoles = Array.isArray(tool?.roles);
-  if (hasExplicitRoles && !tool.roles.includes(category)) return false;
+  const matchesRole =
+    !hasExplicitRoles ||
+    tool.roles.length === 0 ||
+    tool.roles.some((r) => {
+      const clean = String(r || "").trim().toLowerCase();
+      return clean === category || clean === roleKey;
+    });
+  if (!matchesRole) return false;
   if (denySet.has(toolName)) return false;
-  if (allowSet.size > 0) {
-    if (allowSet.has(toolName)) return true;
-    if (hasExplicitRoles && !BUILTIN_WORKBENCH_TOOLS.has(toolName) && matchedRole?.builtin === true) {
+  const grantAllowed =
+    Array.isArray(grantsList) &&
+    grantsList.some(
+      (g) =>
+        g &&
+        Array.isArray(g.roles) &&
+        Array.isArray(g.allow) &&
+        g.roles.some((r) => {
+          const clean = String(r || "").trim().toLowerCase();
+          return clean === roleKey || clean === category;
+        }) &&
+        g.allow.some((p) => matchesGrantPattern(toolName, p)),
+    );
+  if (hasAllow || allowSet.size > 0) {
+    if (allowSet.has(toolName) || grantAllowed) return true;
+    if (hasExplicitRoles && !BUILTIN_WORKBENCH_TOOLS.has(toolName) && inheritsBuiltinAllow) {
       return true;
     }
     return false;
@@ -203,8 +238,9 @@ async function handle(req) {
       workspaceDir = state.workspaceDir || workspaceDir;
       if (Array.isArray(state.tools) && state.tools.length > 0) {
         const rolesList = Array.isArray(state.roles) ? state.roles : [];
+        const grantsList = Array.isArray(state.roleToolGrants) ? state.roleToolGrants : [];
         tools = state.tools
-          .filter((t) => isDynamicToolAllowed(t, roleEnv, rolesList))
+          .filter((t) => isDynamicToolAllowed(t, roleEnv, rolesList, grantsList))
           .map((t) => ({
             name: t.name,
             description: t.description || t.name,

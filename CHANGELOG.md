@@ -8,6 +8,17 @@
 
 > **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
 
+### 🔌 零硬编码 `RoleToolGrant` 通用授权插槽与继承派生角色放行
+
+- **内核与零件 `RoleToolGrant` 通用插槽（`core/contracts.ts` + `core/kernel.ts` + `core/entry.ts` + `parts/dropin-parts/`）**：新增 `RoleToolGrant`（`id` / `roles` / `allow`）与 `chassis.{registerRoleToolGrant,unregisterRoleToolGrant,getRoleToolGrants}`，支持从 `config.roleToolGrants` 预置或由 `DropinModule.roleToolGrants` 在挂载时自动注册、热卸载时自动注销，支持精确工具名与尾部 `*` 前缀模式。
+- **全链路物理封闭与发现一致性（`parts/role-confinement/index.ts` + `loader/host-bridge.js` + `scripts/mcp-bridge.mjs` + `parts/remote-commander/self-describe.ts`）**：新增 `matchingRoleToolGrants` 与继承链 `inheritsBuiltinAllow`（对未自定义 `tools.allow` 的内置衍生角色自动放行匹配工具），将 `getRoleToolGrants()` 纳入 `host-bridge.js` 封闭签名与 `/state.roleToolGrants`（供 `mcp-bridge.mjs` 与 `/remote/skill.md`、`/remote/mcp` 同步过滤），`tools.deny` 红线（如 `ask_user` / `wb_ticket`）永远不可被任何授权绕过。单测总计扩展至 `29` 套 / `394` 个。
+
+### 🌐 开放自描述 MCP 协议 · 零点击懒挂载 · 动态角色放行 · 哲学纯化
+
+- **开放自描述接入协议（`GET /remote/skill.md` + Streamable HTTP `POST /remote/mcp` + 「📋 复制 AI 接入引导卡」）**：新增 [`parts/remote-commander/self-describe.ts`](parts/remote-commander/self-describe.ts) 提供 `GET /remote/skill.md`（支持 `?token=` / `Bearer` / 本机回环免密，实时输出工具列表与伴侣 `manifest`）与 Streamable HTTP `POST /remote/mcp`（支持 `initialize`、`notifications/initialized` 202、`tools/list`、`tools/call` 并透传图像多模态块）；桌面「📱 手机遥控」新增 **「📋 复制 AI 接入引导卡」**，一键生成包含 `skill.md`、`/remote/mcp`、Bearer 密钥与伴侣入口的纯正中立接入卡。
+- **零点击 `/remote/mobile/*` 懒挂载 + `builtin` 动态角色放行**：新增 [`parts/remote-commander/companion-lazy.ts`](parts/remote-commander/companion-lazy.ts)，首次访问 `/remote/mobile/*` 即可零点击自动播种并热挂载 `mobile-companion.mjs`（尊重手动 `disabled` 状态且并发去重）；`parts/role-confinement/index.ts` 与 `loader/host-bridge.js` 对 `builtin: true` 核心角色（`coordinator` / `worker.*` / `qa.blackbox`）通过 `matchingRegisteredTools` 动态放行匹配其角色/类别的热插拔工具（如 `wb_mobile`），彻底消除硬编码白名单门槛。
+- **伴侣 `manifest` 吸收、`companionSummary` 透出、`includeScreenshot` 透传与 mDNS `_dsh-luban._tcp.local.`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在配对时吸收 `/companion/manifest`（`ops` / `savedRecipes` / `recentApps`）并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 统一透出 `companionSummary`；调用 `wb_mobile` 传入 `registerPreview: true` 时自动补全 `includeScreenshot: true` 将手机画面直接注册进同源 `/preview` 沙盘；新增 RFC 6762/6763 **mDNS `_dsh-luban._tcp.local.`** 应答器与纯中立命名/哲学清理（消除特定伴侣硬编码与多余门禁，测试覆盖扩充至 `29` 套 / `392` 个单测）。
+
 ### 📡 无线伴侣 `:8952` 端口自愈顺延 · UDP `:8954` Hub 应答 · Tailscale / ADB 自动发现 · 纯 ES5 SVG 二维码
 
 - **`:8952` `EADDRINUSE` 自动顺延与 `lanFallbackFrom`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在 `:8952` 被占用时自动按 `8955..8962 -> 0` 顺延监听并向前端报告 `lanFallbackFrom`，不再因端口冲突导致网关静默离线。

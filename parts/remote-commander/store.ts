@@ -203,7 +203,6 @@ export class RemoteConfigStore {
     webhookSecret?: unknown;
     notify?: unknown;
     feishuAllowedSenders?: unknown;
-    allowPrivateWebhook?: unknown;
     lanPort?: unknown;
     errandRoleId?: unknown;
   }): RemoteConfig {

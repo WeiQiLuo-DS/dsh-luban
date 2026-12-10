@@ -53,7 +53,10 @@ interface MockPhoneServer {
   close: () => Promise<void>;
 }
 
-async function startMockPhoneCompanion(expectedToken: string, opts: { pairingCode?: string; paired?: boolean } = {}): Promise<MockPhoneServer> {
+async function startMockPhoneCompanion(
+  expectedToken: string,
+  opts: { pairingCode?: string; paired?: boolean; manifest?: Record<string, unknown> } = {},
+): Promise<MockPhoneServer> {
   let requiredPairingCode = opts.pairingCode ?? "";
   let isPaired = opts.paired ?? false;
   let outboxQueue: Array<{ reqId: string; payload: Record<string, unknown> }> = [];
@@ -92,6 +95,15 @@ async function startMockPhoneCompanion(expectedToken: string, opts: { pairingCod
         virtualDisplayReady: true,
         paired: isPaired,
       });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/companion/manifest") {
+      if (!opts.manifest) {
+        send(404, { ok: false, error: "Not found" });
+        return;
+      }
+      send(200, { ok: true, manifest: opts.manifest });
       return;
     }
 
@@ -867,5 +879,244 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(discJson.pairError).toContain("配对码");
     expect(discJson.message).toContain(phone.host);
     expect(discJson.message).toContain("配对码");
+  });
+
+  it("ingests /companion/manifest into device.manifest & companionSummary, and passes includeScreenshot: true when registerPreview: true", async () => {
+    const ws = makeTemp("wb-mob-manifest-");
+    const homeDir = makeTemp("wb-mob-manifest-home-");
+    const token = "tok_test_manifest_123";
+    const sampleB64 = "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+    const phone = await startMockPhoneCompanion(token, {
+      paired: true,
+      manifest: {
+        name: "Pocket Droid Companion",
+        contractVersion: 2,
+        port: 8953,
+        mcpPath: "/companion/mcp",
+        skillPath: "/companion/skill.md",
+        summary: "Android virtual-display automation",
+        savedRecipes: ["price_compare", { id: "r2", name: "cart_check" }],
+        recentApps: ["com.example.shop"],
+        ops: ["bg_open", "bg_search", "bg_snapshot"],
+      },
+    });
+    phone.setExecHandler((body) => ({
+      ok: true,
+      actionId: body.actionId,
+      guardState: "normal",
+      screenshotJpegB64: sampleB64,
+    }));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [blueprintBoardPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const contrib = kernel.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib?.() as { lanPort: number }).lanPort;
+
+    const pairRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: phone.host }),
+    });
+    expect(pairRes.status).toBe(200);
+    const pairJson = (await pairRes.json()) as {
+      device: { manifest?: { name: string; mcpPath: string; skillPath: string; savedRecipes: unknown[]; recentApps: unknown[]; ops: string[] } };
+    };
+    expect(pairJson.device.manifest).toMatchObject({
+      name: "Pocket Droid Companion",
+      mcpPath: "/companion/mcp",
+      skillPath: "/companion/skill.md",
+      summary: "Android virtual-display automation",
+      savedRecipes: ["price_compare", { id: "r2", name: "cart_check" }],
+      recentApps: ["com.example.shop"],
+      ops: ["bg_open", "bg_search", "bg_snapshot"],
+    });
+
+    const stateAfterPair = contrib?.() as { companionSummary: string; mobileDevice: { manifest?: { name: string } } };
+    expect(stateAfterPair.mobileDevice.manifest?.name).toBe("Pocket Droid Companion");
+    expect(stateAfterPair.companionSummary).toContain("Pocket Droid Companion");
+    expect(stateAfterPair.companionSummary).toContain("在线");
+    expect(stateAfterPair.companionSummary).toContain("Android virtual-display automation");
+    expect(stateAfterPair.companionSummary).toContain("price_compare");
+    expect(stateAfterPair.companionSummary).toContain("com.example.shop");
+    expect(stateAfterPair.companionSummary).toContain("bg_search");
+    expect(stateAfterPair.companionSummary).toContain("worker.errand");
+
+    await kernel.handleTool(
+      "wb_mobile",
+      {
+        op: "bg_snapshot",
+        registerPreview: true,
+        previewLabel: "自动截图透传",
+        timeoutMs: 3000,
+      },
+      { role: "qa", actor: "qa.blackbox" },
+    );
+    expect(phone.execCalls).toHaveLength(1);
+    expect(phone.execCalls[0]).toMatchObject({
+      op: "bg_snapshot",
+      includeScreenshot: true,
+      params: { includeScreenshot: true },
+    });
+  });
+
+  it("responds to RFC 6762/6763 mDNS _dsh-luban._tcp.local. queries with SRV port and TXT records", async () => {
+    const ws = makeTemp("wb-mob-mdns-");
+    const homeDir = makeTemp("wb-mob-mdns-home-");
+    const token = "tok_test_mdns_123";
+
+    const probeSock = dgram.createSocket("udp4");
+    await new Promise<void>((resolve) => probeSock.bind(0, "127.0.0.1", () => resolve()));
+    const mdnsPort = probeSock.address().port;
+    await new Promise<void>((resolve) => probeSock.close(() => resolve()));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: {
+        lanPort: 0,
+        mdnsPort,
+        enableMdnsInTest: true,
+        disableLanDiscovery: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+      },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const state = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as { lanListening: boolean; lanPort: number };
+    expect(state.lanListening).toBe(true);
+    expect(state.lanPort).toBeGreaterThan(0);
+
+    const encodeQName = (fqdn: string) => {
+      const chunks: Buffer[] = [];
+      for (const label of fqdn.replace(/\.+$/, "").split(".")) {
+        const b = Buffer.from(label, "utf8");
+        chunks.push(Buffer.from([b.length]), b);
+      }
+      chunks.push(Buffer.from([0]));
+      return Buffer.concat(chunks);
+    };
+
+    const readName = (buf: Buffer, start: number): { name: string; next: number } => {
+      const labels: string[] = [];
+      let off = start;
+      let end = -1;
+      let jumps = 0;
+      while (off < buf.length) {
+        const len = buf[off];
+        if (len === 0) {
+          if (end === -1) end = off + 1;
+          return { name: labels.join(".") + ".", next: end };
+        }
+        if ((len & 0xc0) === 0xc0) {
+          if (end === -1) end = off + 2;
+          jumps += 1;
+          expect(jumps).toBeLessThanOrEqual(16);
+          off = ((len & 0x3f) << 8) | buf[off + 1];
+          continue;
+        }
+        off += 1;
+        labels.push(buf.subarray(off, off + len).toString("utf8"));
+        off += len;
+      }
+      throw new Error("unterminated DNS name");
+    };
+
+    const client = dgram.createSocket("udp4");
+    cleanups.push(() => new Promise<void>((resolve) => {
+      try { client.close(() => resolve()); } catch { resolve(); }
+    }));
+    await new Promise<void>((resolve) => client.bind(0, "127.0.0.1", () => resolve()));
+
+    // Build PTR query for _dsh-luban._tcp.local.
+    const hdr = Buffer.alloc(12);
+    hdr.writeUInt16BE(0x1234, 0);
+    hdr.writeUInt16BE(0x0000, 2); // QR=0 standard query
+    hdr.writeUInt16BE(1, 4); // qdcount=1
+    const qTail = Buffer.alloc(4);
+    qTail.writeUInt16BE(12, 0); // PTR
+    qTail.writeUInt16BE(1, 2); // IN
+    const queryPkt = Buffer.concat([hdr, encodeQName("_dsh-luban._tcp.local."), qTail]);
+
+    const respPkt = await new Promise<Buffer>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        client.off("message", onMsg);
+        reject(new Error("mDNS query timed out"));
+      }, 2000);
+      const onMsg = (msg: Buffer) => {
+        clearTimeout(timer);
+        client.off("message", onMsg);
+        resolve(msg);
+      };
+      client.on("message", onMsg);
+      client.send(queryPkt, mdnsPort, "127.0.0.1");
+    });
+
+    expect(respPkt.readUInt16BE(0)).toBe(0x1234);
+    expect(respPkt.readUInt16BE(2) & 0x8400).toBe(0x8400); // QR=1, AA=1
+    const ancount = respPkt.readUInt16BE(6);
+    const arcount = respPkt.readUInt16BE(10);
+    expect(ancount).toBeGreaterThanOrEqual(1);
+    expect(arcount).toBeGreaterThanOrEqual(2);
+
+    let offset = 12;
+    const qdcount = respPkt.readUInt16BE(4);
+    for (let i = 0; i < qdcount; i += 1) {
+      offset = readName(respPkt, offset).next + 4;
+    }
+
+    const records: Array<{ name: string; type: number; rdata: Buffer }> = [];
+    for (let i = 0; i < ancount + arcount; i += 1) {
+      const nm = readName(respPkt, offset);
+      offset = nm.next;
+      const type = respPkt.readUInt16BE(offset);
+      const rdlen = respPkt.readUInt16BE(offset + 8);
+      offset += 10;
+      records.push({ name: nm.name, type, rdata: respPkt.subarray(offset, offset + rdlen) });
+      offset += rdlen;
+    }
+
+    const ptrRec = records.find((r) => r.type === 12 && r.name === "_dsh-luban._tcp.local.");
+    expect(ptrRec).toBeDefined();
+    const srvRec = records.find((r) => r.type === 33);
+    expect(srvRec).toBeDefined();
+    expect(srvRec!.rdata.readUInt16BE(4)).toBe(state.lanPort);
+
+    const txtRec = records.find((r) => r.type === 16);
+    expect(txtRec).toBeDefined();
+    const txtStrings: string[] = [];
+    let tOff = 0;
+    while (tOff < txtRec!.rdata.length) {
+      const l = txtRec!.rdata[tOff];
+      tOff += 1;
+      txtStrings.push(txtRec!.rdata.subarray(tOff, tOff + l).toString("utf8"));
+      tOff += l;
+    }
+    expect(txtStrings).toEqual([
+      "v=2",
+      "service=dsh-luban",
+      "path=/api/workbench-v2/remote",
+      "mcp=/api/workbench-v2/remote/mcp",
+      "skill=/api/workbench-v2/remote/skill.md",
+    ]);
   });
 });

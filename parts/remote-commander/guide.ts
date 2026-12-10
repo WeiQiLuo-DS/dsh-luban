@@ -134,12 +134,32 @@ export function buildRemoteGuide(opts: {
   getApiBase: () => string;
   homeDir: string;
   workspaceDir: string;
+  getMobileSlice?: () => Record<string, unknown> | undefined;
 }) {
   const env = probeLocalEnvironment(opts);
+  const mobileSlice = (() => {
+    try { return opts.getMobileSlice?.(); } catch { return undefined; }
+  })();
+  const mobileDevice = mobileSlice?.mobileDevice && typeof mobileSlice.mobileDevice === "object"
+    ? (mobileSlice.mobileDevice as Record<string, unknown>)
+    : undefined;
+  const companionManifest = mobileDevice?.manifest && typeof mobileDevice.manifest === "object"
+    ? (mobileDevice.manifest as Record<string, unknown>)
+    : undefined;
+  const companionSummary = mobileSlice?.companionSummary ?? (mobileSlice
+    ? {
+        lanListening: Boolean(mobileSlice.lanListening),
+        ...(typeof mobileSlice.lanPort === "number" ? { lanPort: mobileSlice.lanPort } : {}),
+        ...(typeof mobileSlice.lanFallbackFrom === "number" ? { lanFallbackFrom: mobileSlice.lanFallbackFrom } : {}),
+        online: Boolean(mobileDevice?.online),
+        ...(typeof mobileDevice?.deviceId === "string" ? { deviceId: mobileDevice.deviceId } : {}),
+      }
+    : undefined);
+
   const agentInterviewScript = [
     "你正在帮一位零代码基础的新手配置工作台手机遥控，请严格按下面 4 步对话：",
-    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（ShellMind 等无线伴侣端 / 微信 / QQ / 飞书 / Telegram / 钉钉群 / Bark / 快捷指令 / 浏览器）② 只要「做完提醒我」，还是要「随时发话遥控或让手机副屏跑外勤」？",
-    "第 2 步｜根据本机探测结果挑选最省事的一条路：要连 ShellMind 等移动伴侣端直接调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) 一键装入伴侣零件；单向提醒优先配 Webhook（已放开局域网/私网地址）或单文件教具；跨公网优先 Tailscale。",
+    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（无线移动伴侣客户端 / 微信 / QQ / 飞书 / Telegram / 钉钉群 / Bark / 快捷指令 / 浏览器）② 只要「做完提醒我」，还是要「随时发话遥控或让手机副屏跑外勤」？",
+    "第 2 步｜根据本机探测结果挑选最省事的一条路：要连无线移动伴侣客户端直接调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) 一键装入伴侣零件（访问 /remote/mobile/* 也会自动懒挂载）；单向提醒优先配 Webhook（已放开局域网/私网地址）或单文件教具；跨公网优先 Tailscale。",
     `第 3 步｜全程由你代劳落地：把个人通用适配器或 mobile-companion.mjs 放进全局槽 ${env.globalPartsDir}（跨项目自动生效、不污染当前工程代码），不要让小白手动改 JSON。`,
     "第 4 步｜收尾闭环：调用 wb_remote(test) 发一条测试通知，或让用户在手机端探测 /remote/ping 或回一句「进度」亲眼看到结果。",
   ];
@@ -147,10 +167,12 @@ export function buildRemoteGuide(opts: {
   const socketContract = {
     inbound: {
       http: `POST ${env.apiBase}/remote/command`,
-      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（含 lanMobileUiUrl 局域网网页入口与增量 seq 事件）`,
-      discover: `POST ${env.apiBase}/remote/mobile/discover（统一返回 found / phoneHost / pairError / devices；支持 UDP :8954 DSH_LUBAN_FIND_HUB、Tailscale 100.64.0.0/10、真实子网掩码广播与 ADB 回环自动发现）`,
-      artifact: `POST ${env.apiBase}/remote/mobile/artifact（支持手机实拍/截图落盘、注册进同源 /preview 原型沙盘并唤醒工单）`,
-      auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>`（含 Tailscale 100.64.0.0/10）",
+      skill: `GET ${env.apiBase}/remote/skill.md（支持 ?token= / Bearer / 回环免密，输出动态工具清单与伴侣 manifest）`,
+      mcp: `POST ${env.apiBase}/remote/mcp（Streamable HTTP JSON-RPC 2.0，支持 ?role=<roleId> 按 builtin 动态放行）`,
+      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（含 lanMobileUiUrl、companionSummary、manifest 与增量 seq 事件）`,
+      discover: `POST ${env.apiBase}/remote/mobile/discover（首次访问 /remote/mobile/* 自动懒挂载；支持 UDP :8954、mDNS _dsh-luban._tcp.local.、Tailscale、子网广播与 ADB）`,
+      artifact: `POST ${env.apiBase}/remote/mobile/artifact（支持手机实拍/截图落盘、wb_mobile registerPreview 自动透传 includeScreenshot 入 /preview）`,
+      auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>` 或 `?token=`（/remote/skill.md & /remote/mcp）",
       body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 急单：xxx（豁免峰谷） | 草稿：xxx（落蓝图草稿本） | 暂停 | 继续 | 重启 | 主控转生", idempotencyKey: "optional string" },
       inProcess: "wb_remote({ action: 'command', text })",
     },
@@ -170,12 +192,12 @@ export function buildRemoteGuide(opts: {
   const scenarios = [
     {
       id: "mobile-companion",
-      title: "1. 无线移动伴侣一键接入（ShellMind / 多工作区共享 :8952 + :8953 免防火墙直连）",
-      fitFor: "想让电脑和手机副屏双向闭环（coordinator/worker/qa 调 wb_mobile、手机实拍回传直达原型沙盘、免 QA 直结）的用户。",
+      title: "1. 无线移动伴侣一键接入（多工作区共享 :8952 + :8953 免防火墙直连 + /remote/mcp）",
+      fitFor: "想让电脑和手机副屏双向闭环（@coordinator/@worker/@qa 动态放行 wb_mobile、实拍 includeScreenshot 直达沙盘、免 QA 直结）的用户。",
       steps: [
-        "在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
-        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954 Hub 应答器（DSH_LUBAN_FIND_HUB）、:8953 反向引擎、wb_mobile 与 worker.errand",
-        "点「🔍 扫描局域网手机」走统一 /remote/mobile/discover（found/phoneHost/pairError/devices），自动串联 UDP、Tailscale 100.64.0.0/10、ADB 回环（127.0.0.1:18953）与 DHCP 换 IP 自愈",
+        "在「📱 手机遥控」点「📋 复制 AI 接入引导卡」获取 /remote/skill.md 与 /remote/mcp，或点「🧩 一键装入无线移动伴侣扩展零件」（访问 /remote/mobile/* 也会自动零点击懒挂载）",
+        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954、mDNS _dsh-luban._tcp.local.、:8953 反向引擎、wb_mobile 与 worker.errand",
+        "点「🔍 扫描局域网手机」走统一 /remote/mobile/discover（found/phoneHost/pairError/devices），自动串联 UDP、mDNS、Tailscale 100.64.0.0/10、ADB 回环（127.0.0.1:18953）与 DHCP 换 IP 自愈",
       ],
     },
     {
@@ -210,6 +232,15 @@ export function buildRemoteGuide(opts: {
     },
   ];
 
+  const companionLines = companionSummary || companionManifest
+    ? [
+        "",
+        "## 当前已挂载无线移动伴侣状态",
+        ...(companionSummary ? [`- 伴侣摘要：\`${JSON.stringify(companionSummary)}\``] : []),
+        ...(companionManifest ? [`- 伴侣能力清单：\`${JSON.stringify(companionManifest)}\``] : []),
+      ]
+    : [];
+
   const markdown = [
     "# 工作台手机遥控 · 活接入指南（Agent 引导版）",
     "",
@@ -217,6 +248,8 @@ export function buildRemoteGuide(opts: {
     `- dsh-im 示范教具可用：${env.imAvailable ? "是" : "否（完全不影响使用其他方式）"}`,
     `- 个人全局零件目录（推荐放适配器 / mobile-companion.mjs）：\`${env.globalPartsDir}\``,
     `- 局域网 / Tailscale 地址：${env.lanAddresses.map((x) => x.address).join(", ") || "未检测到外网网卡"}`,
+    `- 自描述接入协议：\`GET ${env.apiBase}/remote/skill.md\` ｜ Streamable HTTP MCP：\`POST ${env.apiBase}/remote/mcp\``,
+    ...companionLines,
     "",
     "## AI 引导小白对话剧本",
     ...agentInterviewScript.map((s) => `- ${s}`),
@@ -230,6 +263,8 @@ export function buildRemoteGuide(opts: {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     environment: env,
+    ...(companionSummary ? { companionSummary } : {}),
+    ...(companionManifest ? { mobileDevice: { manifest: companionManifest } } : {}),
     agentInterviewScript,
     socketContract,
     scenarios,
@@ -288,7 +323,7 @@ export function seedRemoteAdapterExample(opts: {
     skipped,
     targetDir: opts.targetDir,
     nextStep: mode === "companion"
-      ? "已将无线移动伴侣生态零件 mobile-companion.mjs 写入零件目录，dropin-parts 将自动热挂载 worker.errand、wb_mobile 与 :8952 局域网网关。"
+      ? "已将无线移动伴侣生态零件 mobile-companion.mjs 写入零件目录，dropin-parts 将自动热挂载 worker.errand、wb_mobile 与 :8952 局域网网关（端口占用自动顺延 8955..8962->0），并开启 UDP :8954 与 mDNS 自动发现。"
       : "默认以 _example- 开头处于休眠教学状态；填好你自己的推送或机器人逻辑并去掉 _example- 前缀，工作台就会自动热加载。",
   };
 }

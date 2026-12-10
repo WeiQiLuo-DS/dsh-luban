@@ -2,13 +2,17 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PartEnv, RoleProvider, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+import type { PartEnv, RoleProvider, RoleToolGrant, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+import { bootKernel } from "../../core/entry.ts";
+import { createKernel } from "../../core/kernel.ts";
 import {
   BUILTIN_ROLES,
   ROLE_TEXT_LIMITS,
   applyRoleConfinement,
   clampRoleLimits,
   loadRolesFromDir,
+  matchingRegisteredTools,
+  matchingRoleToolGrants,
   resolveRole,
   roleConfinementPart,
   saveCustomRole,
@@ -112,6 +116,9 @@ describe("BUILTIN_ROLES", () => {
     expect(qa.tools.allow).toEqual(
       expect.arrayContaining(["wb_review", "wb_vault", "wb_sync", "wb_python", "pwsh", "read", "read_file"]),
     );
+    expect(qa.tools.deny).toEqual(["wb_ticket"]);
+    expect(dev.tools.deny).not.toContain("wb_mobile");
+    expect(research.tools.deny).not.toContain("wb_mobile");
     expect(qa.tools.allow).not.toContain("wb_plan");
     expect(qa.tools.allow).not.toContain("wb_ticket");
     expect(qa.tools.allow).not.toContain("wb_surface");
@@ -721,5 +728,160 @@ describe("wb_role role workshop", () => {
     await expect(mounted.run({ action: "delete", id: "worker.dev" })).rejects.toThrow(/严禁删除内置/);
     await expect(mounted.run({ action: "delete", id: "worker.ghost" })).rejects.toThrow(/未知角色/);
     await expect(mounted.run({ action: "delete" })).rejects.toThrow(/需要 id/);
+  });
+});
+
+describe("zero-hardcoding dynamic registeredTools & kernel confinement", () => {
+  it("auto-allows matching registeredTools for builtin roles while keeping custom roles strict and respecting deny", async () => {
+    const research = BUILTIN_ROLES.find((r) => r.id === "worker.research")!;
+    const qa = BUILTIN_ROLES.find((r) => r.id === "qa.blackbox")!;
+    const registeredTools = [
+      { name: "wb_mobile", roles: ["coordinator", "worker", "qa"] },
+      { name: "wb_ticket", roles: ["coordinator", "worker", "qa"] },
+      { name: "wb_qa_probe", roles: ["qa.blackbox"] },
+    ];
+
+    expect(matchingRegisteredTools(research, registeredTools)).toEqual(["wb_mobile"]);
+    expect(matchingRegisteredTools(qa, registeredTools)).toEqual(["wb_mobile", "wb_qa_probe"]);
+
+    const { agent: resAgent } = strictAgent(["wb_python", "wb_submit", "wb_sync", "wb_vault", "wb_mobile", "write"]);
+    const resConf = applyRoleConfinement(resAgent, research, { registeredTools });
+    expect(resConf.denied).toEqual(["write"]);
+
+    const { agent: qaAgent } = strictAgent(["wb_review", "wb_sync", "wb_mobile", "wb_ticket", "wb_qa_probe", "write"]);
+    const qaConf = applyRoleConfinement(qaAgent, qa, { registeredTools });
+    expect(qaConf.denied).toEqual(["wb_ticket", "write"]);
+
+    const customStrict = makeRole("worker.strict_custom", {
+      extends: "worker.research",
+      tools: { allow: ["wb_vault"], deny: ["ask_user_question"] },
+    });
+    const resolvedCustom = resolveRole("worker.strict_custom", [...BUILTIN_ROLES, customStrict]);
+    const { agent: customAgent } = strictAgent(["wb_python", "wb_vault", "wb_mobile"]);
+    const customConf = applyRoleConfinement(customAgent, resolvedCustom, { registeredTools });
+    expect(customConf.denied).toEqual(["wb_mobile"]);
+
+    const root = tempRoot();
+    const kernel = await createKernel({ workspaceDir: root, homeDir: join(root, "home"), parts: [roleConfinementPart] });
+    const chassis = kernel.getChassis();
+    chassis.registerRole(customStrict);
+    chassis.registerTool({
+      name: "wb_mobile",
+      description: "Mobile",
+      roles: ["coordinator", "worker", "qa"],
+      parameters: {},
+      execute: async (args) => ({ ok: true, op: args.op }),
+    });
+    chassis.registerTool({
+      name: "wb_ticket",
+      description: "Ticket",
+      roles: ["coordinator", "worker", "qa"],
+      parameters: {},
+      execute: async (args) => ({ ok: true, action: args.action }),
+    });
+
+    await expect(kernel.handleTool("wb_mobile", { op: "ping" }, { role: "worker.research" })).resolves.toMatchObject({ ok: true });
+    await expect(kernel.handleTool("wb_mobile", { op: "ping" }, { role: "qa.blackbox" })).resolves.toMatchObject({ ok: true });
+    await expect(kernel.handleTool("wb_mobile", { op: "ping" }, { role: "worker.strict_custom" })).rejects.toThrow(/confined out/);
+    await expect(kernel.handleTool("wb_ticket", { action: "open_question" }, { role: "qa.blackbox" })).resolves.toMatchObject({ ok: true });
+    await expect(kernel.handleTool("wb_ticket", { action: "dispatch" }, { role: "qa.blackbox" })).rejects.toThrow(/confined out/);
+    await kernel.dispose();
+  });
+
+  it("applies RoleToolGrant exact + prefix patterns across coordinator, qa.blackbox, and inherited roles while enforcing tools.deny red lines", async () => {
+    const coordinator = BUILTIN_ROLES.find((r) => r.id === "coordinator")!;
+    const qa = BUILTIN_ROLES.find((r) => r.id === "qa.blackbox")!;
+    const derivedResearch = makeRole("worker.derived_research", {
+      extends: "worker.research",
+      tools: {},
+    });
+    const derivedDev = makeRole("worker.derived_dev", {
+      extends: "worker.dev",
+      tools: {},
+    });
+    const resolvedResearch = resolveRole("worker.derived_research", [...BUILTIN_ROLES, derivedResearch]);
+    const resolvedDev = resolveRole("worker.derived_dev", [...BUILTIN_ROLES, derivedDev]);
+
+    const grants: RoleToolGrant[] = [
+      { id: "coord-demo", roles: ["coordinator"], allow: ["mcp__demo__*", "skill"] },
+      { id: "qa-demo", roles: ["qa.blackbox"], allow: ["mcp__demo__read", "mcp__demo__verify"] },
+      { id: "worker-demo", roles: ["worker.derived_research"], allow: ["mcp__demo__read"] },
+      { id: "redline-worker", roles: ["worker"], allow: ["*", "ask_*", "wb_ticket"] },
+      { id: "redline-qa", roles: ["qa"], allow: ["*", "wb_ticket"] },
+    ];
+
+    const candidates = [
+      "wb_plan",
+      "wb_review",
+      "wb_ticket",
+      "wb_python",
+      "skill",
+      "ask_user",
+      "ask_user_question",
+      "mcp__demo__read",
+      "mcp__demo__verify",
+      "mcp__demo__write",
+    ];
+
+    expect(matchingRoleToolGrants(coordinator, grants, candidates)).toEqual(
+      expect.arrayContaining(["mcp__demo__read", "mcp__demo__verify", "mcp__demo__write", "skill"]),
+    );
+    expect(matchingRoleToolGrants(qa, grants, candidates)).toEqual(["mcp__demo__read", "mcp__demo__verify"]);
+    expect(matchingRoleToolGrants(qa, grants)).toEqual(["mcp__demo__read", "mcp__demo__verify"]);
+
+    // coordinator gets mcp__demo__* + skill
+    const { agent: coordAgent } = strictAgent(["wb_plan", "skill", "mcp__demo__read", "mcp__demo__verify", "mcp__demo__write", "write"]);
+    const coordConf = applyRoleConfinement(coordAgent, coordinator, { roleToolGrants: grants });
+    expect(coordConf.denied).toEqual(["write"]);
+
+    // qa.blackbox gets granted read/verify, stays blocked on ungranted mcp__demo__write and red-line wb_ticket
+    const { agent: qaAgent } = strictAgent(["wb_review", "wb_ticket", "mcp__demo__read", "mcp__demo__verify", "mcp__demo__write"]);
+    const qaConf = applyRoleConfinement(qaAgent, qa, { roleToolGrants: grants });
+    expect(qaConf.denied).toEqual(["wb_ticket", "mcp__demo__write"]);
+
+    // tools.deny red lines (ask_user / ask_user_question) NEVER bypassed by "*" or "ask_*"
+    const { agent: devAgent } = strictAgent(["read", "write", "ask_user", "ask_user_question", "wb_review"]);
+    const devConf = applyRoleConfinement(devAgent, resolvedDev, { roleToolGrants: grants, inheritsBuiltinAllow: true });
+    expect(devConf.denied).toEqual(expect.arrayContaining(["ask_user", "ask_user_question", "wb_review"]));
+    expect(matchingRoleToolGrants(resolvedDev, grants, candidates)).not.toEqual(
+      expect.arrayContaining(["ask_user", "ask_user_question", "wb_ticket"]),
+    );
+
+    // bootKernel().confineAgent propagates inheritsBuiltinAllow for derived role without custom tools.allow
+    const root = tempRoot();
+    const kernel = await bootKernel({
+      workspaceDir: root,
+      homeDir: join(root, "home"),
+      config: { autoConfigureMcp: false, disableLanServer: true, disableLanDiscovery: true, disableOutboundLoop: true, roleToolGrants: grants },
+    });
+    const chassis = kernel.getChassis();
+    chassis.registerRole(derivedResearch);
+    chassis.registerRole(derivedDev);
+    chassis.registerTool({
+      name: "wb_plugin_probe",
+      description: "Plugin probe",
+      roles: ["worker"],
+      parameters: {},
+      execute: async () => ({ ok: true }),
+    });
+    chassis.registerTool({
+      name: "wb_ticket_probe",
+      description: "Ticket probe",
+      roles: ["qa"],
+      parameters: {},
+      execute: async () => ({ ok: true }),
+    });
+
+    const { agent: bootDerivedAgent } = strictAgent(["wb_python", "wb_plugin_probe", "mcp__demo__read", "mcp__demo__write", "ask_user"]);
+    const bootDerivedConf = kernel.confineAgent(bootDerivedAgent, "worker.derived_research");
+    expect(bootDerivedConf.denied).toEqual(["mcp__demo__write", "ask_user"]);
+    expect(bootDerivedConf.denied).not.toContain("wb_plugin_probe");
+    expect(bootDerivedConf.denied).not.toContain("mcp__demo__read");
+
+    // Kernel handleTool enforces grants + deny red lines
+    await expect(kernel.handleTool("wb_plugin_probe", {}, { role: "worker.derived_research" })).resolves.toEqual({ ok: true });
+    await expect(kernel.handleTool("wb_ticket", { action: "dispatch", title: "x", task: "y" }, { role: "qa.blackbox" })).rejects.toThrow(/confined out/);
+    expect(resolvedResearch.id).toBe("worker.derived_research");
+    await kernel.dispose();
   });
 });

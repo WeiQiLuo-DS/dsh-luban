@@ -307,6 +307,12 @@ export type TicketFinalizeHook = (
   input: TicketFinalizeInput,
 ) => Promise<TicketFinalizeResult | undefined>;
 
+export interface RoleToolGrant {
+  id: string;
+  roles: string[];
+  allow: string[];
+}
+
 export interface WorkbenchChassis {
   readonly signal: AbortSignal;
   readonly timeline: TimelineReaderWriter;
@@ -315,6 +321,9 @@ export interface WorkbenchChassis {
   registerRole: (role: RoleProvider) => void;
   /** Drop a hot-loaded custom role so a deleted role stops appearing in state and menus. */
   unregisterRole?: (roleId: string) => void;
+  registerRoleToolGrant?: (grant: RoleToolGrant) => void;
+  unregisterRoleToolGrant?: (grantId: string) => void;
+  getRoleToolGrants?: () => RoleToolGrant[];
   registerRuntime?: (driver: AgentRuntimeDriver) => void;
   registerIsolation: (driver: IsolationDriver) => void;
   registerKnowledge: (source: KnowledgeSource) => void;
