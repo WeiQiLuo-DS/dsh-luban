@@ -104,7 +104,7 @@ function buildSections(ctx: {
       steps: [
         "外部桌面客户端：在「跨端大脑触手」点「一键接入」，或调 `wb_bridge action=link targetId=claude-code`；写入受管 SKILL.md + scripts/wb.mjs 副本。",
         `去外部客户端粘贴唤醒口令：「${WAKE_PROMPT}」；\`scripts/mcp-bridge.mjs\` 会从 \`/state\` 动态同步全部内置及热插拔工具/角色。`,
-        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`、`GET /remote/state?sinceSeq=<n>` 增量拉取、`急单：xxx` 豁免峰谷限流直派、`草稿：xxx` 直落蓝图草稿本、局域网/私网 Webhook、`dsh-im` 以及一键装入无线伴侣零件。",
+        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`（`lanMobileUiUrl` 返回真实局域网地址 + 零依赖纯 ES5 SVG 二维码 `37-a-qr-svg.js` 扫码直连）、`GET /remote/state?sinceSeq=<n>` 增量拉取、`急单：xxx` 豁免峰谷限流直派、`草稿：xxx` 直落蓝图草稿本、局域网/私网 Webhook、`dsh-im` 以及一键装入无线伴侣零件。",
         "跨端实拍回传闭环：`wb_mobile`（对 `coordinator` / `worker` / `qa` 开放，支持 `registerPreview`）与 `POST /remote/mobile/artifact` 可把手机端截图/实拍图直接落盘注册到原型沙盘并唤醒关联工单。",
         `活说明书随时可取：GET ${ctx.apiBase}/manual 或 \`wb_bridge action=manual\`（本地回环一行 curl 直调，无需多余自定义头）。`,
       ],
@@ -115,7 +115,8 @@ function buildSections(ctx: {
       summary: "不用改宿主、不用重新编译：把 `.mjs`/`.ts` 或带 `# @wb-part` 头的 `.py` 丢进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，工作台自动热长出工具、角色与路由。",
       steps: [
         "典型官方样板 `examples/parts/mobile-companion.mjs`：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或手动放进全局 `parts/` 目录。",
-        "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`）、`:8953`/UDP `:8954` 免防火墙反向发现与中继（`/remote/mobile/{discover,pair}` 直连 `/companion/{ping,pair,exec,outbox,inbox}`）、`wb_mobile` 工具（开放给 `coordinator` / `worker` / `qa`）与 `skipQa: true` 的 `worker.errand` 外勤角色。",
+        "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`；遇 `EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`）、UDP `:8954` 桌面 Hub 应答器（响应 `DSH_LUBAN_FIND_HUB`）与 `:8953` 免防火墙反向引擎。",
+        "自动发现与配对闭环：`POST /remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`，支持 Tailscale `100.64.0.0/10`、真实子网掩码广播、ADB 回环隧道（`127.0.0.1:18953`）与 DHCP 换 IP 自愈；同时挂载 `wb_mobile`（`coordinator`/`worker`/`qa`）与 `skipQa: true` 的 `worker.errand`。",
         "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 工作台」开关里；删文件或停用即零残留退场。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
       ],

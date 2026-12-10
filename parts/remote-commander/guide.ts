@@ -147,9 +147,10 @@ export function buildRemoteGuide(opts: {
   const socketContract = {
     inbound: {
       http: `POST ${env.apiBase}/remote/command`,
-      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（按 seq 增量拉取时间轴事件）`,
+      state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（含 lanMobileUiUrl 局域网网页入口与增量 seq 事件）`,
+      discover: `POST ${env.apiBase}/remote/mobile/discover（统一返回 found / phoneHost / pairError / devices；支持 UDP :8954 DSH_LUBAN_FIND_HUB、Tailscale 100.64.0.0/10、真实子网掩码广播与 ADB 回环自动发现）`,
       artifact: `POST ${env.apiBase}/remote/mobile/artifact（支持手机实拍/截图落盘、注册进同源 /preview 原型沙盘并唤醒工单）`,
-      auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>`",
+      auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>`（含 Tailscale 100.64.0.0/10）",
       body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 急单：xxx（豁免峰谷） | 草稿：xxx（落蓝图草稿本） | 暂停 | 继续 | 重启 | 主控转生", idempotencyKey: "optional string" },
       inProcess: "wb_remote({ action: 'command', text })",
     },
@@ -173,8 +174,8 @@ export function buildRemoteGuide(opts: {
       fitFor: "想让电脑和手机副屏双向闭环（coordinator/worker/qa 调 wb_mobile、手机实拍回传直达原型沙盘、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」，或调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' })",
-        "免改内核热挂载多工作区共享 :8952 多租户网关（/remote/ping、/remote/mobile/{poll,result,artifact}）、:8953 + UDP :8954 免防火墙反向引擎（/remote/mobile/{discover,pair} 直连 /companion/{ping,pair,exec,outbox,inbox}）、wb_mobile（对 coordinator/worker/qa 开放，支持 registerPreview）与 worker.errand",
-        "若 Windows 防火墙拦住 :8952，直接点「🔍 扫描局域网手机」或输入 <phone-ip>:8953 配对即可走 outbox/inbox 双向中继",
+        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954 Hub 应答器（DSH_LUBAN_FIND_HUB）、:8953 反向引擎、wb_mobile 与 worker.errand",
+        "点「🔍 扫描局域网手机」走统一 /remote/mobile/discover（found/phoneHost/pairError/devices），自动串联 UDP、Tailscale 100.64.0.0/10、ADB 回环（127.0.0.1:18953）与 DHCP 换 IP 自愈",
       ],
     },
     {
@@ -199,7 +200,7 @@ export function buildRemoteGuide(opts: {
       id: "mobile-web",
       title: "5. 免装任何软件的手机网页教具",
       fitFor: "同一个 Wi-Fi 或开启了 Tailscale，手机浏览器直接点开使用。",
-      steps: [`访问 ${env.apiBase}/remote/ui`, "首次在电脑点「显示并复制密钥」粘贴一次即可"],
+      steps: [`访问 ${env.apiBase}/remote/ui（/remote/state 提供真实局域网 lanMobileUiUrl）`, "点击「📱 手机扫码」用零依赖纯 ES5 SVG 二维码（37-a-qr-svg.js）扫码即开，首次粘贴访问密钥即可"],
     },
     {
       id: "custom-dropin",

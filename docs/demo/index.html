@@ -206,7 +206,7 @@
       • <b>🏔 同源沙盘</b>：纯净同源 <code>/preview</code>（无 <code>CSP: sandbox</code> 与探针注入，支持外链 CDN 与直读 DOM）。<br/>
       • <b>🌙 实时谷价错峰发车</b>：顶栏点击「🌙 谷价」切换峰谷态，实机运行时实时抓取 DeepSeek 谷价窗口与法定节假日（ACP 主控/QA 不受阻，支持「⚡ 急单」豁免）。<br/>
       • <b>✨ 半圆扇形编队</b>：点击「✨ 演练流转」，多光标聚集时自动按半圆扇形防叠展开。<br/>
-      • <b>🧩 热插拔伴侣扩展</b>：点击顶栏「🧩 伴侣扩展」进入「📱 手机遥控」，可一键热装入 <code>mobile-companion.mjs</code> 长出 <code>:8952</code> 无线网关、<code>wb_mobile</code> 与免 QA <code>worker.errand</code> 外勤轻骑。
+      • <b>🧩 热插拔伴侣扩展 &amp; 扫码直连</b>：点击顶栏「🧩 伴侣扩展」进入「📱 手机遥控」，可一键热装入 <code>mobile-companion.mjs</code> 长出 <code>:8952</code> 无线网关、生成本地纯前端 SVG 二维码供手机扫码直连，并解锁 <code>wb_mobile</code> 与免 QA <code>worker.errand</code> 外勤轻骑。
     </div>
     <div class="copy-row">
       <b>方式 1 · 一句话让电脑上的 AI 帮你装（推荐）</b>
@@ -599,8 +599,12 @@
     }
     if (u.indexOf("/api/workbench-v2/remote/mobile/discover") >= 0) {
       return okJson({
-        ok: true, phoneHost: "192.168.1.88:8953",
-        devices: [{ host: "192.168.1.88:8953", name: "Pixel 9 (ShellMind :8953)" }],
+        ok: true,
+        found: "192.168.1.88:8953",
+        phoneHost: "192.168.1.88:8953",
+        candidates: ["192.168.1.88:8953"],
+        devices: [{ host: "192.168.1.88:8953", name: "Pixel 9 (无线伴侣)" }],
+        pairError: "",
         message: "已探测到局域网手机伴侣 192.168.1.88:8953"
       });
     }
@@ -611,19 +615,20 @@
         mockState.mobileCompanion = {
           contractVersion: 2, lanPort: 8952, lanListening: true,
           candidateUrls: ["http://192.168.1.100:8952"],
-          mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "ShellMind :8953", lastSeenAt: new Date().toISOString() },
+          mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "无线移动伴侣", lastSeenAt: new Date().toISOString() },
           pendingMobileActions: []
         };
       }
       mockState.mobileCompanion.mobileDevice.online = true;
       mockState.mobileCompanion.outbound = { active: true, companionUrl: compUrl, paired: true, relayedCount: 1 };
-      return okJson({ ok: true, paired: true, companionUrl: compUrl, message: "🟢 已通过 :8953 免防火墙直连配对！" });
+      return okJson({ ok: true, paired: true, companionUrl: compUrl, message: "🟢 已通过免防火墙直连配对！" });
     }
     if (u.indexOf("/api/workbench-v2/remote/discover") >= 0) {
       return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：可按需装入无线移动伴侣扩展零件"] });
     }
     if (u.indexOf("/api/workbench-v2/remote/seed-adapter") >= 0) {
       if (body.template === "companion") {
+        mockState.remoteCommander.lanMobileUiUrl = "http://192.168.1.100:8952/ui";
         mockState.mobileCompanion = {
           contractVersion: 2,
           lanPort: 8952,

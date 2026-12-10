@@ -8,6 +8,13 @@
 
 > **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
 
+### 📡 无线伴侣 `:8952` 端口自愈顺延 · UDP `:8954` Hub 应答 · Tailscale / ADB 自动发现 · 纯 ES5 SVG 二维码
+
+- **`:8952` `EADDRINUSE` 自动顺延与 `lanFallbackFrom`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在 `:8952` 被占用时自动按 `8955..8962 -> 0` 顺延监听并向前端报告 `lanFallbackFrom`，不再因端口冲突导致网关静默离线。
+- **UDP `:8954` 桌面 Hub 应答器（`DSH_LUBAN_FIND_HUB`）**：电脑端同步监听 UDP `:8954`，响应局域网/回环内的 `DSH_LUBAN_FIND_HUB` 探测包，返回 `{ ok: true, service: "dsh-luban", role: "desktop-hub", lanPort, urls }` 供手机端自动发现当前端口。
+- **Tailscale `100.64.0.0/10` + 真实子网掩码广播 + ADB 回环 + DHCP 自愈**：`isPrivateOrLoopbackPeer` 放行 Tailscale CGNAT 网段 `100.64.0.0/10`；UDP 发现基于网卡真实子网掩码计算广播地址，串联回环/ADB USB 隧道（`127.0.0.1:18953`）自动发现并支持 DHCP 换 IP 后自动重连自愈。
+- **统一 `/remote/mobile/discover` 契约 + `lanMobileUiUrl` + 纯 ES5 SVG 二维码（`37-a-qr-svg.js`）**：`/remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`；`/remote/state` 新增 `lanMobileUiUrl`（基于活跃 LAN IP + Hub 端口）；前端新增零依赖纯 ES5 ISO 18004 SVG 二维码模块 [`parts/virtual-cursors/client/37-a-qr-svg.js`](parts/virtual-cursors/client/37-a-qr-svg.js) 供手机扫码直连。
+
 ### ✅ 蓝图全量补齐与设计哲学全面审计收官
 
 - **双账本 `wb_vault` + `mtime` 增量索引 + KV Cache 首轮零锁死**：`parts/knowledge-vault/` 新增短期项目便签账本（`ttlHours` / `scope:"transient"`，自动过期不污染冻结 `USER.md`）、`mtime` 增量 FTS5 自动重建与按工作区隔离的 `qa.reviewed` 教训；`loader/index.js` 修复首轮记忆预热竞态不再永久冻结 `""` 空串，保护 Prompt KV Cache 前缀命中。

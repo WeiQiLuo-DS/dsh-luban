@@ -231,6 +231,11 @@ type Internals = {
       remoteCommander?: { enabled?: boolean; webhookUrl?: string; [k: string]: unknown } | null;
       remoteWebhookDraft?: string;
       remoteDevOpen?: boolean;
+      remoteQrUrl?: string;
+      companionHostDraft?: string;
+      companionCodeDraft?: string;
+      companionPairError?: string;
+      toast?: { id?: number; text?: string } | null;
       events: unknown[];
       coordinatorOnline?: boolean;
       autoJumpCoordinator?: boolean;
@@ -366,6 +371,8 @@ const loadOverlay = (options: {
     setTimeout?: (fn: () => void, ms?: number) => unknown;
     clearTimeout?: (id: unknown) => void;
   };
+  locationOrigin?: string;
+  clipboard?: { writeText: (text: string) => Promise<void> };
 } = {}) => {
   const source = bundleClientSource();
   const fetchCalls: Array<{ url: string; method: string; body?: string; headers?: Record<string, string> }> = [];
@@ -378,6 +385,7 @@ const loadOverlay = (options: {
   const windowObj: Record<string, unknown> = {
     innerWidth: 1440,
     innerHeight: 900,
+    location: options.locationOrigin ? { origin: options.locationOrigin } : undefined,
     __ModuleLoader__: {
       load(value: Registration) {
         registration = value;
@@ -421,6 +429,7 @@ const loadOverlay = (options: {
   const sandbox: Record<string, unknown> = {
     window: windowObj,
     document: docObj,
+    navigator: options.clipboard ? { clipboard: options.clipboard } : undefined,
     localStorage: {
       getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
       setItem: (key: string, value: string) => {
@@ -3214,14 +3223,18 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     (workerChatPill!.props!.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: () => undefined });
     expect((internals.store.get().roleChatTarget as { target: string; ticketId: string })).toMatchObject({ target: "@T-0001", ticketId: "T-0001" });
 
-    // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280, 51-beam-pulses.js <= 160, 25-layout.js <= 334) + zero setInterval(
+    // 3. ES5 + LOC <= 335 (and 34-role-chat.js <= 280, 51-beam-pulses.js <= 160, 25-layout.js <= 334, 37-a-qr-svg.js <= 250, 38-remote-commander.js <= 334) + zero setInterval(
     const chatSrc = readFileSync(fileURLToPath(new URL("./client/34-role-chat.js", import.meta.url)), "utf8");
     expect(chatSrc.split(/\r?\n/).length).toBeLessThanOrEqual(280);
     const pulseSrc = readFileSync(fileURLToPath(new URL("./client/51-beam-pulses.js", import.meta.url)), "utf8");
     expect(pulseSrc.split(/\r?\n/).length).toBeLessThanOrEqual(160);
     const layoutSrc = readFileSync(fileURLToPath(new URL("./client/25-layout.js", import.meta.url)), "utf8");
     expect(layoutSrc.split(/\r?\n/).length).toBeLessThanOrEqual(334);
-    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-bodies.js", "36-ticket-mini.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+    const qrSrc = readFileSync(fileURLToPath(new URL("./client/37-a-qr-svg.js", import.meta.url)), "utf8");
+    expect(qrSrc.split(/\r?\n/).length).toBeLessThanOrEqual(250);
+    const rcSrc = readFileSync(fileURLToPath(new URL("./client/38-remote-commander.js", import.meta.url)), "utf8");
+    expect(rcSrc.split(/\r?\n/).length).toBeLessThanOrEqual(334);
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-bodies.js", "36-ticket-mini.js", "37-a-qr-svg.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);
@@ -3262,8 +3275,10 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
             ok: true,
             json: async () => ({
               ok: true,
-              phoneHost: "192.168.1.88:8953",
+              found: "192.168.1.88:8953",
+              candidates: ["192.168.1.88:8953"],
               devices: [{ host: "192.168.1.88:8953", name: "Phone-8953" }],
+              pairError: "",
               message: "发现局域网手机 192.168.1.88:8953",
             }),
           };
@@ -3394,11 +3409,11 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.some((c) => c.url.includes("/sessions/recycle") && String(c.body).includes("qa.blackbox"))).toBe(true);
 
-    // 3. Zero-firewall :8953 scan & pair controls in Remote Commander companion card
+    // 3. Zero-firewall scan & pair controls in Remote Commander companion card
     internals.openPanel("remote-commander", { pinned: true });
     const discoverBtn = find(tree(), (n) => n.props?.["data-companion-discover"] === "true");
     expect(discoverBtn).toBeDefined();
-    expect(textOf(tree())).toContain("📡 自动探测局域网手机 (:8953 / UDP :8954)");
+    expect(textOf(tree())).toContain("📡 自动探测局域网手机 (UDP / 子网 / 本地隧道)");
     (discoverBtn!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.some((c) => c.url.includes("/remote/mobile/discover") && c.method === "POST")).toBe(true);
@@ -3414,7 +3429,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     const pairCall = calls.find((c) => c.url.includes("/remote/mobile/pair") && c.method === "POST");
     expect(pairCall).toBeDefined();
     expect(JSON.parse(String(pairCall!.body))).toEqual({ phoneHost: "192.168.1.88:8953", pairingCode: "654321" });
-    expect(textOf(tree())).toContain("🟢 免防火墙直连 (:8953)");
+    expect(textOf(tree())).toContain("🟢 免防火墙直连在线");
   });
 
   it("enforces same-origin sandbox + safeFrameUrl + video preview, split dock tabs, layout pin/focus preservation, micro-drift, bidirectional beam pulses, mini-ticket drag cleanup, webhook clear, and session unsubscribe", async () => {
@@ -3613,5 +3628,233 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     internals.disposeRuntime();
     subCb!({ activeSessionId: "sess-ghost" });
     expect(internals.store.get().sessionId).toBe("sess-1");
+  });
+
+  it("handles real /remote/mobile/discover pairError contract, lanFallbackFrom, LAN UI copy guard, QR SVG toggles, and ISO 18004 QR verification", async () => {
+    const copied: string[] = [];
+    let discoverCount = 0;
+    let mockCompanion: Record<string, unknown> | null = null;
+    let mockRc: Record<string, unknown> = { enabled: true, mobileUiUrl: "/api/workbench-v2/remote/ui" };
+    const mounted = mountOverlay({
+      locationOrigin: "http://127.0.0.1:8080",
+      clipboard: {
+        writeText: async (txt: string) => {
+          copied.push(txt);
+        },
+      },
+      fetchImpl: async (url) => {
+        if (url.includes("/remote/mobile/discover")) {
+          discoverCount += 1;
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              found: "192.168.1.88:8953",
+              pairError: "需要输入手机端 6 位配对码",
+              candidates: ["192.168.1.88:8953", "192.168.1.99:8953"],
+              devices: [{ host: "192.168.1.88:8953", name: "Phone-A" }],
+            }),
+          };
+        }
+        if (url.includes("/remote/mobile/pair")) {
+          return { ok: true, json: async () => ({ ok: true, paired: true, companionUrl: "http://192.168.1.88:8953" }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            panels: [{ id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }],
+            parts: [],
+            remoteCommander: mockRc,
+            mobileCompanion: mockCompanion,
+          }),
+        };
+      },
+    });
+    const { internals, tree } = mounted;
+    internals.loadState();
+    await new Promise((r) => setTimeout(r, 0));
+    internals.openPanel("remote-commander", { pinned: true });
+
+    // (c1) Without LAN gateway, copying localhost mobile UI warns clearly instead of pretending it works on mobile
+    const copyLocalBtn = find(tree(), (n) => n.props?.["data-copy-mobile-ui"] === "true");
+    expect(copyLocalBtn).toBeDefined();
+    expect(find(tree(), (n) => n.props?.["data-mobile-ui-qr"] === "true")).toBeUndefined();
+    (copyLocalBtn!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copied.at(-1)).toBe("http://127.0.0.1:8080/api/workbench-v2/remote/ui");
+    expect(internals.store.get().toast?.text).toBe("⚠ 当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）");
+
+    // (a) Real /remote/mobile/discover contract: overwrites stale draft, surfaces pairError, renders candidate pills, clears on pair
+    mockRc = {
+      enabled: true,
+      mobileUiUrl: "/api/workbench-v2/remote/ui",
+      lanMobileUiUrl: "http://192.168.1.5:8955/ui",
+    };
+    mockCompanion = {
+      lanPort: 8955,
+      lanFallbackFrom: 8952,
+      lanListening: true,
+      candidateUrls: ["http://192.168.1.5:8955"],
+      outbound: { active: false },
+    };
+    internals.store.set({
+      companionHostDraft: "10.0.0.1:9999",
+      remoteCommander: mockRc,
+      mobileCompanion: mockCompanion,
+    });
+    // (b) lanFallbackFrom renders port fallback hint
+    expect(textOf(tree())).toContain("端口 8955 监听中（默认 8952 占用，已顺延）");
+
+    const discoverBtn = find(tree(), (n) => n.props?.["data-companion-discover"] === "true")!;
+    (discoverBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(discoverCount).toBe(1);
+    expect(internals.store.get().companionHostDraft).toBe("192.168.1.88:8953");
+    expect(internals.store.get().companionPairError).toBe("需要输入手机端 6 位配对码");
+    expect(internals.store.get().toast?.text).toContain("发现手机 192.168.1.88:8953：需要输入手机端 6 位配对码");
+    expect(textOf(find(tree(), (n) => n.props?.["data-companion-pair-error"] === "true"))).toContain("需要输入手机端 6 位配对码");
+    expect(textOf(tree())).toContain("192.168.1.99:8953");
+
+    const codeInput = find(tree(), (n) => n.props?.["data-companion-code-input"] === "true")!;
+    (codeInput.props!.onChange as (e: unknown) => void)({ target: { value: "123456" } });
+    (find(tree(), (n) => n.props?.["data-companion-pair"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(internals.store.get().companionPairError).toBe("");
+
+    // (c2) With lanMobileUiUrl, Copy copies LAN URL (not 127.0.0.1) and QR buttons render valid SVG QR codes
+    (find(tree(), (n) => n.props?.["data-copy-mobile-ui"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copied.at(-1)).toBe("http://192.168.1.5:8955/ui");
+
+    const lanQrBtn = find(tree(), (n) => n.props?.["data-mobile-ui-qr"] === "true")!;
+    (lanQrBtn.props!.onClick as () => void)();
+    const qrSvg = find(tree(), (n) => n.type === "svg" && n.props?.["data-qr-svg"] === "true");
+    expect(qrSvg).toBeDefined();
+    const qrPath = find(qrSvg!, (n) => n.type === "path");
+    expect(qrPath).toBeDefined();
+    expect(String(qrPath!.props?.d || "")).toContain("h1v1h-1z");
+
+    // Candidate URL QR toggle also works
+    const candQrBtn = find(tree(), (n) => n.props?.["data-companion-qr"] === "http://192.168.1.5:8955")!;
+    (candQrBtn.props!.onClick as () => void)();
+    const candSvg = find(tree(), (n) => n.type === "svg" && n.props?.["data-qr-svg"] === "true");
+    expect(candSvg?.props?.["aria-label"]).toBe("http://192.168.1.5:8955");
+
+    // (d) ISO 18004 mathematical QR verification: parse SVG <path> back into matrix, check finder/timing/BCH/RS-ECC & decode UTF-8!
+    const qrSource = readFileSync(fileURLToPath(new URL("./client/37-a-qr-svg.js", import.meta.url)), "utf8");
+    const qrSandbox: Record<string, unknown> = {
+      C: { border: "#ccc", bgSoft: "#eee" },
+      h: (type: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({ type, props, children }),
+    };
+    runInNewContext(qrSource, qrSandbox);
+    const qrApi = qrSandbox as unknown as {
+      QR_L_SPECS: Array<number[] | null>;
+      qrRsEcc: (data: number[], ecLen: number) => number[];
+      qrMakeBase: (ver: number) => { n: number; mat: number[][]; fixed: boolean[][] };
+      qrMaskCond: (m: number, r: number, c: number) => boolean;
+      encodeQrMatrix: (text: string) => number[][];
+    };
+
+    const decodeAndVerifyQr = (mat: number[][]) => {
+      const n = mat.length;
+      const ver = (n - 17) / 4;
+      for (const [r0, c0] of [[0, 0], [0, n - 7], [n - 7, 0]]) {
+        for (let r = 0; r < 7; r += 1) {
+          for (let c = 0; c < 7; c += 1) {
+            const exp = r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4) ? 1 : 0;
+            expect(mat[r0 + r][c0 + c]).toBe(exp);
+          }
+        }
+      }
+      for (let i = 8; i < n - 8; i += 1) {
+        expect(mat[6][i]).toBe(i % 2 === 0 ? 1 : 0);
+        expect(mat[i][6]).toBe(i % 2 === 0 ? 1 : 0);
+      }
+      expect(mat[n - 8][8]).toBe(1);
+      const c1 = [[8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8], [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]];
+      let fmt1 = 0;
+      let fmt2 = 0;
+      for (let i = 0; i < 15; i += 1) {
+        fmt1 = (fmt1 << 1) | mat[c1[i][0]][c1[i][1]];
+        fmt2 = (fmt2 << 1) | (i < 7 ? mat[n - 1 - i][8] : mat[8][n - 15 + i]);
+      }
+      expect(fmt1).toBe(fmt2);
+      const unmaskedFmt = fmt1 ^ 0x5412;
+      expect((unmaskedFmt >> 13) & 3).toBe(1);
+      const mask = (unmaskedFmt >> 10) & 7;
+      const base = qrApi.qrMakeBase(ver);
+      const bits: number[] = [];
+      let dir = -1;
+      for (let col = n - 1; col > 0; col -= 2) {
+        if (col === 6) col -= 1;
+        for (let s = 0; s < n; s += 1) {
+          const r = dir === -1 ? n - 1 - s : s;
+          for (let d = 0; d < 2; d += 1) {
+            const c = col - d;
+            if (base.fixed[r][c]) continue;
+            bits.push(mat[r][c] ^ (qrApi.qrMaskCond(mask, r, c) ? 1 : 0));
+          }
+        }
+        dir = -dir;
+      }
+      const spec = qrApi.QR_L_SPECS[ver]!;
+      const [, totalData, ecLen, b1, d1, b2, d2] = spec;
+      const numBlocks = b1 + b2;
+      const rawCw: number[] = [];
+      for (let i = 0; i < totalData + ecLen * numBlocks; i += 1) {
+        let byte = 0;
+        for (let k = 0; k < 8; k += 1) byte = (byte << 1) | bits[i * 8 + k];
+        rawCw.push(byte);
+      }
+      const dataBlocks: number[][] = Array.from({ length: numBlocks }, () => []);
+      const eccBlocks: number[][] = Array.from({ length: numBlocks }, () => []);
+      let idx = 0;
+      for (let c = 0; c < Math.max(d1, d2); c += 1) {
+        for (let u = 0; u < numBlocks; u += 1) {
+          if (c < (u < b1 ? d1 : d2)) dataBlocks[u].push(rawCw[idx++]);
+        }
+      }
+      for (let e = 0; e < ecLen; e += 1) {
+        for (let u = 0; u < numBlocks; u += 1) eccBlocks[u].push(rawCw[idx++]);
+      }
+      for (let u = 0; u < numBlocks; u += 1) {
+        expect(qrApi.qrRsEcc(dataBlocks[u], ecLen)).toEqual(eccBlocks[u]);
+      }
+      const dataBits: number[] = [];
+      for (const byte of dataBlocks.flat()) for (let k = 7; k >= 0; k -= 1) dataBits.push((byte >> k) & 1);
+      const readBits = (pos: number, len: number) => {
+        let v = 0;
+        for (let i = 0; i < len; i += 1) v = (v << 1) | dataBits[pos + i];
+        return v;
+      };
+      expect(readBits(0, 4)).toBe(4);
+      const countLen = ver >= 10 ? 16 : 8;
+      const byteLen = readBits(4, countLen);
+      const outBytes: number[] = [];
+      for (let i = 0; i < byteLen; i += 1) outBytes.push(readBits(4 + countLen + i * 8, 8));
+      return Buffer.from(outBytes).toString("utf8");
+    };
+
+    // Reconstruct rendered SVG matrix directly from the UI VNode <svg> <path>
+    const vbMatch = /^0 0 (\d+) (\d+)$/.exec(String(candSvg!.props!.viewBox));
+    expect(vbMatch).not.toBeNull();
+    const total = Number(vbMatch![1]);
+    const nSvg = total - 8;
+    const svgMat: number[][] = Array.from({ length: nSvg }, () => Array(nSvg).fill(0));
+    for (const m of String(find(candSvg!, (n) => n.type === "path")!.props!.d).matchAll(/M(\d+) (\d+)h1v1h-1z/g)) {
+      svgMat[Number(m[2]) - 4][Number(m[1]) - 4] = 1;
+    }
+    expect(decodeAndVerifyQr(svgMat)).toBe("http://192.168.1.5:8955");
+
+    // Verify Versions 1-L, 3-L, 6-L, 7-L, and 10-L vectors
+    for (const vec of [
+      "http://1.2.3.4",
+      "http://192.168.1.5:8955/ui?token=abc123",
+      `https://luban.local/${"a".repeat(95)}`,
+      `https://luban.local/${"b".repeat(125)}`,
+      `https://luban.local/${"c".repeat(235)}`,
+    ]) {
+      expect(decodeAndVerifyQr(qrApi.encodeQrMatrix(vec))).toBe(vec);
+    }
   });
 });

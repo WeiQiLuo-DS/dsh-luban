@@ -4,6 +4,7 @@
  * 即可零编译热挂载 `worker.errand`、`wb_mobile`、`/remote/ping`、`/remote/mobile/{poll,result,discover,pair}`、
  * `:8952` 局域网网关以及零防火墙出站反连引擎（`:8953` + UDP `:8954`）。
  */
+import { execFile } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import dgram from "node:dgram";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -14,10 +15,11 @@ import { dirname, join, resolve } from "node:path";
 const PRESENCE_TTL_MS = 90_000;
 const DEFAULT_COMPANION_PORT = 8953;
 const DISCOVER_UDP_PORT = 8954;
+const FALLBACK_LAN_PORTS = [8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962, 0];
 const OUTBOX_MAX_PROCESSED = 256;
 const HUB_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
 const HTTP_STATUS_SYM = Symbol("companionHttpStatus");
-const VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tailscale|tun|tap/i;
+const VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tun|tap/i;
 
 function normalizeWorkspaceKey(dir) {
   const abs = resolve(String(dir || process.cwd()));
@@ -32,9 +34,13 @@ function getOrCreateHub() {
       port: 0,
       listening: false,
       error: undefined,
+      fallbackFrom: undefined,
+      udpSocket: null,
+      udpPort: 0,
       workspaces: new Map(),
       starting: null,
       requestedPort: -1,
+      strictLanPort: false,
       chain: Promise.resolve(),
     };
   }
@@ -59,10 +65,89 @@ function resolveHubWorkspace(hub, url) {
   return hub.workspaces.values().next().value || null;
 }
 
+async function closeHubUdpResponder(hub) {
+  const sock = hub.udpSocket;
+  hub.udpSocket = null;
+  hub.udpPort = 0;
+  if (!sock) return;
+  await new Promise((resolveDone) => {
+    try {
+      sock.close(() => resolveDone());
+    } catch {
+      resolveDone();
+    }
+  });
+}
+
+async function openHubUdpResponder(hub, port) {
+  await closeHubUdpResponder(hub);
+  if (!Number.isInteger(port) || port <= 0) return;
+  await new Promise((resolveDone) => {
+    let sock;
+    try {
+      sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    } catch {
+      resolveDone();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolveDone();
+    };
+    sock.on("error", () => {
+      if (!settled) {
+        try { sock.close(); } catch { /* ignore */ }
+        done();
+      }
+    });
+    sock.on("message", (msg, rinfo) => {
+      if (!hub.listening || hub.port <= 0) return;
+      if (!isPrivateOrLoopbackPeer(rinfo?.address)) return;
+      const raw = msg.toString("utf8").trim();
+      let isFindHub = raw === "DSH_LUBAN_FIND_HUB";
+      if (!isFindHub && raw.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw);
+          isFindHub = Boolean(parsed && typeof parsed === "object" && parsed.op === "discover_hub");
+        } catch { /* ignore */ }
+      }
+      if (!isFindHub) return;
+      const reply = Buffer.from(JSON.stringify({
+        ok: true,
+        service: "dsh-luban",
+        role: "desktop-hub",
+        contractVersion: 2,
+        hostname: hostname(),
+        lanPort: hub.port,
+        urls: computeCandidateUrls(hub.port),
+      }), "utf8");
+      try {
+        sock.send(reply, rinfo.port, rinfo.address);
+      } catch { /* ignore */ }
+    });
+    try {
+      sock.bind(port, "0.0.0.0", () => {
+        hub.udpSocket = sock;
+        hub.udpPort = port;
+        sock.unref?.();
+        done();
+      });
+    } catch {
+      try { sock.close(); } catch { /* ignore */ }
+      done();
+    }
+  });
+}
+
 async function closeHubServer(hub) {
+  await closeHubUdpResponder(hub);
   const srv = hub.server;
   hub.server = null;
   hub.listening = false;
+  hub.port = 0;
+  hub.fallbackFrom = undefined;
   if (!srv) return;
   await new Promise((resolveDone) => {
     try {
@@ -74,21 +159,8 @@ async function closeHubServer(hub) {
   });
 }
 
-async function applyHubServerState(hub, desiredPort) {
-  if (hub.workspaces.size === 0) {
-    hub.requestedPort = desiredPort;
-    hub.port = desiredPort;
-    hub.error = undefined;
-    await closeHubServer(hub);
-    return;
-  }
-  if (hub.server && hub.listening && (desiredPort === 0 || hub.port === desiredPort)) {
-    hub.error = undefined;
-    return;
-  }
-  await closeHubServer(hub);
-
-  const srv = http.createServer((req, res) => {
+function createHubHttpServer(hub) {
+  return http.createServer((req, res) => {
     const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress;
     if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "拒绝非局域网/热点私有网段访问。" }); return; }
     res.setHeader("access-control-allow-origin", "*");
@@ -133,31 +205,87 @@ async function applyHubServerState(hub, desiredPort) {
       if (!res.writableEnded) sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
     });
   });
+}
 
-  hub.requestedPort = desiredPort;
-  const listenPromise = new Promise((resolveDone) => {
+function tryListenHubPort(hub, candidatePort) {
+  return new Promise((resolveAttempt) => {
+    const srv = createHubHttpServer(hub);
     const onError = (err) => {
       srv.off("listening", onListening);
-      hub.listening = false;
-      hub.error = err?.code === "EADDRINUSE" ? `端口 ${desiredPort} 已被占用` : (err?.message || "启动失败");
       try { srv.close(); } catch { /* ignore */ }
-      hub.server = null;
-      resolveDone();
+      resolveAttempt({ ok: false, err });
     };
     const onListening = () => {
       srv.off("error", onError);
       const addr = srv.address();
-      hub.port = addr && typeof addr === "object" ? addr.port : desiredPort;
-      hub.server = srv;
-      hub.listening = true;
-      hub.error = undefined;
-      resolveDone();
+      const actualPort = addr && typeof addr === "object" ? addr.port : candidatePort;
+      resolveAttempt({ ok: true, srv, port: actualPort });
     };
     srv.once("error", onError);
     srv.once("listening", onListening);
-    srv.listen(desiredPort, "0.0.0.0");
+    srv.listen(candidatePort, "0.0.0.0");
     srv.unref?.();
-  }).finally(() => {
+  });
+}
+
+async function applyHubServerState(hub, desiredPort, opts = {}) {
+  const strictLanPort = opts.strictLanPort === true;
+  const udpDiscoverPort = Number.isInteger(opts.udpDiscoverPort) && opts.udpDiscoverPort > 0
+    ? opts.udpDiscoverPort
+    : DISCOVER_UDP_PORT;
+  const disableUdpResponder = opts.disableUdpResponder === true;
+
+  if (hub.workspaces.size === 0) {
+    hub.requestedPort = desiredPort;
+    hub.error = undefined;
+    await closeHubServer(hub);
+    return;
+  }
+  const alreadyMatches = desiredPort === 0
+    || hub.port === desiredPort
+    || (hub.requestedPort === desiredPort && !strictLanPort);
+  if (hub.server && hub.listening && alreadyMatches) {
+    hub.error = undefined;
+    if (!disableUdpResponder && (!hub.udpSocket || hub.udpPort !== udpDiscoverPort)) {
+      await openHubUdpResponder(hub, udpDiscoverPort);
+    }
+    return;
+  }
+  await closeHubServer(hub);
+
+  hub.requestedPort = desiredPort;
+  hub.strictLanPort = strictLanPort;
+  const candidates = desiredPort > 0 && !strictLanPort
+    ? [...new Set([desiredPort, ...FALLBACK_LAN_PORTS])]
+    : [desiredPort];
+
+  const listenPromise = (async () => {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidatePort = candidates[i];
+      const attempt = await tryListenHubPort(hub, candidatePort);
+      if (attempt.ok) {
+        hub.server = attempt.srv;
+        hub.port = attempt.port;
+        hub.listening = true;
+        hub.error = undefined;
+        hub.fallbackFrom = desiredPort > 0 && attempt.port !== desiredPort ? desiredPort : undefined;
+        if (!disableUdpResponder) {
+          await openHubUdpResponder(hub, udpDiscoverPort);
+        }
+        return;
+      }
+      const isAddrInUse = attempt.err?.code === "EADDRINUSE";
+      if (isAddrInUse && i < candidates.length - 1) {
+        continue;
+      }
+      hub.listening = false;
+      hub.server = null;
+      hub.port = 0;
+      hub.fallbackFrom = undefined;
+      hub.error = isAddrInUse ? `端口 ${desiredPort} 已被占用` : (attempt.err?.message || "启动失败");
+      return;
+    }
+  })().finally(() => {
     if (hub.starting === listenPromise) hub.starting = null;
   });
   hub.starting = listenPromise;
@@ -283,6 +411,26 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return parsed;
 }
 
+function ipv4ToUint32(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || "").trim());
+  if (!m) return null;
+  const nums = m.slice(1).map(Number);
+  if (nums.some((n) => n < 0 || n > 255)) return null;
+  return (((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0);
+}
+
+function uint32ToIpv4(n) {
+  return `${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`;
+}
+
+function computeBroadcastIpv4(ip, netmask) {
+  const ipInt = ipv4ToUint32(ip);
+  const maskInt = ipv4ToUint32(netmask);
+  if (ipInt === null || maskInt === null) return "";
+  if (maskInt === 0xffffffff || maskInt === 0xfffffffe) return "";
+  return uint32ToIpv4((ipInt | (~maskInt >>> 0)) >>> 0);
+}
+
 function listRankedLanIpv4() {
   const ranked = [];
   for (const [name, list] of Object.entries(networkInterfaces())) {
@@ -299,7 +447,7 @@ function listRankedLanIpv4() {
       if (isWifi) score += 40;
       else if (isEth) score += 25;
       if (item.address.startsWith("192.168.")) score += 10;
-      ranked.push({ score, ip: item.address, isVirtual });
+      ranked.push({ score, ip: item.address, netmask: item.netmask || "", isVirtual });
     }
   }
   ranked.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
@@ -316,6 +464,45 @@ function computeCandidateUrls(port) {
     urls.push(`http://${r.ip}:${port}/api/workbench-v2/remote`);
   }
   return urls;
+}
+
+function resolvePortOption(cfgVal, diskVal, envRaw, fallback) {
+  if (Number.isInteger(cfgVal) && cfgVal >= 1 && cfgVal <= 65535) return cfgVal;
+  if (Number.isInteger(diskVal) && diskVal >= 1 && diskVal <= 65535) return diskVal;
+  const trimmed = typeof envRaw === "string" ? envRaw.trim() : "";
+  if (trimmed) {
+    const envNum = Number(trimmed);
+    if (Number.isInteger(envNum) && envNum >= 1 && envNum <= 65535) return envNum;
+  }
+  return fallback;
+}
+
+function findAdbBinary() {
+  const exe = process.platform === "win32" ? "adb.exe" : "adb";
+  const envCandidates = [
+    typeof process.env.DSH_ADB_PATH === "string" ? process.env.DSH_ADB_PATH.trim() : "",
+    process.env.ANDROID_HOME ? join(process.env.ANDROID_HOME, "platform-tools", exe) : "",
+    process.env.ANDROID_SDK_ROOT ? join(process.env.ANDROID_SDK_ROOT, "platform-tools", exe) : "",
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Android", "Sdk", "platform-tools", exe) : "",
+  ].filter(Boolean);
+  for (const candidate of envCandidates) {
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch { /* ignore */ }
+  }
+  return exe;
+}
+
+function runAdbCommand(adbBin, args, timeoutMs = 1500) {
+  return new Promise((resolveDone) => {
+    try {
+      execFile(adbBin, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
+        resolveDone({ ok: !err, stdout: String(stdout || "") });
+      });
+    } catch {
+      resolveDone({ ok: false, stdout: "" });
+    }
+  });
 }
 
 function createConfigReader(homeDir, envConfig) {
@@ -345,6 +532,19 @@ function createConfigReader(homeDir, envConfig) {
           : Number.isInteger(envPort) && envPort >= 0
             ? envPort
             : 8952;
+      const companionPort = resolvePortOption(
+        envConfig?.companionPort,
+        disk.companionPort,
+        process.env.DSH_WORKBENCH_COMPANION_PORT,
+        DEFAULT_COMPANION_PORT,
+      );
+      const discoverUdpPort = resolvePortOption(
+        envConfig?.discoverUdpPort,
+        disk.discoverUdpPort,
+        process.env.DSH_WORKBENCH_UDP_PORT,
+        DISCOVER_UDP_PORT,
+      );
+      const strictLanPort = envConfig?.strictLanPort === true || disk.strictLanPort === true;
       const enabled = typeof envConfig?.enabled === "boolean" ? envConfig.enabled : disk.enabled === true;
       const token = typeof disk.token === "string" ? disk.token.trim() : "";
       const rawHost = typeof envConfig?.companionHost === "string" && envConfig.companionHost.trim()
@@ -352,8 +552,8 @@ function createConfigReader(homeDir, envConfig) {
         : typeof disk.companionHost === "string"
           ? disk.companionHost
           : "";
-      const companionHost = normalizeCompanionHost(rawHost);
-      return { enabled, token, lanPort, companionHost };
+      const companionHost = normalizeCompanionHost(rawHost, companionPort);
+      return { enabled, token, lanPort, companionPort, discoverUdpPort, strictLanPort, companionHost };
     },
     savePatch(patch) {
       if (!patch || typeof patch !== "object") return;
@@ -503,9 +703,9 @@ export default {
     const disableLan = config.disableLanServer === true;
     const disableLanDiscovery = config.disableLanDiscovery === true;
     const disableOutboundLoop = config.disableOutboundLoop === true;
-    const udpDiscoverPort = Number.isInteger(config.discoverUdpPort) && config.discoverUdpPort > 0
-      ? config.discoverUdpPort
-      : DISCOVER_UDP_PORT;
+    const disableUdpResponder = config.disableUdpResponder === true;
+    const getCompanionPort = () => cfgReader.snapshot().companionPort;
+    const getDiscoverUdpPort = () => cfgReader.snapshot().discoverUdpPort;
 
     chassis.registerRole({
       id: "worker.errand",
@@ -540,6 +740,8 @@ export default {
     let virtualDisplayReady = false;
     let relayedCount = 0;
     let lastOutboundError = "";
+    let consecutiveTransportFailures = 0;
+    let lastAutoHealAtMs = 0;
     const processedReqIds = new Set();
     let outboundTimer = null;
     let outboundTickRunning = false;
@@ -617,8 +819,14 @@ export default {
       last8952PollAt: 0,
     };
 
-    const activeLanPort = () => (hub.listening && hub.port > 0 ? hub.port : cfgReader.snapshot().lanPort);
     const isEntryActiveInHub = () => !disposed && !disableLan && cfgReader.snapshot().enabled && hub.workspaces.get(wsKey) === hubEntry;
+    const activeLanPort = () => (isEntryActiveInHub() && hub.listening && hub.port > 0 ? hub.port : 0);
+
+    const buildHubOpts = (snap) => ({
+      strictLanPort: snap.strictLanPort,
+      udpDiscoverPort: snap.discoverUdpPort,
+      disableUdpResponder,
+    });
 
     const unregisterFromHub = () => {
       hub.chain = hub.chain.then(async () => {
@@ -626,7 +834,8 @@ export default {
           hub.workspaces.delete(wsKey);
         }
         if (hub.workspaces.size === 0) {
-          await applyHubServerState(hub, cfgReader.snapshot().lanPort);
+          const snap = cfgReader.snapshot();
+          await applyHubServerState(hub, snap.lanPort, buildHubOpts(snap));
         }
       }).catch(() => {});
       return hub.chain;
@@ -637,17 +846,17 @@ export default {
         const snap = cfgReader.snapshot();
         if (disposed || disableLan || !snap.enabled) {
           if (hub.workspaces.get(wsKey) === hubEntry) hub.workspaces.delete(wsKey);
-          if (hub.workspaces.size === 0) await applyHubServerState(hub, snap.lanPort);
+          if (hub.workspaces.size === 0) await applyHubServerState(hub, snap.lanPort, buildHubOpts(snap));
           return;
         }
         hub.workspaces.set(wsKey, hubEntry);
-        await applyHubServerState(hub, snap.lanPort);
+        await applyHubServerState(hub, snap.lanPort, buildHubOpts(snap));
       }).catch(() => {});
       return hub.chain;
     };
 
     const probeCompanionHost = async (rawHost, timeoutMs = 1200) => {
-      const host = normalizeCompanionHost(rawHost);
+      const host = normalizeCompanionHost(rawHost, getCompanionPort());
       if (!host) return null;
       try {
         const res = await requestCompanionJson(host, "GET", "/companion/ping", { timeoutMs });
@@ -658,13 +867,41 @@ export default {
       return null;
     };
 
+    const probeLoopbackCompanions = async (timeoutMs = 350) => {
+      const companionPort = getCompanionPort();
+      const loopbackHosts = [...new Set([`127.0.0.1:${companionPort}`, "127.0.0.1:18953"])];
+      for (const host of loopbackHosts) {
+        const hit = await probeCompanionHost(host, timeoutMs);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const trySetupAdbTunnel = async () => {
+      const skipAdb = disableLanDiscovery
+        || config.disableAdb === true
+        || (Boolean(process.env.VITEST) && config.enableAdbInTest !== true);
+      if (skipAdb || disposed || chassis.signal.aborted) return false;
+      const adbBin = findAdbBinary();
+      const devRes = await runAdbCommand(adbBin, ["devices"], 1500);
+      if (!devRes.ok || !/^\S+\s+device(?:\s|$)/m.test(devRes.stdout)) return false;
+      const companionPort = getCompanionPort();
+      if (hub.listening && hub.port > 0) {
+        await runAdbCommand(adbBin, ["reverse", `tcp:${hub.port}`, `tcp:${hub.port}`], 1500);
+      }
+      await runAdbCommand(adbBin, ["forward", "tcp:18953", `tcp:${companionPort}`], 1500);
+      return true;
+    };
+
     const discoverViaUdp = async (timeoutMs = 800) => {
       if (disposed || chassis.signal.aborted) return null;
+      const companionPort = getCompanionPort();
+      const discoverPort = getDiscoverUdpPort();
       const targets = new Set(["255.255.255.255"]);
       for (const r of listRankedLanIpv4()) {
         if (r.isVirtual) continue;
-        const parts = r.ip.split(".");
-        if (parts.length === 4) targets.add(`${parts[0]}.${parts[1]}.${parts[2]}.255`);
+        const bcast = computeBroadcastIpv4(r.ip, r.netmask);
+        if (bcast) targets.add(bcast);
       }
 
       return new Promise((resolve) => {
@@ -697,8 +934,8 @@ export default {
           let parsed = null;
           try { parsed = JSON.parse(msg.toString("utf8")); } catch { parsed = null; }
           const ip = parsed && typeof parsed.ip === "string" && parsed.ip.trim() ? parsed.ip.trim() : rinfo.address;
-          const port = parsed && Number(parsed.port) > 0 ? Number(parsed.port) : DEFAULT_COMPANION_PORT;
-          const candidate = normalizeCompanionHost(`${ip}:${port}`);
+          const port = parsed && Number(parsed.port) > 0 ? Number(parsed.port) : companionPort;
+          const candidate = normalizeCompanionHost(`${ip}:${port}`, companionPort);
           if (!candidate) return;
           pendingProbes += 1;
           void probeCompanionHost(candidate, 1200).then((hit) => {
@@ -713,7 +950,7 @@ export default {
           try { sock.setBroadcast(true); } catch { /* ignore */ }
           const packet = Buffer.from("DSH_LUBAN_DISCOVER", "utf8");
           for (const addr of targets) {
-            try { sock.send(packet, udpDiscoverPort, addr); } catch { /* ignore */ }
+            try { sock.send(packet, discoverPort, addr); } catch { /* ignore */ }
           }
           sock.unref?.();
         });
@@ -732,6 +969,7 @@ export default {
 
     const discoverViaSubnetScan = async () => {
       if (disposed || chassis.signal.aborted) return null;
+      const companionPort = getCompanionPort();
       const localNics = listRankedLanIpv4().filter((r) => !r.isVirtual);
       if (localNics.length === 0) return null;
       const seenPrefixes = new Set();
@@ -744,7 +982,7 @@ export default {
         seenPrefixes.add(prefix);
         for (let i = 1; i <= 254; i += 1) {
           const candidateIp = `${prefix}.${i}`;
-          if (candidateIp !== nic.ip) targets.push(`${candidateIp}:${DEFAULT_COMPANION_PORT}`);
+          if (candidateIp !== nic.ip) targets.push(`${candidateIp}:${companionPort}`);
         }
         if (seenPrefixes.size >= 2) break;
       }
@@ -801,14 +1039,30 @@ export default {
         return { found: null, candidates };
       }
 
-      // Stage 2: UDP :8954 Broadcast Discovery
+      // Stage 2: Loopback / Existing ADB Tunnel Probe
+      const loopbackHit = await probeLoopbackCompanions(350);
+      if (loopbackHit) {
+        addCandidate(loopbackHit.host);
+        return { found: loopbackHit.host, ping: loopbackHit.ping, stage: "loopback", candidates };
+      }
+
+      // Stage 3: UDP Broadcast Discovery
       const udpHit = await discoverViaUdp(800);
       if (udpHit) {
         addCandidate(udpHit.host);
         return { found: udpHit.host, ping: udpHit.ping, stage: "udp", candidates };
       }
 
-      // Stage 3: /24 Fast Parallel HTTP Scan Fallback
+      // Stage 4: Auto-configure ADB USB Tunnel if online Android device present
+      if (await trySetupAdbTunnel()) {
+        const adbHit = await probeCompanionHost("127.0.0.1:18953", 350);
+        if (adbHit) {
+          addCandidate(adbHit.host);
+          return { found: adbHit.host, ping: adbHit.ping, stage: "adb", candidates };
+        }
+      }
+
+      // Stage 5: /24 Fast Parallel HTTP Scan Fallback
       if (!quickOnly) {
         const scanHit = await discoverViaSubnetScan();
         if (scanHit) {
@@ -862,7 +1116,7 @@ export default {
     };
 
     const connectAndPairPhone = async (rawHost, pairingCode = "") => {
-      const normalizedHost = normalizeCompanionHost(rawHost);
+      const normalizedHost = normalizeCompanionHost(rawHost, getCompanionPort());
       if (!normalizedHost) {
         return {
           ok: false,
@@ -891,11 +1145,15 @@ export default {
       if (snap.token || code || pingRes.paired !== true) {
         let pairRes;
         try {
+          const lanPort = activeLanPort();
+          const lubanUrls = computeCandidateUrls(lanPort);
           pairRes = await requestCompanionJson(normalizedHost, "POST", "/companion/pair", {
             token: snap.token,
             body: {
               pairingCode: code,
-              lubanUrl: computeCandidateUrls(activeLanPort())[0] || "",
+              lubanUrl: lubanUrls[0] || "",
+              lubanUrls,
+              lanPort,
               lubanToken: snap.token,
               desktopName: hostname(),
             },
@@ -921,6 +1179,7 @@ export default {
       cfgReader.savePatch({ companionHost: normalizedHost });
       activePhoneHost = normalizedHost;
       outboundPaired = true;
+      consecutiveTransportFailures = 0;
       lastOutboundError = "";
       updateDeviceFromCompanion(normalizedHost, pingRes);
       emitProgress(`已直连配对手机伴侣 ${device.deviceName || normalizedHost}`, {
@@ -1086,18 +1345,53 @@ export default {
       }
     };
 
+    const tryAutoHealCompanionHost = async (snap) => {
+      if (disableLanDiscovery || disposed || chassis.signal.aborted) return false;
+      if (!snap.companionHost || consecutiveTransportFailures < 2) return false;
+      const now = Date.now();
+      if (now - lastAutoHealAtMs < 30_000) return false;
+      lastAutoHealAtMs = now;
+
+      const hit = (await probeLoopbackCompanions(350)) || (await discoverViaUdp(800));
+      if (!hit) return false;
+
+      const knownId = typeof device.deviceId === "string" ? device.deviceId.trim() : "";
+      const hitId = typeof hit.ping?.deviceId === "string" ? hit.ping.deviceId.trim() : "";
+      if (knownId && knownId !== "shellmind-mobile" && hitId && hitId !== knownId) {
+        return false;
+      }
+
+      activePhoneHost = hit.host;
+      outboundPaired = Boolean(hit.ping.paired || snap.token);
+      consecutiveTransportFailures = 0;
+      lastOutboundError = "";
+      updateDeviceFromCompanion(hit.host, hit.ping);
+      if (hit.host !== snap.companionHost) {
+        cfgReader.savePatch({ companionHost: hit.host });
+      }
+      emitProgress(`自动重连手机伴侣 ${device.deviceName || hit.host}`, {
+        deviceId: device.deviceId,
+        companionUrl: `http://${hit.host}`,
+      });
+      return true;
+    };
+
     const runOutboundTick = async () => {
       if (outboundTickRunning || disableOutboundLoop || disposed || chassis.signal.aborted) return;
       outboundTickRunning = true;
+      const snap = cfgReader.snapshot();
       try {
-        const snap = cfgReader.snapshot();
         if (!activePhoneHost && snap.companionHost) {
           const hit = await probeCompanionHost(snap.companionHost, 1200);
           if (hit) {
             activePhoneHost = hit.host;
             outboundPaired = Boolean(hit.ping.paired || snap.token);
+            consecutiveTransportFailures = 0;
             lastOutboundError = "";
             updateDeviceFromCompanion(hit.host, hit.ping);
+          } else {
+            consecutiveTransportFailures += 1;
+            await tryAutoHealCompanionHost(snap);
           }
         }
 
@@ -1108,6 +1402,7 @@ export default {
           });
           const status = outboxRes?.[HTTP_STATUS_SYM] || 0;
           if (status === 200) {
+            consecutiveTransportFailures = 0;
             lastOutboundError = "";
             updateDeviceFromCompanion(activePhoneHost, outboxRes);
             const requests = Array.isArray(outboxRes?.requests) ? outboxRes.requests : [];
@@ -1162,6 +1457,8 @@ export default {
         lastOutboundError = err instanceof Error ? err.message : String(err);
         if (isTransportFailure(err)) {
           activePhoneHost = "";
+          consecutiveTransportFailures += 1;
+          await tryAutoHealCompanionHost(snap);
         }
       } finally {
         outboundTickRunning = false;
@@ -1348,12 +1645,25 @@ export default {
         const pairRes = await connectAndPairPhone(disc.found, pairingCode);
         if (!pairRes.ok) pairError = pairRes.error;
       }
+      const presence = getPresence();
+      const deviceHosts = [...new Set([...(disc.found ? [disc.found] : []), ...disc.candidates])];
+      const devices = deviceHosts.map((host) => ({
+        host,
+        name: (host === disc.found && (disc.ping?.deviceName || presence.deviceName))
+          ? String(disc.ping?.deviceName || presence.deviceName)
+          : host,
+      }));
       sendJson(res, 200, {
         ok: true,
         found: disc.found,
+        phoneHost: disc.found || "",
         ...(disc.stage ? { stage: disc.stage } : {}),
         ...(pairError ? { pairError } : {}),
-        device: getPresence(),
+        message: disc.found
+          ? (pairError ? `发现手机 ${disc.found}（${pairError}）` : `已发现并连接手机 ${disc.found}`)
+          : "未在局域网发现开启伴侣服务的手机",
+        devices,
+        device: presence,
         outbound: getOutboundState(),
         candidates: disc.candidates,
       });
@@ -1654,9 +1964,12 @@ export default {
     chassis.contributeState?.("mobileCompanion", () => {
       const listening = isEntryActiveInHub() && hub.listening;
       const port = activeLanPort();
+      const snap = cfgReader.snapshot();
       return {
         contractVersion: 2,
         lanPort: port,
+        requestedLanPort: snap.lanPort,
+        ...(hub.fallbackFrom && listening ? { lanFallbackFrom: hub.fallbackFrom } : {}),
         lanListening: listening,
         workspaceCount: hub.workspaces.size,
         ...(hub.error && !listening ? { lanError: hub.error } : {}),

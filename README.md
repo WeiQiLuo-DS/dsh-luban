@@ -157,8 +157,8 @@ wb_ticket  action: "quick"
 1. **一键热装入**：打开右下角工作台面板 → **「📱 手机遥控」** → 点击 **「🧩 一键装入无线移动伴侣扩展零件」**（或手动复制 `examples/parts/mobile-companion.mjs` 到 `~/.dsh/workbench-v2/parts/mobile-companion.mjs`）。
 2. **免重启长出多租户网关与开放工具**：`dropin-parts` 热加载后，工作台免改内核自动长出**多工作区共享 `:8952` 多租户网关**（`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `coordinator` / `worker` / `qa` 全开放的 `wb_mobile` 工具**（支持 `registerPreview`），以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**（`wb_submit` 后免 QA 审核直接结单）。
 3. **跨端实拍直达沙盘 + `急单：` / `草稿：` / `?sinceSeq=`**：手机端可通过 `POST /remote/mobile/artifact`（或 `wb_mobile(registerPreview: true)`）将实拍照片/截图直接落盘并注册到同源 **原型沙盘** 同时唤醒关联工单；手机发 **`急单：xxx`** 可豁免峰谷限流直派、发 **`草稿：xxx`** 直落蓝图草稿本、拉取 **`GET /remote/state?sinceSeq=<n>`** 可按 `seq` 增量同步事件。
-4. **📡 `:8953` + UDP `:8954` 免防火墙反向伴侣协议（双模共存）**：当电脑侧 Windows 防火墙拦住手机入站访问 `:8952` 时，可直接在「📱 手机遥控」点 **「🔍 扫描局域网手机」**（或输入 `<phone-ip>:8953` 点直连配对），由工作台主动通过 **UDP `:8954` 广播发现**、调用 **`POST /api/workbench-v2/remote/mobile/{discover,pair}`**，并反向轮询/直连手机伴侣端 **`/companion/{ping,pair,exec,outbox,inbox}`**，与原有 `:8952` 入站网关双模并存；热重载期间 `:8952` 通过全局 `HUB_KEY` 平滑移交，消除 `EADDRINUSE` 端口抢占报错。
-5. **手机伴侣双向互联**：在「📱 手机遥控」展开开发者卡片复制 **访问密钥（Bearer Token）** 和 `candidateUrls` 中的局域网/热点地址（或使用免防火墙 `:8953` 直连）接入 `ShellMind` 等移动伴侣客户端；电脑派发 `worker.errand`（或由主控/QA 直接调用 `wb_mobile`）指挥手机副屏执行检索并回传图文结果，形成电脑↔手机双向闭环。
+4. **📡 `:8953` + UDP `:8954` 免防火墙反向伴侣协议与 `:8952` 零碰撞顺延**：当 `:8952` 遇到 `EADDRINUSE` 端口占用时自动顺延 `8955..8962 -> 0` 并报告 `lanFallbackFrom`；UDP `:8954` 桌面 Hub 应答器实时响应 `DSH_LUBAN_FIND_HUB` 返回端口与候选地址；点 **「🔍 扫描局域网手机」**（`POST /remote/mobile/discover` 统一返回 `found` / `phoneHost` / `pairError` / `devices`）支持 **Tailscale `100.64.0.0/10`**、真实子网掩码广播、**ADB 回环隧道**（`127.0.0.1:18953`）自动发现与 **DHCP 换 IP 自愈**。
+5. **📱 零依赖纯 ES5 SVG 二维码直连 + `lanMobileUiUrl`**：前端内置纯 ES5 ISO 18004 SVG 二维码生成器（`37-a-qr-svg.js`），直接对 `candidateUrls` 与 `/remote/state` 暴露的 `lanMobileUiUrl`（真实局域网 `/remote/ui`）生成高清矢量二维码，手机扫码即连 **`ShellMind`** 或自带遥控网页。
 
 ### 6. 💬 人类↔任意角色 & 跨角色双向协作对话通道
 

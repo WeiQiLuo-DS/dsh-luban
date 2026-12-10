@@ -757,6 +757,8 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
       expect(stAll.status).toBe(200);
       expect(stAll.json.lanPort).toBe(18952);
       expect(stAll.json.lanListening).toBe(true);
+      expect(stAll.json.mobileUiUrl).toBe("/api/workbench-v2/remote/ui");
+      expect(stAll.json.lanMobileUiUrl).toBe("http://192.168.1.20:18952/api/workbench-v2/remote/ui");
       expect(stAll.json.mobileDevice).toMatchObject({ online: true, deviceId: "phone-x" });
       expect(stAll.json.pendingMobileActions).toHaveLength(1);
       expect(stAll.json.events.length).toBeGreaterThanOrEqual(1);
@@ -874,6 +876,50 @@ describe("remote-commander · agent-guided /remote/guide, seed_adapter & remote.
       expect(stDelta.status).toBe(200);
       expect(stDelta.json.latestSeq).toBe(ev2.seq);
       expect(stDelta.json.events.map((e: { seq: number }) => e.seq)).toEqual([ev2.seq]);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("exposes lanMobileUiUrl from active LAN Hub candidateUrls instead of 127.0.0.1, and empty when lanListening is false", async () => {
+    const workspaceDir = makeTemp("wb-remote-lan-url-ws-");
+    const homeDir = makeTemp("wb-remote-lan-url-home-");
+    let lanListening = true;
+    let candidateUrls = ["http://192.168.50.10:8955/api/workbench-v2/remote"];
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {},
+    });
+    const chassis = kernel.getChassis();
+    chassis.contributeState?.("mobileCompanion", () => ({
+      lanPort: lanListening ? 8955 : 0,
+      lanListening,
+      candidateUrls,
+    }));
+    const routes = chassis.getRoutes?.() ?? [];
+    try {
+      const activeSt = await invokeRoute(routes, "/remote/state", {
+        method: "GET",
+        headers: {},
+        socket: { remoteAddress: "127.0.0.1" },
+      });
+      expect(activeSt.status).toBe(200);
+      expect(activeSt.json.mobileUiUrl).toBe("/api/workbench-v2/remote/ui");
+      expect(activeSt.json.lanMobileUiUrl).toBe("http://192.168.50.10:8955/api/workbench-v2/remote/ui");
+      expect(activeSt.json.lanMobileUiUrl).not.toContain("127.0.0.1");
+
+      lanListening = false;
+      candidateUrls = [];
+      const downSt = await invokeRoute(routes, "/remote/state", {
+        method: "GET",
+        headers: {},
+        socket: { remoteAddress: "127.0.0.1" },
+      });
+      expect(downSt.status).toBe(200);
+      expect(downSt.json.lanMobileUiUrl).toBe("");
     } finally {
       await kernel.dispose();
     }

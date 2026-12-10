@@ -223,7 +223,7 @@ export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: strin
   };
 }
 
-export function buildPublicState(deps: RouterDeps): RemotePublicState {
+export function buildPublicState(deps: RouterDeps): RemotePublicState & { lanMobileUiUrl: string } {
   const cfg = deps.store.getConfig();
   const apiBase = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const im = deps.getDshIm?.();
@@ -235,6 +235,10 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
     const raw = typeof contrib === "function" ? contrib() : undefined;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) mobileSlice = raw as Record<string, unknown>;
   } catch { /* isolate companion slice */ }
+  const candidateUrls = Array.isArray(mobileSlice.candidateUrls) ? mobileSlice.candidateUrls : [];
+  const primaryLanRemote = mobileSlice.lanListening === true && typeof candidateUrls[0] === "string"
+    ? candidateUrls[0].replace(/\/+$/, "")
+    : "";
   return {
     contractVersion: 2,
     enabled: cfg.enabled,
@@ -254,6 +258,7 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState {
     feishuActiveBots: deps.feishuIntake.activeBots(),
     commandEndpoint: `${apiBase}/remote/command`,
     mobileUiUrl: `${apiBase}/remote/ui`,
+    lanMobileUiUrl: primaryLanRemote ? `${primaryLanRemote}/ui` : "",
     guideEndpoint: `${apiBase}/remote/guide`,
     globalPartsDir: join(deps.homeDir, "parts"),
     quickExamples: ["进度", "1", "新建：把确认按钮改成绿色", "暂停", "继续", "重启"],

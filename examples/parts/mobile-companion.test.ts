@@ -1,3 +1,4 @@
+import dgram from "node:dgram";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -663,5 +664,208 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(existsSync(join(ws, artJson.entryFile))).toBe(true);
     expect(syncEvents.some((e) => e.to === "@T-0100" && e.ticketId === "T-0100" && e.topic === "mobile.artifact")).toBe(true);
     expect(chassis.timeline.readAll().some((ev) => ev.kind === "sync" && ev.to === "@T-0100" && ev.topic === "mobile.artifact")).toBe(true);
+  });
+
+  it("auto-falls back on EADDRINUSE with lanFallbackFrom and reports lanPort: 0 honestly when strictLanPort is true", async () => {
+    const ws = makeTemp("wb-mob-fallback-");
+    const homeDir = makeTemp("wb-mob-fallback-home-");
+    const token = "tok_test_eaddrinuse_123";
+
+    const blocker = http.createServer((_req, res) => { res.statusCode = 200; res.end("busy"); });
+    await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", () => resolve()));
+    const busyPort = (blocker.address() as { port: number }).port;
+    cleanups.push(() => new Promise<void>((resolve) => {
+      blocker.closeAllConnections?.();
+      blocker.close(() => resolve());
+    }));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: busyPort }),
+      "utf8",
+    );
+
+    const k1 = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: busyPort, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => k1.dispose());
+
+    const s1 = k1.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      requestedLanPort: number;
+      lanFallbackFrom?: number;
+      candidateUrls: string[];
+    };
+    expect(s1.lanListening).toBe(true);
+    expect(s1.lanPort).toBeGreaterThan(0);
+    expect(s1.lanPort).not.toBe(busyPort);
+    expect(s1.requestedLanPort).toBe(busyPort);
+    expect(s1.lanFallbackFrom).toBe(busyPort);
+    for (const url of s1.candidateUrls) {
+      expect(url).toContain(`:${s1.lanPort}/api/workbench-v2/remote`);
+      expect(url).not.toContain(`:${busyPort}/`);
+    }
+
+    const pingRes = await fetch(`http://127.0.0.1:${s1.lanPort}/api/workbench-v2/remote/ping`);
+    expect(pingRes.status).toBe(200);
+    expect(await pingRes.json()).toMatchObject({ ok: true, lanPort: s1.lanPort, lanListening: true });
+
+    await k1.dispose();
+
+    const k2 = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: {
+        lanPort: busyPort,
+        strictLanPort: true,
+        disableLanDiscovery: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+      },
+    });
+    cleanups.push(() => k2.dispose());
+
+    const s2 = k2.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      requestedLanPort: number;
+      lanFallbackFrom?: number;
+      lanError?: string;
+      candidateUrls: string[];
+    };
+    expect(s2.lanListening).toBe(false);
+    expect(s2.lanPort).toBe(0);
+    expect(s2.requestedLanPort).toBe(busyPort);
+    expect(s2.lanFallbackFrom).toBeUndefined();
+    expect(s2.lanError).toContain("已被占用");
+    expect(s2.candidateUrls).toEqual([]);
+  });
+
+  it("responds to UDP DSH_LUBAN_FIND_HUB and discover_hub with dynamic lanPort and urls", async () => {
+    const ws = makeTemp("wb-mob-udp-");
+    const homeDir = makeTemp("wb-mob-udp-home-");
+    const token = "tok_test_udp_responder";
+
+    const probeSock = dgram.createSocket("udp4");
+    await new Promise<void>((resolve) => probeSock.bind(0, "127.0.0.1", () => resolve()));
+    const udpPort = probeSock.address().port;
+    await new Promise<void>((resolve) => probeSock.close(() => resolve()));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: 0, discoverUdpPort: udpPort, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const state = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      candidateUrls: string[];
+    };
+    expect(state.lanListening).toBe(true);
+    expect(state.lanPort).toBeGreaterThan(0);
+
+    const client = dgram.createSocket("udp4");
+    cleanups.push(() => new Promise<void>((resolve) => {
+      try { client.close(() => resolve()); } catch { resolve(); }
+    }));
+    await new Promise<void>((resolve) => client.bind(0, "127.0.0.1", () => resolve()));
+
+    const queryUdp = (payload: string) => new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        client.off("message", onMsg);
+        reject(new Error(`UDP responder timed out for ${payload}`));
+      }, 2000);
+      const onMsg = (msg: Buffer) => {
+        clearTimeout(timer);
+        client.off("message", onMsg);
+        resolve(JSON.parse(msg.toString("utf8")) as Record<string, unknown>);
+      };
+      client.on("message", onMsg);
+      client.send(Buffer.from(payload, "utf8"), udpPort, "127.0.0.1");
+    });
+
+    const r1 = await queryUdp("DSH_LUBAN_FIND_HUB");
+    expect(r1).toMatchObject({
+      ok: true,
+      service: "dsh-luban",
+      role: "desktop-hub",
+      contractVersion: 2,
+      lanPort: state.lanPort,
+      urls: state.candidateUrls,
+    });
+
+    const r2 = await queryUdp(JSON.stringify({ op: "discover_hub" }));
+    expect(r2).toMatchObject({
+      ok: true,
+      service: "dsh-luban",
+      role: "desktop-hub",
+      contractVersion: 2,
+      lanPort: state.lanPort,
+      urls: state.candidateUrls,
+    });
+  });
+
+  it("returns phoneHost, enriched devices, and pairError on POST /remote/mobile/discover when phone rejects empty pairingCode", async () => {
+    const ws = makeTemp("wb-mob-disc-");
+    const homeDir = makeTemp("wb-mob-disc-home-");
+    const token = "tok_test_discover_err";
+    const phone = await startMockPhoneCompanion(token, { pairingCode: "9527" });
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const state = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as { lanPort: number };
+    const discRes = await fetch(`http://127.0.0.1:${state.lanPort}/api/workbench-v2/remote/mobile/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    expect(discRes.status).toBe(200);
+    const discJson = (await discRes.json()) as {
+      ok: boolean;
+      found: string;
+      phoneHost: string;
+      stage: string;
+      pairError?: string;
+      message: string;
+      devices: Array<{ host: string; name: string }>;
+      candidates: string[];
+    };
+    expect(discJson).toMatchObject({
+      ok: true,
+      found: phone.host,
+      phoneHost: phone.host,
+      stage: "known",
+      candidates: [phone.host],
+      devices: [{ host: phone.host, name: "ShellMind Test Phone" }],
+    });
+    expect(discJson.pairError).toContain("配对码");
+    expect(discJson.message).toContain(phone.host);
+    expect(discJson.message).toContain("配对码");
   });
 });
