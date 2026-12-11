@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>跨端大脑触手 · 原型沙盘 v1</title>
+  <title>DSH 外骨骼工作台 · 跨端大脑触手原型沙盘 v1</title>
   <style>
     :root {
       --bg: #f6f8fb;
@@ -140,7 +140,7 @@
       <div class="head">
         <div>
           <h2>🐙 跨端大脑触手（Client Bridge） <span class="badge det">第 14 号独立零件原型</span></h2>
-          <p class="muted">让本机其他 AI 客户端（Antigravity / Claude Code / Codex）免 MCP、免反代直接遥控本 DSH 并行车间；平时 0 干扰，仅写官方 skills/ 受管 15 行门铃。</p>
+          <p class="muted">让本机其他 AI 客户端（Antigravity / Claude Code / Codex）免 MCP、免反代直接遥控本 DSH 外骨骼工作台；平时 0 干扰，仅写官方 skills/ 受管 15 行门铃。</p>
         </div>
         <button id="toggleManual" class="btn" data-tone="primary" type="button">📖 预览内置活说明书 /manual</button>
       </div>
@@ -209,7 +209,7 @@
     ];
 
     var MANUAL_MD = [
-      "# DSH Workbench v2 · 内置活说明书 (Live Kernel Manual)",
+      "# DSH 外骨骼工作台 (dsh-exoskeleton) · 内置活说明书 (Live Kernel Manual)",
       "- Endpoint: http://127.0.0.1:10977/api/workbench-v2 (自动从 runtime-endpoint.json 发现)",
       "- Active Roles: coordinator | worker.dev | qa.blackbox",
       "- Active Tools (14): wb_surface, wb_plan, wb_ticket, wb_sync, wb_vault, wb_submit, wb_review, wb_python (+ .workbench/parts/* Drop-ins)",
@@ -288,7 +288,7 @@
       drawer.hidden = !drawer.hidden;
     };
     document.getElementById("copyCmd").onclick = function () {
-      var cmd = "运行 node scripts/wb.mjs manual 并按说明接管本机 DSH 并行车间";
+      var cmd = "运行 node scripts/wb.mjs manual 并按说明接管本机 DSH 外骨骼工作台";
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(cmd).then(function () { flash("已复制零安装口令"); }, function () { flash(cmd); });
       } else {

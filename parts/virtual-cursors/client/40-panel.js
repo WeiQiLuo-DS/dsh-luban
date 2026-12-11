@@ -75,10 +75,10 @@ function dockPeekRail(state) {
   if (!state.dockCollapsed) return null;
   var docked = dockedPanelIds(state);
   if (!docked.length) return null;
-  return h("aside", { className: "wb-dock-peek", "data-dsh-dock-peek": "true", "aria-label": "已贴边的工作台面板" },
+  return h("aside", { className: "wb-dock-peek", "data-dsh-dock-peek": "true", "aria-label": "已贴边的外骨骼工作台面板" },
     h("button", {
       type: "button", className: "wb-peek-btn wb-peek-expand", "data-dsh-dock-expand": "true",
-      title: "展开右侧工作台", onClick: function () { toggleDockCollapse(false); },
+      title: "展开右侧外骨骼工作台", onClick: function () { toggleDockCollapse(false); },
     }, "⇤"),
     docked.map(function (tid) {
       var tspec = panelSpec(tid);

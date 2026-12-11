@@ -118,7 +118,7 @@ function SettingsSection() {
   useEffect(function () { loadState(); loadParts(); }, []);
   return h("div", { "data-dsh-workbench-settings": "true", style: { padding: "12px 4px", color: C.text, display: "grid", gap: 12 } },
     h("div", null,
-      h("h2", { style: { margin: "0 0 4px", fontSize: 16 } }, "🧰 DSH 工作台（V2 可拆装多代理底板）"),
+      h("h2", { style: { margin: "0 0 4px", fontSize: 16 } }, "🦾 DSH 外骨骼工作台（dsh-exoskeleton · 可拆装多代理底板）"),
       h("p", { className: "wb-muted" }, "默认整装开箱即用；下方可按需逐个开关任意零件（含 .workbench/parts/ 下的单文件 JS/Python 零件），关闭后同步从 DSH 原生工具表注销。")),
     controlsBody(state, true));
 }

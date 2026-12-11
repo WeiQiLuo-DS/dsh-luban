@@ -284,7 +284,7 @@ export async function runDoctor(options = {}) {
 }
 
 export function formatDoctorReport(result) {
-  const lines = ["DSH 工作台宿主焊点体检（doctor）", ""];
+  const lines = ["DSH 外骨骼工作台宿主焊点体检（doctor）", ""];
   for (const check of result.checks) {
     const tag = check.status === STATUS_PASS ? "[PASS]" : check.status === STATUS_WARN ? "[WARN]" : "[FAIL]";
     lines.push(`${tag} ${check.id} · 焊点 ${check.seam} — ${check.detail}`);

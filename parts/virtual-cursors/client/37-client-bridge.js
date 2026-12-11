@@ -185,7 +185,7 @@ function clientBridgeBody(state, compact) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
           h("h4", { className: "wb-card-title" }, "🔌 跨端大脑触手"),
-          h("p", { className: "wb-muted" }, "让 Antigravity / Claude Code / Codex / OpenCode 免 MCP 直接遥控本工作台；平时 0 上下文，仅写受管 15 行门铃。")),
+          h("p", { className: "wb-muted" }, "让 Antigravity / Claude Code / Codex / OpenCode 免 MCP 直接遥控本外骨骼工作台；平时 0 上下文，仅写受管 15 行门铃。")),
         h("button", {
           type: "button", className: "wb-btn", "data-tone": "link", "data-bridge-expand": "true",
           onClick: function () { store.set({ bridgeCardOpen: true }); },

@@ -49,7 +49,7 @@ git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
 dsh plugin --profile web add /ABS/PATH/TO/dsh-exoskeleton
 ```
 
-- **Instant cross-model team & live off-peak gate setup**: Open **Settings → Workbench** in DSH to select Coordinator, Worker, Research, and Black-Box QA models from grouped provider dropdowns, and optionally enable the **Role-Aware Live Off-Peak Gate** (fetches DeepSeek pricing & statutory holidays live at runtime—zero hardcoded calendars—deferring peak-billed workers while letting ACP Coordinator/QA keep flowing, with `⚡ Urgent` per-ticket bypass). Click **「📋 复制 AI 检索引导词」** to have your active agent detect local ACP binaries and API key env-var names automatically.
+- **Instant cross-model team & live off-peak gate setup**: Open **Settings → 外骨骼工作台 (Exoskeleton Workbench)** in DSH to select Coordinator, Worker, Research, and Black-Box QA models from grouped provider dropdowns, and optionally enable the **Role-Aware Live Off-Peak Gate** (fetches DeepSeek pricing & statutory holidays live at runtime—zero hardcoded calendars—deferring peak-billed workers while letting ACP Coordinator/QA keep flowing, with `⚡ Urgent` per-ticket bypass). Click **「📋 复制 AI 检索引导词」** to have your active agent detect local ACP binaries and API key env-var names automatically.
 
 ### Preview the UI First
 
@@ -94,7 +94,7 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
 ### 2. Planning, Sign-Off & Role-Aware Live Off-Peak Gate (Cost-Saving Dispatch)
 - **Scratchpad → Prototype → Blueprint**: Rough ideas go to Scratchpad; compare versions in the same-origin `/preview` sandpit and click **✓ Approve** to lock **Form**, **Scenario**, and **Capability**.
 - **Live Off-Peak Gate Tutorial (`🌙 角色级实时峰谷工单闸门`)**:
-  1. Open **Settings → Workbench** and click **「🔄 立即刷新实时数据」** to fetch DeepSeek's live off-peak windows and current-year statutory holidays (zero hardcoded calendars).
+  1. Open **Settings → 外骨骼工作台 (Exoskeleton Workbench)** and click **「🔄 立即刷新实时数据」** to fetch DeepSeek's live off-peak windows and current-year statutory holidays (zero hardcoded calendars).
   2. Choose **`new-only`** (finish active tickets cleanly, hold new peak-billed tickets until off-peak `+5s` buffer) or **`checkpoint`** (push a progress-save nudge to `ticket.md` 5m before peak, pause cleanly 1m before peak, and auto-resume from the same warm worktree slot via `reuseFrom` at the next off-peak window).
   3. **Zero blockage for frontier brains & urgent fixes**: Only usage-billed Workers (`deepseek*`) wait; external ACP Coordinators and Black-Box QA keep running, and any backlog ticket can be bypassed immediately with **「⚡ 急单」**.
 

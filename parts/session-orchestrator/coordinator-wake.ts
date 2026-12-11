@@ -139,7 +139,7 @@ export async function wakeCoordinatorOnReview(payload: unknown, ctx: WakeContext
       : `${ticketId} → ${verdict}（${reworkCount > 0 ? `已返工 ${reworkCount} 次，` : ""}留在 in-review）`;
 
   const body = [
-    `[DSH 工作台 · QA 验收回执]`,
+    `[DSH 外骨骼工作台 · QA 验收回执]`,
     `1. 验收结论：${verdictLine}`,
     `2. 体验与问题摘要：${report}（详文：${reviewPath}）`,
     `3. 蓝图核查与看板进展：${bpCheck}｜看板：待派 ${c.backlog}（待开闸 ${c.held}/等依赖 ${c.waiting}）· 施工 ${c.inProgress} · 待验 ${c.inReview} · 完成 ${c.done}`,
@@ -158,7 +158,7 @@ export async function wakeCoordinatorOnConflict(payload: unknown, ctx: WakeConte
   if (!ticketId) return false;
   const detail = typeof rec.detail === "string" && rec.detail.trim() ? clip(rec.detail, 320) : "主分支自动合入冲突，工单仍停留在 in-review。";
   const msg = [
-    `[DSH 工作台 · 合并冲突阻断]`,
+    `[DSH 外骨骼工作台 · 合并冲突阻断]`,
     `1. 阻断工单：${ticketId}（QA 已判 pass，但安全合入主分支发生冲突）`,
     `2. 冲突详情：${detail}`,
     `3. 建议动作：请调 wb_ticket(rework) 让原执行代理处理冲突，或调 wb_ticket(defer) 交由人类裁决。`,
@@ -175,7 +175,7 @@ export async function wakeCoordinatorOnQuestionResolved(payload: unknown, ctx: W
   const question = typeof rec.question === "string" ? clip(rec.question, 160) : "";
   const ticketId = typeof rec.ticketId === "string" && rec.ticketId.trim() ? rec.ticketId.trim() : "";
   const msg = [
-    `[DSH 工作台 · 人类裁决已下达 | ${qid}]`,
+    `[DSH 外骨骼工作台 · 人类裁决已下达 | ${qid}]`,
     ...(question ? [`问题：${question}`] : []),
     `裁决：${clip(answer, 320)}`,
     ...(ticketId ? [`关联工单：${ticketId}`] : []),
@@ -200,7 +200,7 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
   if (topic === "dialogue.chat") return false;
   const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip(summary, 40)}`;
   if (ctx.wokenKeys.has(key)) return false;
-  const msg = `[DSH 工作台 · 人类反馈 | ${topic}]\n${clip(summary, 500)}`;
+  const msg = `[DSH 外骨骼工作台 · 人类反馈 | ${topic}]\n${clip(summary, 500)}`;
   const ok = await emitAndDeliverWake(ctx, "human.feedback", "attention", {
     topic,
     actor: actorRaw || "user",
@@ -221,7 +221,7 @@ export async function wakeCoordinatorOnSessionFailure(failure: SessionFailure, c
   if (!sessionId) return false;
   const ticketId = typeof failure.ticketId === "string" ? failure.ticketId.trim() : "";
   const summary = clip(
-    `[DSH 工作台 · 会话失败] ${failure.roleId} 在 ${failure.phase} 阶段失败${ticketId ? `（工单 ${ticketId}）` : ""}：${failure.message}`,
+    `[DSH 外骨骼工作台 · 会话失败] ${failure.roleId} 在 ${failure.phase} 阶段失败${ticketId ? `（工单 ${ticketId}）` : ""}：${failure.message}`,
     900,
   );
   const key = `session.failed:${failure.roleId}:${failure.phase}:${ticketId}:${clip(failure.message, 80)}`;

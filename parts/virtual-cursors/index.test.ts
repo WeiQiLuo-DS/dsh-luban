@@ -563,7 +563,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(source).toContain("var(--dsw-alias-label-link, #3370ff)");
     for (const label of [
       "原型沙盘", "蓝图与草稿本", "任务看板", "实时事件流", "实时干预",
-      "⚙ 设置与零件", "存布局", "还原", "全收起", "📌", "🧰 工作台",
+      "⚙ 设置与零件", "存布局", "还原", "全收起", "📌", "🦾 外骨骼",
     ]) expect(source).toContain(label);
 
     // The 300px drawer + independent panels replaced the 780px four-grid modal.
@@ -629,7 +629,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
 
     const settingsTree = injected[1].component();
     expect(settingsTree.props?.["data-dsh-workbench-settings"]).toBe("true");
-    expect(textOf(settingsTree)).toContain("DSH 工作台（V2 可拆装多代理底板）");
+    expect(textOf(settingsTree)).toContain("DSH 外骨骼工作台（dsh-exoskeleton · 可拆装多代理底板）");
     // 减法对齐: no prominent bind button in the settings page; only a status line by default.
     expect(textOf(settingsTree)).toContain("主控：尚未绑定");
     expect(find(settingsTree, (node) => node.props?.["data-bind-switch-back"] === "true")).toBeUndefined();
@@ -642,7 +642,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const capsule = find(tree, (node) => node.props?.["data-dsh-workbench-capsule"] === "true");
     expect(capsule).toBeDefined();
     expect(capsule?.props?.style).toMatchObject({ pointerEvents: "auto", opacity: 0.82 });
-    expect(textOf(capsule)).toContain("🧰 工作台");
+    expect(textOf(capsule)).toContain("🦾 外骨骼");
     // Closed by default: no drawer, no panel — a clean chat surface.
     expect(find(tree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true")).toBeUndefined();
     expect(find(tree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeUndefined();
@@ -1874,7 +1874,7 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     apiBase: "http://127.0.0.1:10977/api/workbench-v2",
     wakePrompt: "用 dsh-workbench 接管当前项目并开启后台监听",
     sections: [
-      { id: "quickstart", title: "30 秒看懂工作台", summary: "胶囊抽屉是总入口。", steps: ["点右下角胶囊"] },
+      { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "胶囊抽屉是总入口。", steps: ["点右下角胶囊"] },
       { id: "blueprint-sandbox", title: "大工程：沙盘与活蓝图怎么配合", summary: "终态归沙盘，机制归蓝图。", steps: ["先做原型拍板"] },
       { id: "quick-ticket", title: "日常一句话快单怎么甩", summary: "一句话就是一张单。", steps: ["wb_ticket action=quick"] },
       { id: "client-bridge", title: "跨端外接怎么一键闭环", summary: "写受管门铃即可遥控。", steps: ["wb_bridge action=link"] },
@@ -1883,7 +1883,7 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     tools: ["wb_surface", "wb_ticket"],
     roles: ["coordinator", "worker.dev"],
     panels: ["prototype-preview", "client-bridge"],
-    markdown: "# DSH Workbench v2 · 内置活说明书\n\n## 1. 30 秒看懂工作台",
+    markdown: "# DSH 外骨骼工作台 (dsh-exoskeleton) · 内置活说明书\n\n## 1. 30 秒看懂外骨骼工作台",
     generatedAt: "2026-12-05T03:00:00.000Z",
   };
 
@@ -2021,13 +2021,13 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     expect(cards).toHaveLength(5);
     const text = textOf(panel);
     for (const title of [
-      "30 秒看懂工作台",
+      "30 秒看懂外骨骼工作台",
       "大工程：沙盘与活蓝图怎么配合",
       "日常一句话快单怎么甩",
       "跨端外接怎么一键闭环",
       "怎么丢一个单文件给工作台长出新工具",
     ]) expect(text).toContain(title);
-    expect(textOf(find(panel, (n) => n.props?.["data-bridge-manual-markdown"] === "true"))).toContain("# DSH Workbench v2");
+    expect(textOf(find(panel, (n) => n.props?.["data-bridge-manual-markdown"] === "true"))).toContain("# DSH 外骨骼工作台 (dsh-exoskeleton)");
 
     // collapse + reopen reuses the cached kernel snapshot: no second /manual round-trip
     (toggle().props!.onClick as () => void)();
@@ -3234,7 +3234,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(qrSrc.split(/\r?\n/).length).toBeLessThanOrEqual(250);
     const rcSrc = readFileSync(fileURLToPath(new URL("./client/38-remote-commander.js", import.meta.url)), "utf8");
     expect(rcSrc.split(/\r?\n/).length).toBeLessThanOrEqual(334);
-    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-bodies.js", "36-ticket-mini.js", "37-a-qr-svg.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-a-preview-body.js", "35-bodies.js", "36-ticket-mini.js", "37-a-qr-svg.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);

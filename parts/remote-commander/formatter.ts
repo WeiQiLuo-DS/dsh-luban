@@ -54,7 +54,7 @@ export function formatFriendlyError(err: unknown, channel?: string): { message: 
 
 export function formatHelpCard(): string {
   return [
-    "📱 工作台手机指令速查（直接发人话就行）：",
+    "📱 DSH 外骨骼工作台手机指令速查（直接发人话就行）：",
     "• 进度 —— 看看还有几个任务在做、有没有需要你拍板的事",
     "• 1 或 2 —— 只有一个待拍板问题时，直接回数字即可拍板",
     "• 新建：把按钮调大 —— 记一个新需求或待办",
@@ -68,7 +68,7 @@ export function formatHelpCard(): string {
 export function formatStatusCard(snap: BoardStatusSnapshot): string {
   const stateTag = snap.paused ? "⏸ 自动派单已暂停" : "▶ 自动运行中";
   const lines = [
-    `📊 ${snap.workspaceName || "工作台"} · ${stateTag}`,
+    `📊 ${snap.workspaceName || "DSH 外骨骼工作台"} · ${stateTag}`,
     `• 正在干活：${snap.inProgress} 个（活跃代理 ${snap.busyWorkers} 个）`,
     `• 等验收：${snap.inReview} 个`,
     `• 排队中：${snap.backlog} 个${snap.held > 0 ? `（含暂存 ${snap.held} 个）` : ""}`,
@@ -177,12 +177,12 @@ export function formatRestartCard(payload: Record<string, unknown>): string {
       // Ignore malformed url.
     }
   }
-  return `🟢 重启完成${portHint}，工作台已恢复正常，可以继续给 AI 安排任务。`;
+  return `🟢 重启完成${portHint}，外骨骼工作台已恢复正常，可以继续给 AI 安排任务。`;
 }
 
 export function formatTestCard(workspaceName: string): string {
   return [
-    `👋 来自「${workspaceName || "工作台"}」的测试消息！`,
+    `👋 来自「${workspaceName || "DSH 外骨骼工作台"}」的测试消息！`,
     "如果你看到这句话，说明电脑端已经能主动给手机发消息了。",
     "试试回复「进度」或「帮助」（注意：微信/QQ 需把聊天绑定到主控会话才能直接收回复）。",
   ].join("\n");

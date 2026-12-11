@@ -53,7 +53,7 @@ export async function wakeCoordinatorOnFastTrackDone(payload: unknown, ctx: Wake
     : `.workbench/tickets/done/${ticketId}/usage-guide.md`;
 
   const body = [
-    `[DSH 工作台 · 免检快结归档 | ${ticketId}]`,
+    `[DSH 外骨骼工作台 · 免检快结归档 | ${ticketId}]`,
     `1. 事项：${title}（已直结归档 done，跳过 QA）`,
     `2. 提纯结论：${conclusion}`,
     `3. 归档凭证：${usageGuidePath}`,

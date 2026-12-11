@@ -95,7 +95,7 @@ function toggleDockCollapse(force) {
   var cur = store.get();
   var next = force === undefined ? !cur.dockCollapsed : !!force;
   store.set({ dockCollapsed: next });
-  flash(next ? "已贴边收起，还你完整对话视野" : "已展开右侧工作台");
+  flash(next ? "已贴边收起，还你完整对话视野" : "已展开右侧外骨骼工作台");
 }
 
 function toggleDockSplit() {

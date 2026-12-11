@@ -6,7 +6,7 @@ var ROLE_SPECS = [
   { id: "qa.blackbox", label: "黑盒 QA 验收代理" },
 ];
 var MODEL_GUIDE_PROMPT =
-  "请按工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已装好的 ACP CLI（如支持 acp/--stdio 的命令）和外部模型 API Key 环境变量（只报变量名和可用渠道，绝不读取或打印密钥明文）；经我确认后接入 externalRouters 并刷新工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
+  "请按 DSH 外骨骼工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已装好的 ACP CLI（如支持 acp/--stdio 的命令）和外部模型 API Key 环境变量（只报变量名和可用渠道，绝不读取或打印密钥明文）；经我确认后接入 externalRouters 并刷新外骨骼工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
 
 function roleModelSpecs(state) {
   var out = ROLE_SPECS.slice();

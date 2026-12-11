@@ -36,16 +36,16 @@ const STABLE_LLM_KEY = Symbol.for("dsh-workbench-v2.dynamic-llm");
 const HOST_DEFINE_TOOL = await loadDefineTool();
 
 const CAPABILITY_SIGNPOST =
-  "[工作台能力路标] " +
+  "[外骨骼工作台能力路标] " +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
   "手机遥控/微信QQ飞书通知→wb_remote 或右下角「📱 手机遥控」面板；" +
   "接外部模型/配角色分工→见 wb_bridge(manual)《装机模型引导》（只查本机 ACP CLI 与密钥环境变量名，绝不打印明文，接入 externalRouters 后刷出下拉选项）；" +
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
-  "开关零件/改角色模型→DSH 原生「设置 → 工作台」或右下角抽屉。";
+  "开关零件/改角色模型→DSH 原生「设置 → 外骨骼工作台」或右下角抽屉。";
 
 function formatRolePromptSection(role, frozen) {
   const suffix = frozen ? `\n\n${frozen}` : "";
-  return `[DSH 工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${suffix}`;
+  return `[DSH 外骨骼工作台 · 角色 ${role.name} (${role.id})]\n${role.promptInjection}\n${role.rules.map((r) => `- ${r}`).join("\n")}\n${CAPABILITY_SIGNPOST}${suffix}`;
 }
 
 export function apply(ctx, config = {}) {
@@ -737,7 +737,7 @@ export function apply(ctx, config = {}) {
       if (typeof scoped?.commands?.register !== "function") return;
       const dispose = scoped.commands.register({
         name: "wb",
-        description: "工作台手机/快捷指令（如 /wb 进度、/wb 新建：xxx、/wb 暂停）",
+        description: "DSH 外骨骼工作台手机/快捷指令（如 /wb 进度、/wb 新建：xxx、/wb 暂停）",
         input: { hint: "进度 / 1 / 新建：xxx / 暂停 / 继续 / 帮助" },
         handler: async (invocation) => {
           const text = String(invocation?.rawInput || "帮助").trim() || "帮助";

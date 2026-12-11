@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="DSH Exoskeleton Workbench">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090e1c"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#1e293b" stroke-width="2"/>
+  <!-- Outer exoskeleton frame ribs -->
+  <path d="M36 22 H24 C20 22 18 24 18 28 V44 M92 22 H104 C108 22 110 24 110 28 V44 M36 106 H24 C20 106 18 104 18 100 V84 M92 106 H104 C108 106 110 104 110 100 V84" fill="none" stroke="url(#cyan)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+  <!-- Articulated shoulder struts -->
+  <path d="M24 52 L34 42 M104 52 L94 42 M24 76 L34 86 M104 76 L94 86" fill="none" stroke="url(#gold)" stroke-width="3.2" stroke-linecap="round" opacity="0.9"/>
+  <!-- Central hexagonal core ring -->
+  <polygon points="64,20 100,40 100,88 64,108 28,88 28,40" fill="#0b1324" fill-opacity="0.7" stroke="url(#cyan)" stroke-width="2.4" stroke-opacity="0.45"/>
+  <!-- Corner node rivets -->
+  <circle cx="64" cy="20" r="3.5" fill="url(#gold)"/>
+  <circle cx="28" cy="40" r="3" fill="url(#cyan)"/>
+  <circle cx="100" cy="40" r="3" fill="url(#cyan)"/>
+  <circle cx="28" cy="88" r="3" fill="url(#cyan)"/>
+  <circle cx="100" cy="88" r="3" fill="url(#cyan)"/>
+  <circle cx="64" cy="108" r="3.5" fill="url(#gold)"/>
+  <!-- Bold geometric '外' emblem -->
+  <g filter="url(#glow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M47 39 L37 56 M45 47 H59 L55 62 C51 73 44 82 35 88 M41 59 L51 67" stroke="#f8fafc" stroke-width="5.2"/>
+    <path d="M72 36 V88" stroke="url(#cyan)" stroke-width="6"/>
+    <path d="M74 56 L91 67" stroke="url(#gold)" stroke-width="5.5"/>
+  </g>
+  <!-- Bottom geometric EXO badge -->
+  <rect x="43" y="92" width="42" height="14" rx="7" fill="#0f172a" stroke="url(#gold)" stroke-width="1.6"/>
+  <text x="64" y="102.5" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="800" letter-spacing="1.6" fill="#fde047">EXO</text>
+</svg>

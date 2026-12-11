@@ -103,7 +103,7 @@ export async function executeSlotRecycle(input: RecycleInput, ctx: RecycleContex
     ? relative(ctx.workspaceDir, join(located.dir, "ticket.md")).replaceAll("\\", "/")
     : str(meta.ticketPath);
   const handoffPrompt = [
-    `[DSH 工作台 · 单槽原地热替换接管]`,
+    `[DSH 外骨骼工作台 · 单槽原地热替换接管]`,
     `- 替换原因：${reason}`,
     `- 原会话：${oldSessionId}（已停止，隔离工作区与未提交改动完整保留）`,
     `- 隔离工作区：${existingWorkDir}`,

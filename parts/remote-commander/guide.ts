@@ -32,7 +32,7 @@ export default {
         await fetch(PUSH_URL, {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
-          body: JSON.stringify({ title: "工作台提醒", body: ev.text, text: ev.text, kind: ev.kind }),
+          body: JSON.stringify({ title: "外骨骼工作台提醒", body: ev.text, text: ev.text, kind: ev.kind }),
         });
       } catch {
         // 推送失败不影响工作台主流程
@@ -242,7 +242,7 @@ export function buildRemoteGuide(opts: {
     : [];
 
   const markdown = [
-    "# 工作台手机遥控 · 活接入指南（Agent 引导版）",
+    "# DSH 外骨骼工作台 · 手机遥控活接入指南（Agent 引导版）",
     "",
     `- 本机接口地址：\`${env.apiBase}\``,
     `- dsh-im 示范教具可用：${env.imAvailable ? "是" : "否（完全不影响使用其他方式）"}`,

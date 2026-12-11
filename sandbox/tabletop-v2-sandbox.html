@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>DSH Workbench v2 · 开源自包含交互沙盘（角色工坊 + 虚拟光标版）</title>
+<title>DSH 外骨骼工作台 (dsh-exoskeleton) · 开源自包含交互沙盘（早期浮窗原型）</title>
 <style>
   :root {
     --bg: #f7f8fa;
@@ -689,7 +689,7 @@ function resetToNewUser() {
   bpTab = "tree";
   state.messages = [{
     role: "assistant", time: nowTime(false),
-    text: "你好！工作台插件已就绪——平时聊小事零打扰，桌面保持和原生 DSH 一样干净。\n\n遇到复杂工程时，我会按需把「原型沙盘 / 蓝图 / 任务看板」等面板递到你眼前；派单与并行施工时，你可以直观看到活工单被一栏栏填满，以及各个特化角色在步骤上的实时虚拟光标。\n\n检测到你是首次使用，想先从哪一步体验？",
+    text: "你好！DSH 外骨骼工作台插件已就绪——平时聊小事零打扰，桌面保持和原生 DSH 一样干净。\n\n遇到复杂工程时，我会按需把「原型沙盘 / 蓝图 / 任务看板」等面板递到你眼前；派单与并行施工时，你可以直观看到活工单被一栏栏填满，以及各个特化角色在步骤上的实时虚拟光标。\n\n检测到你是首次使用，想先从哪一步体验？",
     replies: [
       { label: "✨ 直接看「虚拟光标实时填单」演示", action: "liveDraft" },
       { label: "🎭 试试一句话自创一个特化角色", action: "createRole" },

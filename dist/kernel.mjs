@@ -6325,7 +6325,7 @@ async function wakeCoordinatorOnReview(payload, ctx) {
   const urgency = verdict === "pass" && moved ? allDone ? "milestone" : "info" : "attention";
   const verdictLine = verdict === "pass" && moved ? `${ticketId} \u2192 pass\uFF08\u5DF2\u5408\u5165\u4E3B\u5206\u652F\u5E76\u79FB\u5165 done\uFF09` : verdict === "pass" ? `${ticketId} \u2192 pass\uFF08\u6682\u7559 in-review\uFF09` : `${ticketId} \u2192 ${verdict}\uFF08${reworkCount > 0 ? `\u5DF2\u8FD4\u5DE5 ${reworkCount} \u6B21\uFF0C` : ""}\u7559\u5728 in-review\uFF09`;
   const body = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 QA \u9A8C\u6536\u56DE\u6267]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 QA \u9A8C\u6536\u56DE\u6267]`,
     `1. \u9A8C\u6536\u7ED3\u8BBA\uFF1A${verdictLine}`,
     `2. \u4F53\u9A8C\u4E0E\u95EE\u9898\u6458\u8981\uFF1A${report}\uFF08\u8BE6\u6587\uFF1A${reviewPath}\uFF09`,
     `3. \u84DD\u56FE\u6838\u67E5\u4E0E\u770B\u677F\u8FDB\u5C55\uFF1A${bpCheck}\uFF5C\u770B\u677F\uFF1A\u5F85\u6D3E ${c.backlog}\uFF08\u5F85\u5F00\u95F8 ${c.held}/\u7B49\u4F9D\u8D56 ${c.waiting}\uFF09\xB7 \u65BD\u5DE5 ${c.inProgress} \xB7 \u5F85\u9A8C ${c.inReview} \xB7 \u5B8C\u6210 ${c.done}`,
@@ -6342,7 +6342,7 @@ async function wakeCoordinatorOnConflict(payload, ctx) {
   if (!ticketId) return false;
   const detail = typeof rec.detail === "string" && rec.detail.trim() ? clip3(rec.detail, 320) : "\u4E3B\u5206\u652F\u81EA\u52A8\u5408\u5165\u51B2\u7A81\uFF0C\u5DE5\u5355\u4ECD\u505C\u7559\u5728 in-review\u3002";
   const msg = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u5408\u5E76\u51B2\u7A81\u963B\u65AD]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u5408\u5E76\u51B2\u7A81\u963B\u65AD]`,
     `1. \u963B\u65AD\u5DE5\u5355\uFF1A${ticketId}\uFF08QA \u5DF2\u5224 pass\uFF0C\u4F46\u5B89\u5168\u5408\u5165\u4E3B\u5206\u652F\u53D1\u751F\u51B2\u7A81\uFF09`,
     `2. \u51B2\u7A81\u8BE6\u60C5\uFF1A${detail}`,
     `3. \u5EFA\u8BAE\u52A8\u4F5C\uFF1A\u8BF7\u8C03 wb_ticket(rework) \u8BA9\u539F\u6267\u884C\u4EE3\u7406\u5904\u7406\u51B2\u7A81\uFF0C\u6216\u8C03 wb_ticket(defer) \u4EA4\u7531\u4EBA\u7C7B\u88C1\u51B3\u3002`
@@ -6358,7 +6358,7 @@ async function wakeCoordinatorOnQuestionResolved(payload, ctx) {
   const question = typeof rec.question === "string" ? clip3(rec.question, 160) : "";
   const ticketId = typeof rec.ticketId === "string" && rec.ticketId.trim() ? rec.ticketId.trim() : "";
   const msg = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u4EBA\u7C7B\u88C1\u51B3\u5DF2\u4E0B\u8FBE | ${qid}]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u4EBA\u7C7B\u88C1\u51B3\u5DF2\u4E0B\u8FBE | ${qid}]`,
     ...question ? [`\u95EE\u9898\uFF1A${question}`] : [],
     `\u88C1\u51B3\uFF1A${clip3(answer, 320)}`,
     ...ticketId ? [`\u5173\u8054\u5DE5\u5355\uFF1A${ticketId}`] : [],
@@ -6382,7 +6382,7 @@ async function wakeCoordinatorOnHumanSync(payload, ctx) {
   if (topic === "dialogue.chat") return false;
   const key = `sync:${typeof rec.id === "string" ? rec.id : typeof rec.seq === "number" ? rec.seq : topic}:${clip3(summary, 40)}`;
   if (ctx.wokenKeys.has(key)) return false;
-  const msg = `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u4EBA\u7C7B\u53CD\u9988 | ${topic}]
+  const msg = `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u4EBA\u7C7B\u53CD\u9988 | ${topic}]
 ${clip3(summary, 500)}`;
   const ok = await emitAndDeliverWake(ctx, "human.feedback", "attention", {
     topic,
@@ -6399,7 +6399,7 @@ async function wakeCoordinatorOnSessionFailure(failure2, ctx) {
   if (!sessionId) return false;
   const ticketId = typeof failure2.ticketId === "string" ? failure2.ticketId.trim() : "";
   const summary = clip3(
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u4F1A\u8BDD\u5931\u8D25] ${failure2.roleId} \u5728 ${failure2.phase} \u9636\u6BB5\u5931\u8D25${ticketId ? `\uFF08\u5DE5\u5355 ${ticketId}\uFF09` : ""}\uFF1A${failure2.message}`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u4F1A\u8BDD\u5931\u8D25] ${failure2.roleId} \u5728 ${failure2.phase} \u9636\u6BB5\u5931\u8D25${ticketId ? `\uFF08\u5DE5\u5355 ${ticketId}\uFF09` : ""}\uFF1A${failure2.message}`,
     900
   );
   const key = `session.failed:${failure2.roleId}:${failure2.phase}:${ticketId}:${clip3(failure2.message, 80)}`;
@@ -7041,7 +7041,7 @@ async function wakeCoordinatorOnFastTrackDone(payload, ctx) {
   const conclusion = rawConclusion.trim() ? clipText(rawConclusion, 520) : "\u5DF2\u5B8C\u6210\u63D0\u7EAF\u7ED3\u5355\uFF08\u8BE6\u60C5\u89C1 usage-guide.md\uFF09\u3002";
   const usageGuidePath = typeof rec.usageGuidePath === "string" && rec.usageGuidePath.trim() ? rec.usageGuidePath.trim() : `.workbench/tickets/done/${ticketId}/usage-guide.md`;
   const body = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u514D\u68C0\u5FEB\u7ED3\u5F52\u6863 | ${ticketId}]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u514D\u68C0\u5FEB\u7ED3\u5F52\u6863 | ${ticketId}]`,
     `1. \u4E8B\u9879\uFF1A${title}\uFF08\u5DF2\u76F4\u7ED3\u5F52\u6863 done\uFF0C\u8DF3\u8FC7 QA\uFF09`,
     `2. \u63D0\u7EAF\u7ED3\u8BBA\uFF1A${conclusion}`,
     `3. \u5F52\u6863\u51ED\u8BC1\uFF1A${usageGuidePath}`
@@ -7301,7 +7301,7 @@ async function executeSlotRecycle(input, ctx) {
   const recovery = buildDiskRecoveryContext(ctx.workspaceDir, ctx.ticketsRoot, ctx.timeline);
   const ticketPath = located ? relative9(ctx.workspaceDir, join27(located.dir, "ticket.md")).replaceAll("\\", "/") : str3(meta.ticketPath);
   const handoffPrompt = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u5355\u69FD\u539F\u5730\u70ED\u66FF\u6362\u63A5\u7BA1]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u5355\u69FD\u539F\u5730\u70ED\u66FF\u6362\u63A5\u7BA1]`,
     `- \u66FF\u6362\u539F\u56E0\uFF1A${reason}`,
     `- \u539F\u4F1A\u8BDD\uFF1A${oldSessionId}\uFF08\u5DF2\u505C\u6B62\uFF0C\u9694\u79BB\u5DE5\u4F5C\u533A\u4E0E\u672A\u63D0\u4EA4\u6539\u52A8\u5B8C\u6574\u4FDD\u7559\uFF09`,
     `- \u9694\u79BB\u5DE5\u4F5C\u533A\uFF1A${existingWorkDir}`,
@@ -7511,7 +7511,7 @@ async function checkWorkerUnsubmittedIdle(input, ctx) {
   } catch {
   }
   const summary = [
-    `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u6267\u884C\u4EE3\u7406\u56DE\u5408\u9759\u9ED8\u505C\u6EDE | ${ticketId}]`,
+    `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u6267\u884C\u4EE3\u7406\u56DE\u5408\u9759\u9ED8\u505C\u6EDE | ${ticketId}]`,
     `1. \u73B0\u573A\uFF1A${binding.roleId}\uFF08\u4F1A\u8BDD ${sessionId}\uFF09\u672C\u8F6E\u5DF2\u505C\u6B62\u8F93\u51FA\uFF0C\u4F46\u5DE5\u5355 ${ticketId} \u4ECD\u5728 in-progress \u4E14\u672A\u8C03\u7528 wb_submit \u4EA4\u5377\uFF0C\u4E5F\u672A\u63D0\u51FA\u5F85\u88C1\u51B3\u95EE\u9898\u3002`,
     `2. \u5EFA\u8BAE\u52A8\u4F5C\uFF1A\u53EF\u901A\u8FC7 dialogue/wb_sync \u8FFD\u95EE\u6216\u7EA0\u504F\u8BE5\u6267\u884C\u4EE3\u7406\uFF0C\u6216\u8C03\u7528 wb_orchestrator(action="recycle", ticketId="${ticketId}") \u4FDD\u7559\u5DE5\u4F5C\u6811\u4E0E\u672A\u63D0\u4EA4\u6539\u52A8\u5E76\u6362\u65B0\u4F1A\u8BDD\u7EED\u8DD1\u3002`
   ].join("\n").slice(0, 900);
@@ -7807,7 +7807,7 @@ var DialogueRouter = class {
     if ("failure" in resolved) return false;
     const replyTo = info.isHuman ? "human" : info.fromRole || info.actor || "coordinator";
     const prompt = [
-      `[DSH \u5DE5\u4F5C\u53F0 \xB7 \u5BF9\u8BDD\u6D88\u606F] \u6765\u81EA ${info.actor}${effectiveTicket ? `\uFF08\u5DE5\u5355 ${effectiveTicket}\uFF09` : ""}${info.topic && info.topic !== "dialogue.chat" ? ` | ${info.topic}` : ""}`,
+      `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u5BF9\u8BDD\u6D88\u606F] \u6765\u81EA ${info.actor}${effectiveTicket ? `\uFF08\u5DE5\u5355 ${effectiveTicket}\uFF09` : ""}${info.topic && info.topic !== "dialogue.chat" ? ` | ${info.topic}` : ""}`,
       info.message,
       ...target.ticketContext ? [`
 [\u5DE5\u5355\u4E0A\u4E0B\u6587]
@@ -12031,7 +12031,7 @@ function buildFirstTurnPrompt(workspaceDir, messages, latestUser, bridgeContext 
   while (priorEnd > 0 && dialogue[priorEnd - 1]?.role === "user") priorEnd -= 1;
   const historyLines = dialogue.slice(0, priorEnd).slice(-6).map((m) => `[${m.role === "user" ? "\u7528\u6237" : "\u52A9\u624B"}] ${contentToText(m.content).slice(0, 400)}`).filter((line) => line.length > 5);
   const header = [
-    "[DSH \u5DE5\u4F5C\u53F0\u5916\u90E8\u8DEF\u7531\u6865\u63A5\u4E0A\u4E0B\u6587]",
+    "[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u5916\u90E8\u8DEF\u7531\u6865\u63A5\u4E0A\u4E0B\u6587]",
     `\u5F53\u524D DSH \u9879\u76EE\u76EE\u5F55: ${workspaceDir}`,
     "\u4F60\u6B63\u4F5C\u4E3A\u4E3B\u63A7\u8DEF\u7531\u5668\u5728 DeepSeek Harness (DSH) \u684C\u9762\u7AEF\u5185\u4E0E\u4EBA\u7C7B\u76F4\u63A5\u5BF9\u8BDD\u3002",
     "\u5DF2\u901A\u8FC7 MCP \u6302\u8F7D `dsh-workbench-v2` \u5DE5\u4F5C\u53F0\u5DE5\u5177\uFF08wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault \u7B49\uFF09\uFF1A",
@@ -12574,7 +12574,7 @@ var MARKER_LINE_INDEX = 4;
 var SKILL_HEAD = [
   "---",
   "name: dsh-workbench",
-  "description: \u7528 dsh-workbench \u63A5\u7BA1\u5F53\u524D\u9879\u76EE\uFF1A\u7ED1\u5B9A\u5DE5\u4F5C\u533A\u3001\u5BF9\u9F50\u6C99\u76D8\u4E0E\u6D3B\u84DD\u56FE\u3001\u6D3E\u5355\uFF0C\u5E76\u540E\u53F0\u76D1\u542C\u4EBA\u7C7B\u53CD\u9988\u4E0E QA \u9A8C\u6536\u3002",
+  "description: \u7528 dsh-workbench \u63A5\u7BA1\u5F53\u524D\u9879\u76EE\uFF0C\u63A5\u5165 DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 (dsh-exoskeleton)\uFF1A\u7ED1\u5B9A\u5DE5\u4F5C\u533A\u3001\u5BF9\u9F50\u6C99\u76D8\u4E0E\u6D3B\u84DD\u56FE\u3001\u6D3E\u5355\uFF0C\u5E76\u540E\u53F0\u76D1\u542C\u4EBA\u7C7B\u53CD\u9988\u4E0E QA \u9A8C\u6536\u3002",
   "---"
 ];
 var SKILL_BODY = [
@@ -12921,8 +12921,8 @@ function buildSections(ctx) {
   return [
     {
       id: "quickstart",
-      title: "30 \u79D2\u770B\u61C2\u5DE5\u4F5C\u53F0\uFF08\u5C0F\u6A21\u578B\u811A\u624B\u67B6 \xB7 \u5927\u6A21\u578B\u7701\u4E8B\u901A\u9053\uFF09",
-      summary: "\u6838\u5FC3\u54F2\u5B66\u662F\u300C\u5C0F\u6A21\u578B\u7684\u811A\u624B\u67B6\uFF0C\u5927\u6A21\u578B\u7684\u7701\u4E8B\u513F\u901A\u9053\uFF0C\u4E0D\u9650\u6B7B\u4EFB\u4F55\u4E1C\u897F\u300D\uFF1A\u53F3\u4E0B\u89D2\u80F6\u56CA\u662F\u603B\u5165\u53E3\uFF0C\u5E73\u65F6\u96F6\u4FB5\u5165\uFF0C\u590D\u6742\u6D3B\u5C55\u5F00\u53F3\u4FA7\u505C\u9760\u575E\u628A\u4E00\u53E5\u8BDD\u4EA4\u7ED9\u56E2\u961F\u63A8\u8FDB\u3002",
+      title: "30 \u79D2\u770B\u61C2\u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\uFF08\u5C0F\u6A21\u578B\u7684\u652F\u6491\u9AA8\u67B6 \xB7 \u5927\u6A21\u578B\u7684\u5916\u6302\u5DE5\u5177\u7BB1\uFF09",
+      summary: "\u6838\u5FC3\u54F2\u5B66\u662F\u300C\u5C0F\u6A21\u578B\u7684\u652F\u6491\u9AA8\u67B6\uFF0C\u5927\u6A21\u578B\u7684\u5916\u6302\u5DE5\u5177\u7BB1\uFF0C\u4E0D\u9650\u6B7B\u4EFB\u4F55\u4E1C\u897F\u300D\uFF1A\u53F3\u4E0B\u89D2\u80F6\u56CA\u662F\u603B\u5165\u53E3\uFF0C\u5E73\u65F6\u96F6\u4FB5\u5165\uFF0C\u590D\u6742\u6D3B\u5C55\u5F00\u53F3\u4FA7\u505C\u9760\u575E\u628A\u4E00\u53E5\u8BDD\u4EA4\u7ED9\u56E2\u961F\u63A8\u8FDB\u3002",
       steps: [
         `\u70B9\u53F3\u4E0B\u89D2\u80F6\u56CA \u2192\u300C\u539F\u578B\u6C99\u76D8 / \u84DD\u56FE\u4E0E\u8349\u7A3F\u672C / \u4EFB\u52A1\u770B\u677F / \u5B9E\u65F6\u4E8B\u4EF6\u6D41 / \u624B\u673A\u9065\u63A7\u300D\uFF1B\u5F53\u524D\u5DF2\u6302\u8F7D\u9762\u677F\uFF1A${oneLine(ctx.panels)}`,
         "\u5C0F\u4E8B\u4E00\u53E5\u8BDD\u76F4\u63A5\u7529\u5FEB\u5355\uFF0C\u5927\u5DE5\u7A0B\u5148\u5728\u6C99\u76D8\u548C\u6D3B\u84DD\u56FE\u5BF9\u9F50\u56FE\u666F\u518D\u673A\u68B0\u62C6\u5355\uFF0C\u4E0D\u9760\u804A\u5929\u8BB0\u5F55\u786C\u625B\u8BB0\u5FC6\u3002",
@@ -12974,7 +12974,7 @@ function buildSections(ctx) {
         "\u5178\u578B\u5B98\u65B9\u6837\u677F `examples/parts/mobile-companion.mjs`\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\u3001\u76F4\u63A5\u8BBF\u95EE `/remote/mobile/*` \u89E6\u53D1\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40 `parts/` \u76EE\u5F55\u3002",
         "\u88C5\u5165\u540E\u514D\u6539\u5185\u6838\u7ACB\u523B\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB `:8952` \u591A\u79DF\u6237\u7F51\u5173\uFF08`/remote/ping`\u3001`/remote/mobile/{poll,result,artifact}`\uFF1B\u9047 `EADDRINUSE` \u81EA\u52A8\u987A\u5EF6 `8955..8962 -> 0` \u5E76\u66B4\u9732 `lanFallbackFrom`\uFF09\u3001UDP `:8954`\uFF08`DSH_EXOSKELETON_FIND_HUB`\uFF09\u3001mDNS `_dsh-exoskeleton._tcp.local.` \u5E94\u7B54\u5668\u4E0E `:8953` \u53CD\u5411\u5F15\u64CE\u3002",
         "\u81EA\u52A8\u53D1\u73B0\u4E0E\u5F00\u653E\u6743\u9650\u95ED\u73AF\uFF1A`POST /remote/mobile/discover` \u7EDF\u4E00\u8FD4\u56DE `{ found, phoneHost, pairError, devices }`\uFF08Tailscale `100.64.0.0/10` / \u5B50\u7F51\u5E7F\u64AD / ADB `127.0.0.1:18953`\uFF09\uFF1B`builtin: true` \u6838\u5FC3\u89D2\u8272\u53CA\u7EE7\u627F\u6D3E\u751F\u89D2\u8272\u52A8\u6001\u653E\u884C\u5339\u914D\u5DE5\u5177\uFF0C\u7B2C\u4E09\u65B9\u5355\u6587\u4EF6\u63D2\u4EF6\u4EA6\u53EF\u901A\u8FC7 `roleToolGrants`\uFF08\u7CBE\u786E\u540D\u6216\u524D\u7F00 `*`\uFF09\u5411\u6307\u5B9A\u89D2\u8272\u96F6\u786C\u7F16\u7801\u6388\u6743\uFF08`tools.deny` \u7EA2\u7EBF\u6C38\u8FDC\u4E0D\u53EF\u7ED5\u8FC7\uFF09\uFF0C\u540C\u65F6\u652F\u6301 `skipQa: true` \u89D2\u8272\u5982 `worker.errand`\u3002",
-        "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\uFF08\u542B\u5173\u8054 `RoleToolGrant` \u81EA\u52A8\u6CE8\u9500\uFF09\u3002",
+        "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\uFF08\u542B\u5173\u8054 `RoleToolGrant` \u81EA\u52A8\u6CE8\u9500\uFF09\u3002",
         "\u9700\u8981\u63A5\u5916\u90E8\u6A21\u578B\u6216\u5916\u90E8 Harness \u65F6\uFF0C\u8D70\u901A\u7528 ACP stdio \u63D2\u69FD\uFF08external-router\uFF09\u6216\u539F\u751F ctx.llm.registerAdapter\uFF0C\u4E0D\u5FC5\u9020\u7B2C\u4E8C\u5BBF\u4E3B\u3002"
       ]
     },
@@ -12985,7 +12985,7 @@ function buildSections(ctx) {
       steps: [
         `\u5148\u67E5\u73B0\u72B6\uFF1AGET ${ctx.apiBase}/config \u8BFB\u53D6 \`availableModelGroups\` \u4E0E \`hostLlmProviders\`\uFF0C\u770B\u6E05 DSH \u5F53\u524D\u5DF2\u5C31\u7EEA\u7684\u6E20\u9053\u4E0E\u6A21\u578B\u4E0B\u62C9\u6E05\u5355\u3002`,
         "\u518D\u505A\u5F00\u653E\u5F0F\u672C\u673A\u63A2\u6D4B\uFF08\u94C1\u5F8B\uFF1A\u7EDD\u4E0D\u8BFB\u53D6\u3001\u6253\u5370\u6216\u4E0A\u4F20\u5BC6\u94A5\u660E\u6587\uFF09\uFF1A\u5728 PATH \u6392\u67E5\u652F\u6301 ACP stdio \u7684\u672C\u5730 CLI\uFF08\u770B `--help` \u662F\u5426\u542B `acp` / `--stdio`\uFF09\uFF0C\u540C\u65F6\u53EA\u76D8\u70B9\u5916\u90E8\u6A21\u578B API Key \u73AF\u5883\u53D8\u91CF\u540D\u3002",
-        `\u628A\u65B0\u53D1\u73B0\u5199\u5165 \`~/.dsh/workbench-v2/config.json\` \u7684 \`externalRouters\`\uFF08\u6216 POST ${ctx.apiBase}/config\uFF09\u5E76\u5237\u65B0\uFF1B\u5728\u300C\u8BBE\u7F6E \u2192 \u5DE5\u4F5C\u53F0 \u2192 \u89D2\u8272\u6A21\u578B\u5206\u5DE5\u300D\u52FE\u9009\u4E3B\u63A7 / \u6267\u884C / \u79D1\u7814 / \u9ED1\u76D2 QA \u6A21\u578B\u3002`,
+        `\u628A\u65B0\u53D1\u73B0\u5199\u5165 \`~/.dsh/workbench-v2/config.json\` \u7684 \`externalRouters\`\uFF08\u6216 POST ${ctx.apiBase}/config\uFF09\u5E76\u5237\u65B0\uFF1B\u5728\u300C\u8BBE\u7F6E \u2192 \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \u2192 \u89D2\u8272\u6A21\u578B\u5206\u5DE5\u300D\u52FE\u9009\u4E3B\u63A7 / \u6267\u884C / \u79D1\u7814 / \u9ED1\u76D2 QA \u6A21\u578B\u3002`,
         "\u9519\u5CF0\u7701\u94B1\u53D1\u8F66\uFF1A\u5728\u8BBE\u7F6E\u9875\u5F00\u542F\u300C\u{1F319} \u89D2\u8272\u7EA7\u5B9E\u65F6\u5CF0\u8C37\u5DE5\u5355\u95F8\u95E8\u300D\uFF08`new-only` \u6216 `checkpoint`\uFF09\uFF0C\u8FD0\u884C\u65F6\u5B9E\u65F6\u6293\u53D6 DeepSeek \u5CF0\u8C37\u65F6\u6BB5\u4E0E\u5F53\u5E74\u6CD5\u5B9A\u8282\u5047\u65E5\uFF0C\u53EA\u62E6\u5206\u65F6\u8BA1\u4EF7 Worker\uFF0C\u4E3B\u63A7/QA \u4E0D\u53D7\u963B\uFF0C\u6025\u5355\u53EF\u70B9\u300C\u26A1 \u6025\u5355\u300D\u968F\u65F6\u8C41\u514D\u3002"
       ]
     }
@@ -12993,7 +12993,7 @@ function buildSections(ctx) {
 }
 function buildMarkdown(input) {
   const lines = [
-    "# DSH Workbench v2 \xB7 \u5185\u7F6E\u6D3B\u8BF4\u660E\u4E66\uFF08Live Kernel Manual\uFF09",
+    "# DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 (dsh-exoskeleton) \xB7 \u5185\u7F6E\u6D3B\u8BF4\u660E\u4E66\uFF08Live Kernel Manual\uFF09",
     "",
     `> \u5185\u6838\u5B9E\u65F6\u751F\u6210\u4E8E ${input.generatedAt}\uFF1A\u5DE5\u5177\u3001\u89D2\u8272\u3001\u9762\u677F\u5747\u6765\u81EA\u5F53\u524D\u771F\u673A\uFF0C\u4E0D\u662F\u624B\u5199\u5FEB\u7167\u3002`,
     "",
@@ -14734,7 +14734,7 @@ function formatFriendlyError(err, channel) {
 }
 function formatHelpCard() {
   return [
-    "\u{1F4F1} \u5DE5\u4F5C\u53F0\u624B\u673A\u6307\u4EE4\u901F\u67E5\uFF08\u76F4\u63A5\u53D1\u4EBA\u8BDD\u5C31\u884C\uFF09\uFF1A",
+    "\u{1F4F1} DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u624B\u673A\u6307\u4EE4\u901F\u67E5\uFF08\u76F4\u63A5\u53D1\u4EBA\u8BDD\u5C31\u884C\uFF09\uFF1A",
     "\u2022 \u8FDB\u5EA6 \u2014\u2014 \u770B\u770B\u8FD8\u6709\u51E0\u4E2A\u4EFB\u52A1\u5728\u505A\u3001\u6709\u6CA1\u6709\u9700\u8981\u4F60\u62CD\u677F\u7684\u4E8B",
     "\u2022 1 \u6216 2 \u2014\u2014 \u53EA\u6709\u4E00\u4E2A\u5F85\u62CD\u677F\u95EE\u9898\u65F6\uFF0C\u76F4\u63A5\u56DE\u6570\u5B57\u5373\u53EF\u62CD\u677F",
     "\u2022 \u65B0\u5EFA\uFF1A\u628A\u6309\u94AE\u8C03\u5927 \u2014\u2014 \u8BB0\u4E00\u4E2A\u65B0\u9700\u6C42\u6216\u5F85\u529E",
@@ -14747,7 +14747,7 @@ function formatHelpCard() {
 function formatStatusCard(snap) {
   const stateTag = snap.paused ? "\u23F8 \u81EA\u52A8\u6D3E\u5355\u5DF2\u6682\u505C" : "\u25B6 \u81EA\u52A8\u8FD0\u884C\u4E2D";
   const lines = [
-    `\u{1F4CA} ${snap.workspaceName || "\u5DE5\u4F5C\u53F0"} \xB7 ${stateTag}`,
+    `\u{1F4CA} ${snap.workspaceName || "DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0"} \xB7 ${stateTag}`,
     `\u2022 \u6B63\u5728\u5E72\u6D3B\uFF1A${snap.inProgress} \u4E2A\uFF08\u6D3B\u8DC3\u4EE3\u7406 ${snap.busyWorkers} \u4E2A\uFF09`,
     `\u2022 \u7B49\u9A8C\u6536\uFF1A${snap.inReview} \u4E2A`,
     `\u2022 \u6392\u961F\u4E2D\uFF1A${snap.backlog} \u4E2A${snap.held > 0 ? `\uFF08\u542B\u6682\u5B58 ${snap.held} \u4E2A\uFF09` : ""}`,
@@ -14844,11 +14844,11 @@ function formatRestartCard(payload) {
     } catch {
     }
   }
-  return `\u{1F7E2} \u91CD\u542F\u5B8C\u6210${portHint}\uFF0C\u5DE5\u4F5C\u53F0\u5DF2\u6062\u590D\u6B63\u5E38\uFF0C\u53EF\u4EE5\u7EE7\u7EED\u7ED9 AI \u5B89\u6392\u4EFB\u52A1\u3002`;
+  return `\u{1F7E2} \u91CD\u542F\u5B8C\u6210${portHint}\uFF0C\u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u5DF2\u6062\u590D\u6B63\u5E38\uFF0C\u53EF\u4EE5\u7EE7\u7EED\u7ED9 AI \u5B89\u6392\u4EFB\u52A1\u3002`;
 }
 function formatTestCard(workspaceName) {
   return [
-    `\u{1F44B} \u6765\u81EA\u300C${workspaceName || "\u5DE5\u4F5C\u53F0"}\u300D\u7684\u6D4B\u8BD5\u6D88\u606F\uFF01`,
+    `\u{1F44B} \u6765\u81EA\u300C${workspaceName || "DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0"}\u300D\u7684\u6D4B\u8BD5\u6D88\u606F\uFF01`,
     "\u5982\u679C\u4F60\u770B\u5230\u8FD9\u53E5\u8BDD\uFF0C\u8BF4\u660E\u7535\u8111\u7AEF\u5DF2\u7ECF\u80FD\u4E3B\u52A8\u7ED9\u624B\u673A\u53D1\u6D88\u606F\u4E86\u3002",
     "\u8BD5\u8BD5\u56DE\u590D\u300C\u8FDB\u5EA6\u300D\u6216\u300C\u5E2E\u52A9\u300D\uFF08\u6CE8\u610F\uFF1A\u5FAE\u4FE1/QQ \u9700\u628A\u804A\u5929\u7ED1\u5B9A\u5230\u4E3B\u63A7\u4F1A\u8BDD\u624D\u80FD\u76F4\u63A5\u6536\u56DE\u590D\uFF09\u3002"
   ].join("\n");
@@ -15149,7 +15149,7 @@ export default {
         await fetch(PUSH_URL, {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
-          body: JSON.stringify({ title: "\u5DE5\u4F5C\u53F0\u63D0\u9192", body: ev.text, text: ev.text, kind: ev.kind }),
+          body: JSON.stringify({ title: "\u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u63D0\u9192", body: ev.text, text: ev.text, kind: ev.kind }),
         });
       } catch {
         // \u63A8\u9001\u5931\u8D25\u4E0D\u5F71\u54CD\u5DE5\u4F5C\u53F0\u4E3B\u6D41\u7A0B
@@ -15331,7 +15331,7 @@ function buildRemoteGuide(opts) {
     ...companionManifest ? [`- \u4F34\u4FA3\u80FD\u529B\u6E05\u5355\uFF1A\`${JSON.stringify(companionManifest)}\``] : []
   ] : [];
   const markdown = [
-    "# \u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7 \xB7 \u6D3B\u63A5\u5165\u6307\u5357\uFF08Agent \u5F15\u5BFC\u7248\uFF09",
+    "# DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u624B\u673A\u9065\u63A7\u6D3B\u63A5\u5165\u6307\u5357\uFF08Agent \u5F15\u5BFC\u7248\uFF09",
     "",
     `- \u672C\u673A\u63A5\u53E3\u5730\u5740\uFF1A\`${env.apiBase}\``,
     `- dsh-im \u793A\u8303\u6559\u5177\u53EF\u7528\uFF1A${env.imAvailable ? "\u662F" : "\u5426\uFF08\u5B8C\u5168\u4E0D\u5F71\u54CD\u4F7F\u7528\u5176\u4ED6\u65B9\u5F0F\uFF09"}`,
@@ -15670,7 +15670,7 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
-<title>\u5DE5\u4F5C\u53F0 \xB7 \u624B\u673A\u9065\u63A7</title>
+<title>DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u624B\u673A\u9065\u63A7</title>
 <style>
   :root {
     --bg: #f5f6f8; --card: #ffffff; --text: #1f2329; --muted: #646a73;
@@ -15708,14 +15708,14 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
 <body>
 <div class="wrap">
   <div class="head">
-    <h1>\u{1F4F1} \u5DE5\u4F5C\u53F0 \xB7 \u624B\u673A\u9065\u63A7</h1>
+    <h1>\u{1F4F1} DSH \u5916\u9AA8\u9ABC \xB7 \u624B\u673A\u9065\u63A7</h1>
     <button id="refreshBtn" type="button">\u{1F504} \u5237\u65B0</button>
   </div>
 
   <div id="authCard" class="card hidden">
     <h2>\u9700\u8981\u8F93\u5165\u8BBF\u95EE\u5BC6\u94A5</h2>
-    <p class="muted">\u8BF7\u5230\u7535\u8111\u7AEF\u5DE5\u4F5C\u53F0\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7 \u2192 \u5F00\u53D1\u8005 / \u5916\u90E8\u63A5\u53E3\u300D\u91CC\u70B9\u4E00\u4E0B\u300C\u663E\u793A\u5E76\u590D\u5236\u5BC6\u94A5\u300D\uFF0C\u7C98\u8D34\u5230\u4E0B\u9762\u5373\u53EF\u3002</p>
-    <input id="tokenInput" type="password" placeholder="\u7C98\u8D34\u5DE5\u4F5C\u53F0\u8BBF\u95EE\u5BC6\u94A5\u2026" />
+    <p class="muted">\u8BF7\u5230\u7535\u8111\u7AEF\u53F3\u4E0B\u89D2\u300C\u{1F9BE} \u5916\u9AA8\u9ABC \u2192 \u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u590D\u5236\u8BBF\u95EE\u5BC6\u94A5\uFF0C\u6216\u76F4\u63A5\u626B\u9762\u677F\u4E0A\u7684\u4E8C\u7EF4\u7801\u6253\u5F00\u3002</p>
+    <input id="tokenInput" type="password" placeholder="\u7C98\u8D34\u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u8BBF\u95EE\u5BC6\u94A5\u2026" />
     <button id="unlockBtn" type="button" class="primary">\u89E3\u9501\u5E76\u8FDE\u63A5</button>
   </div>
 
@@ -15855,7 +15855,7 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
         $("authCard").className = "card hidden";
         $("mainArea").className = "wrap";
         var b = (d && d.board) || {};
-        $("wsTitle").textContent = b.workspaceName || "\u5DE5\u4F5C\u53F0";
+        $("wsTitle").textContent = b.workspaceName || "DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0";
         $("runTag").textContent = b.paused ? "\u23F8 \u81EA\u52A8\u6D3E\u5355\u5DF2\u6682\u505C" : "\u25B6 \u81EA\u52A8\u8FD0\u884C\u4E2D";
         $("cProg").textContent = String(b.inProgress || 0);
         $("cRev").textContent = String(b.inReview || 0);
@@ -16585,7 +16585,7 @@ function renderSkillMarkdown2(req, url, deps) {
   const dev = pub.mobileDevice && typeof pub.mobileDevice === "object" ? pub.mobileDevice : void 0;
   const manifest = dev?.manifest && typeof dev.manifest === "object" ? dev.manifest : void 0;
   const lines = [
-    "# \u5DE5\u4F5C\u53F0\u8FDC\u7A0B\u81EA\u63CF\u8FF0\u63A5\u5165\u8BF4\u660E\u4E66 (skill.md)",
+    "# DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 (dsh-exoskeleton) \xB7 \u8FDC\u7A0B\u81EA\u63CF\u8FF0\u63A5\u5165\u8BF4\u660E\u4E66 (skill.md)",
     "",
     `- \u5DE5\u4F5C\u533A\uFF1A\`${snap.workspaceName}\`\uFF08${snap.paused ? "\u5DF2\u6682\u505C" : "\u8FD0\u884C\u4E2D"}\uFF09`,
     `- \u8FDC\u7A0B\u57FA\u5740\uFF1A\`${base}\``,

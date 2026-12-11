@@ -118,7 +118,7 @@ function renderSkillMarkdown(req: ReqLike, url: URL | undefined, deps: RouterDep
   const manifest = dev?.manifest && typeof dev.manifest === "object" ? (dev.manifest as Record<string, unknown>) : undefined;
 
   const lines: string[] = [
-    "# 工作台远程自描述接入说明书 (skill.md)",
+    "# DSH 外骨骼工作台 (dsh-exoskeleton) · 远程自描述接入说明书 (skill.md)",
     "",
     `- 工作区：\`${snap.workspaceName}\`（${snap.paused ? "已暂停" : "运行中"}）`,
     `- 远程基址：\`${base}\``,

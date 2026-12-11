@@ -7,7 +7,7 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
-<title>工作台 · 手机遥控</title>
+<title>DSH 外骨骼工作台 · 手机遥控</title>
 <style>
   :root {
     --bg: #f5f6f8; --card: #ffffff; --text: #1f2329; --muted: #646a73;
@@ -45,14 +45,14 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
 <body>
 <div class="wrap">
   <div class="head">
-    <h1>📱 工作台 · 手机遥控</h1>
+    <h1>📱 DSH 外骨骼 · 手机遥控</h1>
     <button id="refreshBtn" type="button">🔄 刷新</button>
   </div>
 
   <div id="authCard" class="card hidden">
     <h2>需要输入访问密钥</h2>
-    <p class="muted">请到电脑端工作台右下角「📱 手机遥控 → 开发者 / 外部接口」里点一下「显示并复制密钥」，粘贴到下面即可。</p>
-    <input id="tokenInput" type="password" placeholder="粘贴工作台访问密钥…" />
+    <p class="muted">请到电脑端右下角「🦾 外骨骼 → 📱 手机遥控」复制访问密钥，或直接扫面板上的二维码打开。</p>
+    <input id="tokenInput" type="password" placeholder="粘贴外骨骼工作台访问密钥…" />
     <button id="unlockBtn" type="button" class="primary">解锁并连接</button>
   </div>
 
@@ -192,7 +192,7 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
         $("authCard").className = "card hidden";
         $("mainArea").className = "wrap";
         var b = (d && d.board) || {};
-        $("wsTitle").textContent = b.workspaceName || "工作台";
+        $("wsTitle").textContent = b.workspaceName || "DSH 外骨骼工作台";
         $("runTag").textContent = b.paused ? "⏸ 自动派单已暂停" : "▶ 自动运行中";
         $("cProg").textContent = String(b.inProgress || 0);
         $("cRev").textContent = String(b.inReview || 0);

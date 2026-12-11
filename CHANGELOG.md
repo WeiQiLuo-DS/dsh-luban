@@ -6,7 +6,17 @@
 
 ## 未发布（主分支最新）
 
+---
+
+## v0.3.0（2026-12-11）
+
 > **升级提示**：改动了启动保护壳（`loader/*`）与外部重启脚本，更新后重启一次 DSH 即可生效。
+
+### 🦾 全端品牌统一为「DSH 外骨骼工作台」· DSH 原生插件元数据 · `35-bodies.js` 拆分
+
+- **全端 UI / 移动端 / 活说明书 / 沙盘 / 文档品牌统一**：将桌面胶囊（`🦾 外骨骼`）、设置分区（`设置 → 外骨骼工作台`）、手机遥控页、`/manual` 活说明书、原型沙盘与文档/开源协议统一收敛为 **`DSH 外骨骼工作台（dsh-exoskeleton）`**，确立**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**定位，内部宿主插件 ID `dsh-workbench-v2` 与路径/端点保持 100% 兼容不变。
+- **DSH 原生插件市场与元数据补齐（`assets/icon.svg` + `locale/{zh,en}.json` + `package.json`）**：新增高对比深色外骨骼矢量徽标 `assets/icon.svg`、中英文原生插件元数据 `locale/zh.json` / `locale/en.json`（含 `./locale/*.json` 导出与 `dsh-plugin` / `cordis-plugin` 关键词）、`homepage` 与 `bugs` 字段，正式发版 `0.3.0`。
+- **客户端沙盘预览片段拆分（`35-a-preview-body.js` + `35-bodies.js`）**：将沙盘预览辅助函数与 `previewBody` 拆分至纯 ES5 片段 [`parts/virtual-cursors/client/35-a-preview-body.js`](parts/virtual-cursors/client/35-a-preview-body.js)，为后续扩展留出充裕行数裕度并同步纳入架构门禁。
 
 ### 🔌 零硬编码 `RoleToolGrant` 通用授权插槽与继承派生角色放行
 

@@ -203,7 +203,7 @@ export function buildFirstTurnPrompt(
     .map((m) => `[${m.role === "user" ? "用户" : "助手"}] ${contentToText(m.content).slice(0, 400)}`)
     .filter((line) => line.length > 5);
   const header = [
-    "[DSH 工作台外部路由桥接上下文]",
+    "[DSH 外骨骼工作台外部路由桥接上下文]",
     `当前 DSH 项目目录: ${workspaceDir}`,
     "你正作为主控路由器在 DeepSeek Harness (DSH) 桌面端内与人类直接对话。",
     "已通过 MCP 挂载 `dsh-workbench-v2` 工作台工具（wb_plan / wb_ticket / wb_surface / wb_sync / wb_vault 等）：",

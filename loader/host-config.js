@@ -255,7 +255,7 @@ export async function readRecentHumanMessages(ctx, sessionId, sinceIso, maxChars
     const text = Array.isArray(content)
       ? content.map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : "")).filter(Boolean).join(" ").trim()
       : String(content || "").trim();
-    if (!text || text.startsWith("[DSH 工作台") || text.startsWith("【验收结论】")) continue;
+    if (!text || text.startsWith("[DSH 外骨骼") || text.startsWith("[DSH 工作台") || text.startsWith("【验收结论】")) continue;
     const clipped = text.length <= 400 ? text : `${text.slice(0, 399)}…`;
     if (total + clipped.length > maxChars) break;
     total += clipped.length;

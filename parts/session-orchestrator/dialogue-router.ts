@@ -212,7 +212,7 @@ export class DialogueRouter {
     if ("failure" in resolved) return false;
     const replyTo = info.isHuman ? "human" : (info.fromRole || info.actor || "coordinator");
     const prompt = [
-      `[DSH 工作台 · 对话消息] 来自 ${info.actor}${effectiveTicket ? `（工单 ${effectiveTicket}）` : ""}${info.topic && info.topic !== "dialogue.chat" ? ` | ${info.topic}` : ""}`,
+      `[DSH 外骨骼工作台 · 对话消息] 来自 ${info.actor}${effectiveTicket ? `（工单 ${effectiveTicket}）` : ""}${info.topic && info.topic !== "dialogue.chat" ? ` | ${info.topic}` : ""}`,
       info.message,
       ...(target.ticketContext ? [`\n[工单上下文]\n${target.ticketContext}`] : []),
       `\n（如需回复或继续沟通，可调用 wb_sync(to: "${replyTo}"${effectiveTicket ? `, ticketId: "${effectiveTicket}"` : ""}, topic: "reply", message: "...") 直接回传至工作台对话气泡。）`,

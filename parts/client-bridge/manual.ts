@@ -64,8 +64,8 @@ function buildSections(ctx: {
   return [
     {
       id: "quickstart",
-      title: "30 秒看懂工作台（小模型脚手架 · 大模型省事通道）",
-      summary: "核心哲学是「小模型的脚手架，大模型的省事儿通道，不限死任何东西」：右下角胶囊是总入口，平时零侵入，复杂活展开右侧停靠坞把一句话交给团队推进。",
+      title: "30 秒看懂外骨骼工作台（小模型的支撑骨架 · 大模型的外挂工具箱）",
+      summary: "核心哲学是「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」：右下角胶囊是总入口，平时零侵入，复杂活展开右侧停靠坞把一句话交给团队推进。",
       steps: [
         `点右下角胶囊 →「原型沙盘 / 蓝图与草稿本 / 任务看板 / 实时事件流 / 手机遥控」；当前已挂载面板：${oneLine(ctx.panels)}`,
         "小事一句话直接甩快单，大工程先在沙盘和活蓝图对齐图景再机械拆单，不靠聊天记录硬扛记忆。",
@@ -117,7 +117,7 @@ function buildSections(ctx: {
         "典型官方样板 `examples/parts/mobile-companion.mjs`：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」、直接访问 `/remote/mobile/*` 触发零点击懒挂载，或手动放进全局 `parts/` 目录。",
         "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`；遇 `EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`）、UDP `:8954`（`DSH_EXOSKELETON_FIND_HUB`）、mDNS `_dsh-exoskeleton._tcp.local.` 应答器与 `:8953` 反向引擎。",
         "自动发现与开放权限闭环：`POST /remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`（Tailscale `100.64.0.0/10` / 子网广播 / ADB `127.0.0.1:18953`）；`builtin: true` 核心角色及继承派生角色动态放行匹配工具，第三方单文件插件亦可通过 `roleToolGrants`（精确名或前缀 `*`）向指定角色零硬编码授权（`tools.deny` 红线永远不可绕过），同时支持 `skipQa: true` 角色如 `worker.errand`。",
-        "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 工作台」开关里；删文件或停用即零残留退场（含关联 `RoleToolGrant` 自动注销）。",
+        "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 外骨骼工作台」开关里；删文件或停用即零残留退场（含关联 `RoleToolGrant` 自动注销）。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
       ],
     },
@@ -128,7 +128,7 @@ function buildSections(ctx: {
       steps: [
         `先查现状：GET ${ctx.apiBase}/config 读取 \`availableModelGroups\` 与 \`hostLlmProviders\`，看清 DSH 当前已就绪的渠道与模型下拉清单。`,
         "再做开放式本机探测（铁律：绝不读取、打印或上传密钥明文）：在 PATH 排查支持 ACP stdio 的本地 CLI（看 `--help` 是否含 `acp` / `--stdio`），同时只盘点外部模型 API Key 环境变量名。",
-        `把新发现写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（或 POST ${ctx.apiBase}/config）并刷新；在「设置 → 工作台 → 角色模型分工」勾选主控 / 执行 / 科研 / 黑盒 QA 模型。`,
+        `把新发现写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（或 POST ${ctx.apiBase}/config）并刷新；在「设置 → 外骨骼工作台 → 角色模型分工」勾选主控 / 执行 / 科研 / 黑盒 QA 模型。`,
         "错峰省钱发车：在设置页开启「🌙 角色级实时峰谷工单闸门」（`new-only` 或 `checkpoint`），运行时实时抓取 DeepSeek 峰谷时段与当年法定节假日，只拦分时计价 Worker，主控/QA 不受阻，急单可点「⚡ 急单」随时豁免。",
       ],
     },
@@ -146,7 +146,7 @@ function buildMarkdown(input: {
   generatedAt: string;
 }): string {
   const lines: string[] = [
-    "# DSH Workbench v2 · 内置活说明书（Live Kernel Manual）",
+    "# DSH 外骨骼工作台 (dsh-exoskeleton) · 内置活说明书（Live Kernel Manual）",
     "",
     `> 内核实时生成于 ${input.generatedAt}：工具、角色、面板均来自当前真机，不是手写快照。`,
     "",

@@ -1,9 +1,16 @@
 {
   "name": "dsh-workbench-v2",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "description": "面向中文开源社区的 DSH 外骨骼工作台（dsh-exoskeleton：小模型的支撑骨架，大模型的外挂工具箱；DSH 原生底板 + 16 个零耦合零件 + 跨端大脑触手 + 手机遥控网关 + 单文件热收录 + 免海外 API 外部 CLI 路由 + 原生设置页人类开关）。",
+  "icon": "./assets/icon.svg",
+  "homepage": "https://weiqiluo-hias.github.io/dsh-exoskeleton/",
+  "bugs": {
+    "url": "https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/issues"
+  },
   "keywords": [
+    "dsh-plugin",
+    "cordis-plugin",
     "deepseek-harness",
     "dsh",
     "dsh-exoskeleton",
@@ -27,9 +34,12 @@
       "default": "./dist/contracts.js"
     },
     "./parts-manifest.json": "./parts-manifest.json",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
+    "assets",
+    "locale",
     "loader",
     "core",
     "parts",

@@ -1,8 +1,8 @@
-# dsh-workbench-v2 架构蓝图（第一性原理 · 局部能量最低点终版）
+# dsh-exoskeleton（DSH 外骨骼工作台）架构蓝图（第一性原理 · 局部能量最低点终版）
 
 > **最后修订**：2026-12-10（收敛为 16 个零耦合核心零件 + 开放自描述 MCP/伴侣协议）  
-> **定位**：面向中文开源社区的 DeepSeek Harness（DSH）多 Agent 协作工作台插件（零第三方运行时依赖，纯 Node 24 + TypeScript + `esbuild`）。  
-> **核心哲学**：**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界。内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（零前置自定义 Header 门槛）与 **3 条真底线**（禁未经人类批准杀进程、禁 Worker/QA 弹窗打扰人类、黑盒 QA 零放水），其余扩展能力一律通过 `dropin-parts` 单文件热插拔自由生长。
+> **定位**：面向中文开源社区的 DeepSeek Harness（DSH）多 Agent 协作插件——DSH 外骨骼工作台（`dsh-exoskeleton`，内部宿主插件 ID `dsh-workbench-v2`）（零第三方运行时依赖，纯 Node 24 + TypeScript + `esbuild`）。  
+> **核心哲学**：**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界。内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（零前置自定义 Header 门槛）与 **3 条真底线**（禁未经人类批准杀进程、禁 Worker/QA 弹窗打扰人类、黑盒 QA 零放水），其余扩展能力一律通过 `dropin-parts` 单文件热插拔自由生长。
 
 ---
 
@@ -35,8 +35,8 @@
 | 注意力层级 | 包含内容 | 桌面呈现纪律 |
 |---|---|---|
 | **Tier 0 · 后台静默层** | 按工程分核路由、跨代理 `wb_sync` 尾挂、Worktree 准备与安全合入、一刀切防误杀拦截、内核安全热切 | **桌面 0 按钮、0 徽标、0 像素占用**。全由引擎静默完成，仅记入事件流。 |
-| **Tier 1 · 桌面唯一常驻点** | 右下角半透明 `🧰 工作台` 小胶囊 | **原生 DSH 顶栏、侧栏、输入框零侵入、零新增按钮**；未呼出浮窗时与未装插件 100% 一致。 |
-| **Tier 2 · 动态按需呈递层** | 抽屉核心 4 块（原型沙盘 / 蓝图与草稿本 / 任务看板 / 实时事件流）+ 第三方面板 + 原生「设置 → 工作台」 | Overlay 挂载即连 SSE 并跟随当前工程；主控调 `wb_surface` 立刻避让摆窗，话题结束自动收起未「📌 钉住」的临时浮窗。 |
+| **Tier 1 · 桌面唯一常驻点** | 右下角半透明 `🦾 外骨骼` 小胶囊 | **原生 DSH 顶栏、侧栏、输入框零侵入、零新增按钮**；未呼出浮窗时与未装插件 100% 一致。 |
+| **Tier 2 · 动态按需呈递层** | 抽屉核心 4 块（原型沙盘 / 蓝图与草稿本 / 任务看板 / 实时事件流）+ 第三方面板 + 原生「设置 → 外骨骼工作台」 | Overlay 挂载即连 SSE 并跟随当前工程；主控调 `wb_surface` 立刻避让摆窗，话题结束自动收起未「📌 钉住」的临时浮窗。 |
 
 ---
 
@@ -194,7 +194,7 @@ flowchart LR
 2. **【真底线 2】保护人类注意力（`role-confinement`）**：Worker 与 QA 物理拔掉 `ask_user_question` / `ask_user` / `ask_question` / `user_questions`；遇缺工具或阻塞只向主控上报。
 3. **【真底线 3】黑盒 QA 零放水铁律（`blackbox-qa`）**：① 考生不得自建考场；② 替身环境永不签发最终 `pass`（未真机验真项必写 `missingBlocks`）；③ 实测出现静默丢失或并发孤儿资源一律禁判 `pass`。
 4. **跨会话 `steer` 推单 + 跨进程锁（`session-orchestrator`）**：默认 `steer` 插入投递（空闲回退 `queue`），`send` 成功后才落账去重，写 `sessions.json` 必须持 `.lock` 并兼容 Windows `EPERM`；同时保留按角色实时峰谷工单闸门与跨谷无损续跑。
-5. **运行期零编译热长零件（`dropin-parts`）**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放单文件 `.mjs/.ts` 或带 `# @wb-part` 声明头的 `.py`，零编译热升格为原生工具/角色/路由并入「设置 → 工作台」逐件开关。
+5. **运行期零编译热长零件（`dropin-parts`）**：往 `.workbench/parts/`（或全局 `~/.dsh/workbench-v2/parts/`）放单文件 `.mjs/.ts` 或带 `# @wb-part` 声明头的 `.py`，零编译热升格为原生工具/角色/路由并入「设置 → 外骨骼工作台」逐件开关。
 6. **免海外 API 门槛的通用 ACP 外部路由插槽（`external-router`，USB-C 标准直连）**：
    - **放弃脆弱的私有 CLI 纯文本 `stream-json` 转发**，原地升级为约 **250 行零外部依赖的标准 JSON-RPC 2.0 ACP Client 插槽**（已实测本机官方 `agy.exe acp --stdio` 可用，同时天然通吃 `gemini --acp`、`qwen --acp`、`opencode acp`、`claude-agent-acp`、`codex-acp` 等全部支持 ACP 的订阅/本地 CLI）：
      - **零第三方 OAuth 插件、零凭据接触**：只经本地 `stdio` 拉起用户本机已登录的官方 CLI，工作台源码完全透明且碰不到账号 Cookie/Token；

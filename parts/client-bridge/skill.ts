@@ -29,7 +29,7 @@ export interface SkillDirInspection {
 const SKILL_HEAD = [
   "---",
   "name: dsh-workbench",
-  "description: 用 dsh-workbench 接管当前项目：绑定工作区、对齐沙盘与活蓝图、派单，并后台监听人类反馈与 QA 验收。",
+  "description: 用 dsh-workbench 接管当前项目，接入 DSH 外骨骼工作台 (dsh-exoskeleton)：绑定工作区、对齐沙盘与活蓝图、派单，并后台监听人类反馈与 QA 验收。",
   "---",
 ];
 

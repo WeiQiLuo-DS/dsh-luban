@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Exoskeleton Workbench",
+    "description": "Modular multi-agent exoskeleton workbench for DeepSeek Harness — a support frame for small models and an external toolbox for frontier models (blueprint, swarm cursors, off-peak gate, Git worktree QA isolation, and mobile/desktop bridges).",
+    "detail": "README.en.md"
+  }
+}

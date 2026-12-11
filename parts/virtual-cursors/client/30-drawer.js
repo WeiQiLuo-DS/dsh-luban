@@ -28,7 +28,7 @@ function drawer(state) {
     if (pos.x < vp.w / 2) { drawerStyle.left = 0; drawerStyle.right = "auto"; }
     else { drawerStyle.right = 0; drawerStyle.left = "auto"; }
   }
-  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "工作台面板选单", style: drawerStyle },
+  return h("div", { className: "wb-drawer", "data-dsh-workbench-drawer": "true", role: "menu", "aria-label": "外骨骼工作台面板选单", style: drawerStyle },
     h("div", { className: "wb-drawer-head" },
       h("span", null, "核心面板"),
       h("div", { style: { display: "flex", gap: 4 } },
@@ -49,7 +49,7 @@ function drawer(state) {
     h("div", { className: "wb-drawer-foot" },
       h("button", {
         type: "button", className: "wb-link wb-link-primary", "data-dsh-drawer-action": "settings",
-        title: "逐零件开关、绑定工程、角色模型覆盖（与 DSH 原生「设置 → 工作台」同步）",
+        title: "逐零件开关、绑定工程、角色模型覆盖（与 DSH 原生「设置 → 外骨骼工作台」同步）",
         onClick: function () {
           if (store.get().panels[SETTINGS_PANEL.id]) closePanel(SETTINGS_PANEL.id);
           else { openPanel(SETTINGS_PANEL.id, { pinned: true }); loadParts(); }
@@ -113,7 +113,7 @@ function capsule(state) {
     type: "button", className: "wb-capsule", "data-dsh-workbench-capsule": "true",
     "data-open": state.drawerOpen ? "true" : "false",
     "data-drag": state.capsuleDragging ? "true" : "false",
-    title: state.drawerOpen ? "收起工作台选单 · 按住可随意拖动位置" : "打开工作台选单 · 按住可随意拖动位置",
+    title: state.drawerOpen ? "收起外骨骼工作台选单 · 按住可随意拖动位置" : "打开外骨骼工作台选单 · 按住可随意拖动位置",
     "aria-expanded": state.drawerOpen ? "true" : "false",
     onPointerDown: beginCapsuleDrag,
     onClick: function () {
@@ -123,5 +123,5 @@ function capsule(state) {
       if (next) { connectEvents(); loadState(); loadParts(); }
     },
     style: { pointerEvents: "auto", opacity: state.drawerOpen ? 1 : 0.82 },
-  }, "🧰 工作台", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
+  }, "🦾 外骨骼", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
 }

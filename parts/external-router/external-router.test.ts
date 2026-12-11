@@ -446,9 +446,9 @@ setTimeout(() => {
       ws,
       [{ id: "u1", role: "user", source: { kind: "user" }, content: "做个方案" }],
       "做个方案",
-      "[DSH 工作台 · 角色 主控编排 (coordinator)]\n[工作台能力路标] 减法自检",
+      "[DSH 外骨骼工作台 · 角色 主控编排 (coordinator)]\n[外骨骼工作台能力路标] 减法自检",
     );
-    expect(firstTurn).toContain("[DSH 工作台 · 角色 主控编排 (coordinator)]");
+    expect(firstTurn).toContain("[DSH 外骨骼工作台 · 角色 主控编排 (coordinator)]");
     expect(firstTurn).toContain("减法自检");
   });
 

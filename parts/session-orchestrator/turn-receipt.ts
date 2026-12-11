@@ -127,7 +127,7 @@ export async function checkWorkerUnsubmittedIdle(
   } catch { /* isolated */ }
 
   const summary = [
-    `[DSH 工作台 · 执行代理回合静默停滞 | ${ticketId}]`,
+    `[DSH 外骨骼工作台 · 执行代理回合静默停滞 | ${ticketId}]`,
     `1. 现场：${binding.roleId}（会话 ${sessionId}）本轮已停止输出，但工单 ${ticketId} 仍在 in-progress 且未调用 wb_submit 交卷，也未提出待裁决问题。`,
     `2. 建议动作：可通过 dialogue/wb_sync 追问或纠偏该执行代理，或调用 wb_orchestrator(action="recycle", ticketId="${ticketId}") 保留工作树与未提交改动并换新会话续跑。`,
   ].join("\n").slice(0, 900);

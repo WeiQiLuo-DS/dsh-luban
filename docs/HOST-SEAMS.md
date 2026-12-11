@@ -1,6 +1,6 @@
 # 宿主焊点与自愈 SOP（HOST-SEAMS）
 
-工作台不是独立宿主，而是焊在 **DeepSeek Harness（DSH）** 上的 7 个接缝。工作台遵循**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**原则：内核只保留 16 个零耦合通用工程零件、4 大核心角色、纯净 `/preview` 同源沙盘与 3 条真底线。DSH 升级时最先坏的
+工作台不是独立宿主，而是焊在 **DeepSeek Harness（DSH）** 上的 7 个接缝。DSH 外骨骼工作台（`dsh-exoskeleton`）遵循**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**原则：内核只保留 16 个零耦合通用工程零件、4 大核心角色、纯净 `/preview` 同源沙盘与 3 条真底线。DSH 升级时最先坏的
 永远是接缝，且报错往往长得像业务 bug（例如「工单派不出去」其实是会话控制器没注入）。这份
 文档只记录**接缝**：能力名、我方文件、对宿主的契约假设、官方改版的典型报错、核验命令。
 内部零件业务逻辑不在此抄写；要改某个能力，请直接读对应 `parts/<id>/`。
@@ -18,7 +18,7 @@
 | 4 | HTTP 路由与端口广播 | `loader/index.js` + `loader/web-handlers.js` + `parts/overlay-drawer/bridge.ts` + `parts/remote-commander/{self-describe.ts,companion-lazy.ts}` + `parts/blueprint-board/preview-route.ts` + `parts/session-orchestrator/{dialogue-route.ts,slot-recycle.ts}` | `ctx.inject(["webServer"])` 可挂 `/api/workbench-v2/*`（含 `GET/POST /dialogue`、`POST /sessions/recycle`、`GET /remote/state?sinceSeq=` 含 `lanMobileUiUrl`、`GET /remote/skill.md`、`POST /remote/mcp` 及 `/remote/mobile/*` 零点击懒挂载）；启动写 `~/.dsh/workbench-v2/runtime-endpoint.json`；本地桥接无 `X-Workbench-*` 前置自定义 Header 门槛；`/preview` 为真同源沙盘（无 `CSP: sandbox`/脚本注入，支持 `.mp4` `206` Range，仅拦敏感路径 `403`）；无线伴侣 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 热挂载多工作区共享 `:8952`（`8955..8962 -> 0` 顺延）、UDP `:8954` + mDNS `_dsh-exoskeleton._tcp.local.` 应答器与 `:8953` 免防火墙反向中继（`/remote/mobile/{discover,pair,artifact}`） | 面板全白、`/state` 404、外部 CLI 报「未检测到运行中的工作台服务端点」 | `node scripts/wb.mjs doctor \| grep -E "endpoint-file\|http-"` |
 | 5 | 外部模型桥与审批透传 | `loader/host-bridge.js` + `parts/external-router/` | `ctx.inject(["llm"])` 的 `llm.registerAdapter` 可注册 ACP 适配器（含 `driver.stop()` 中止与 `turnTimeoutMs` 解耦）；宿主审批请求可转发成原生审批卡片 | 模型下拉框无外部条目、`llmReady=false`、审批卡片不出现 | `node scripts/wb.mjs doctor \| grep llm-adapter` |
 | 6 | 角色提示词冻结注入 | `loader/index.js` | `ctx.inject(["systemPrompt"])` 的 `systemPrompt.section({ name, order, text })` 在会话首次装配时注入且此后不变；首轮记忆预热未就绪时不把 `""` 永久锁进 `sessionFrozenMemory`，避免 KV Cache 失效 | 角色提示词丢失、每轮前缀抖动导致 KV Cache 全 miss | `node scripts/wb.mjs doctor \| grep loader-system-prompt` |
-| 7 | 前端叠层与设置页 | `client/index.js`（经 `scripts/build.mjs` 打包，源在 `parts/virtual-cursors/`） | `shell.overlay` 挂右下角胶囊浮窗；`settings.section` 挂人类可点的零件开关 | 右下角无胶囊、设置页「工作台」分区消失、`client/index.js` 未重建 | `node scripts/wb.mjs doctor \| grep -E "client-overlay\|active-kernel"` |
+| 7 | 前端叠层与设置页 | `client/index.js`（经 `scripts/build.mjs` 打包，源在 `parts/virtual-cursors/`） | `shell.overlay` 挂右下角胶囊浮窗；`settings.section` 挂人类可点的零件开关 | 右下角无胶囊、设置页「外骨骼工作台」分区消失、`client/index.js` 未重建 | `node scripts/wb.mjs doctor \| grep -E "client-overlay\|active-kernel"` |
 
 **静态外壳 vs 热更内核**（焊点 4 的附带纪律，最容易被误解）：
 
@@ -42,7 +42,7 @@ node scripts/wb.mjs doctor --json   # 机读：{ ok, checks: [{ id, seam, status
 
 `--json` 有 FAIL 时退出码为 1，因此可以直接写进脚本门禁。若本机是旧版本、还没有 `doctor`，
 就拿报错原文按上表「典型报错」列做关键字匹配，同样能定位到焊点编号。注意 **WARN 不是故障**：
-最常见的是人类在「设置 → 工作台」停用了某个零件，报告会直接点名是哪一个。
+最常见的是人类在「设置 → 外骨骼工作台」停用了某个零件，报告会直接点名是哪一个。
 
 **第 2 步 · 只改那一条接缝。** 打开上表「我方文件」列指向的文件，按「宿主契约假设」列把形态
 对齐即可。判据是「宿主给什么形状、我们就交出什么形状」，**不要顺手重构相邻逻辑**——把改动
@@ -62,7 +62,7 @@ node scripts/wb.mjs doctor --json   # 期望 ok:true，且没有 FAIL
 在正常运行的机器上，输出应当形如（路径中的 `<state-dir>` 是本机 DSH 状态目录）：
 
 ```text
-DSH 工作台宿主焊点体检（doctor）
+DSH 外骨骼工作台宿主焊点体检（doctor）
 
 [PASS] endpoint-file · 焊点 4 — <state-dir>/workbench-v2/runtime-endpoint.json → http://127.0.0.1:<port>/api/workbench-v2
 [PASS] http-config · 焊点 4 — GET /config → 200

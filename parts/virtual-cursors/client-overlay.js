@@ -16,12 +16,12 @@ function apply(ctx) {
        so a rebuilt bundle can replace the whole UI without re-registering into the host slot. */
     var overlay = hasReg
       ? slots.inject("shell.overlay", function () {
-        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 工作台"; } }, OverlayHost);
+        return slots.register({ name: "shell.overlay", id: "dsh-workbench-v2-overlay", order: 90, label: function () { return "DSH 外骨骼工作台"; } }, OverlayHost);
       })
       : slots.inject("shell.overlay", OverlayHost);
     if (hasReg) {
       slots.inject("settings.section", function () {
-        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "工作台"; } }, SettingsHost);
+        return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "外骨骼工作台"; } }, SettingsHost);
       });
     }
     return overlay;
