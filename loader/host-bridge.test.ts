@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -879,5 +879,118 @@ describe("toDshParameters manifest contract", () => {
       provider: "external-agy",
       pendingInput: [],
     });
+  });
+
+  it("supports renameSession, deleteSession, transient vs notFound getState, and tool-error/interrupted waitForReply inspection", async () => {
+    const dshRoot = makeTemp();
+    const sessDir = join(dshRoot, "sessions", "--tmp-life--", "s-del-1");
+    mkdirSync(sessDir, { recursive: true });
+    writeFileSync(join(sessDir, "session.v4.jsonl"), "{}\n", "utf8");
+
+    const calls: string[] = [];
+    let stateMode: "notFound" | "timeout" = "timeout";
+    let eventsMode: "unanswered-error" | "answered-after-error" | "interrupted" = "unanswered-error";
+
+    const rt = createDshSessionRuntime(
+      {
+        create: async () => ({ sessionId: "s-del-1" }),
+        rename: async ({ sessionId, title }: { sessionId: string; title: string }) => {
+          calls.push(`rename:${sessionId}:${title}`);
+          return { title };
+        },
+        cancel: async ({ sessionId }: { sessionId: string }) => {
+          calls.push(`cancel:${sessionId}`);
+        },
+        state: async () => {
+          if (stateMode === "notFound") {
+            const err = new Error("session not found") as Error & { code?: string };
+            err.code = "session/not-found";
+            throw err;
+          }
+          const err = new Error("The operation timed out") as Error & { name?: string };
+          err.name = "TimeoutError";
+          throw err;
+        },
+        wait: async () => ({
+          reason: eventsMode === "interrupted" ? "aborted" : "idle",
+          state: { cursor: 22, active: true, running: false },
+          output: {
+            records: [
+              {
+                type: "event",
+                event: {
+                  type: "assistant/message",
+                  seq: 18,
+                  data: { message: { role: "assistant", content: [{ type: "text", text: "让我先帮你看下手机…" }] } },
+                },
+              },
+              ...(eventsMode === "answered-after-error"
+                ? [{
+                    type: "event",
+                    event: {
+                      type: "assistant/message",
+                      seq: 22,
+                      data: { message: { role: "assistant", content: [{ type: "text", text: "抱歉，手机当前未连接，请先开启伴侣。" }] } },
+                    },
+                  }]
+                : []),
+            ],
+          },
+        }),
+        events: async () => ({
+          records: [
+            { type: "event", event: { type: "tool/call", seq: 19, data: { toolName: "wb_mobile" } } },
+            {
+              type: "event",
+              event: {
+                type: "tool/result",
+                seq: 20,
+                data: { toolName: "wb_mobile", error: "手机后台伴侣当前未连上电脑", message: { isError: true } },
+              },
+            },
+          ],
+        }),
+      },
+      undefined,
+      {
+        dshRoot,
+        workspaceController: {
+          archiveSession: async ({ sessionId }: { sessionId: string }) => {
+            calls.push(`archive:${sessionId}`);
+          },
+        },
+      },
+    )!;
+
+    // Transient timeout must NOT look like notFound
+    expect(await rt.getState!("s-del-1")).toMatchObject({ transientError: true, active: true });
+    stateMode = "notFound";
+    expect(await rt.getState!("s-del-1")).toMatchObject({ notFound: true, active: false });
+
+    // Unanswered tool error after pre-tool filler text surfaces lastToolError + stepSummaries
+    const w1 = await rt.waitForReply!("s-del-1", { afterSeq: 15, timeoutMs: 2000 });
+    expect(w1.lastToolError).toContain("wb_mobile");
+    expect(w1.lastToolError).toContain("手机后台伴侣当前未连上电脑");
+    expect(w1.stepSummaries).toContain("call:wb_mobile");
+
+    // Answered after error clears lastToolError
+    eventsMode = "answered-after-error";
+    const w2 = await rt.waitForReply!("s-del-1", { afterSeq: 15, timeoutMs: 2000 });
+    expect(w2.lastToolError).toBeUndefined();
+    expect(w2.reply).toContain("抱歉");
+
+    // Interrupted turn
+    eventsMode = "interrupted";
+    const w3 = await rt.waitForReply!("s-del-1", { afterSeq: 15, timeoutMs: 2000 });
+    expect(w3.interrupted).toBe(true);
+
+    // Rename & Delete
+    const ren = await rt.renameSession!("s-del-1", "📱 ShellMind 随身大脑");
+    expect(ren).toEqual({ ok: true, title: "📱 ShellMind 随身大脑" });
+
+    const del = await rt.deleteSession!("s-del-1");
+    expect(del).toEqual({ ok: true, removedDirs: 1 });
+    expect(existsSync(sessDir)).toBe(false);
+    expect(calls).toEqual(["rename:s-del-1:📱 ShellMind 随身大脑", "cancel:s-del-1", "archive:s-del-1"]);
   });
 });

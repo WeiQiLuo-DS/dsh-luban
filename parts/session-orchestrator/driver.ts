@@ -70,6 +70,8 @@ export function createBuiltinSessionDriver(host?: AgentRuntimeDriver): AgentRunt
     },
     ...(host?.getState ? { getState: (sessionId) => host.getState!(sessionId) } : {}),
     ...(host?.waitForReply ? { waitForReply: (sessionId, opts) => host.waitForReply!(sessionId, opts) } : {}),
+    ...(host?.renameSession ? { renameSession: (sessionId, title) => host.renameSession!(sessionId, title) } : {}),
+    ...(host?.deleteSession ? { deleteSession: (sessionId) => host.deleteSession!(sessionId) } : {}),
     subscribe(sessionId, onEvent) {
       return host?.subscribe ? host.subscribe(sessionId, onEvent) : () => {};
     },

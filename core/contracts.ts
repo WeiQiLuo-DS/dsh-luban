@@ -53,7 +53,7 @@ export interface PanelProvider {
 export interface RoleProvider {
   id: string;
   extends?: string;
-  category: "coordinator" | "worker" | "qa";
+  category: "coordinator" | "worker" | "qa" | "chat";
   name: string;
   icon: string;
   color: string;
@@ -90,6 +90,8 @@ export interface RuntimeSessionState {
   running: boolean;
   queue?: unknown[];
   pendingInput?: unknown;
+  notFound?: boolean;
+  transientError?: boolean;
 }
 
 export interface RuntimeWaitReplyResult {
@@ -99,6 +101,9 @@ export interface RuntimeWaitReplyResult {
   model?: string;
   provider?: string;
   pendingInput?: unknown;
+  lastToolError?: string;
+  interrupted?: boolean;
+  stepSummaries?: string[];
 }
 
 /** Generic outbound driver for any agent runtime (built-in DSH session, ACP, CLI, or remote). */
@@ -130,6 +135,8 @@ export interface AgentRuntimeDriver {
     sessionId: string,
     onEvent: (ev: { type: string; payload: unknown }) => void,
   ) => () => void;
+  renameSession?: (sessionId: string, title: string) => Promise<{ ok: boolean; title?: string; error?: string } | void>;
+  deleteSession?: (sessionId: string) => Promise<{ ok: boolean; removedDirs?: number; error?: string } | void>;
   stop: (sessionId: string) => Promise<void>;
 }
 
@@ -225,7 +232,7 @@ export interface ToolParamSpec {
 export interface WorkbenchToolDef {
   name: string;
   description: string;
-  roles: Array<"coordinator" | "worker" | "qa">;
+  roles: Array<"coordinator" | "worker" | "qa" | "chat" | string>;
   parameters: Record<string, ToolParamSpec>;
   execute: (
     args: Record<string, unknown>,

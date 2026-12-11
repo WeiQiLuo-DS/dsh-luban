@@ -24,6 +24,8 @@ export * from "./formatter.ts";
 export * from "./parser.ts";
 export * from "./reincarnate.ts";
 export * from "./life-session.ts";
+export * from "./life-cleanup.ts";
+export * from "./failure-classify.ts";
 export * from "./reply-tracker.ts";
 export * from "./delivery.ts";
 export * from "./feishu-intake.ts";
@@ -86,6 +88,8 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/bind",
     "route:/remote/command",
     "route:/remote/replies",
+    "route:/remote/approve",
+    "route:/remote/life-session/cleanup",
     "route:/remote/token",
     "route:/remote/ui",
     "route:/remote/guide",
@@ -96,6 +100,8 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/companion/install",
     "event:remote.notify",
     "event:remote.reply",
+    "event:remote.progress",
+    "event:remote.approval",
   ],
   standalone: true,
   mount(chassis: WorkbenchChassis, env: PartEnv): void {
@@ -219,8 +225,20 @@ export const remoteCommanderPart: PartDefinition = {
 
     void syncFeishu();
     const disposeEvents = bindMilestoneNotifications({ chassis, workspaceDir: env.workspaceDir, store, dispatcher });
+    const offProgress = chassis.on("remote.progress", (ev) => {
+      if (!ev || typeof ev !== "object") return;
+      const rec = ev as Record<string, unknown>;
+      const reqId = typeof rec.requestId === "string" ? rec.requestId.trim() : "";
+      if (!reqId) return;
+      replyTracker.updateProgress(reqId, {
+        ...(typeof rec.stepText === "string" ? { progressText: rec.stepText } : {}),
+        ...(typeof rec.backgroundAppActive === "boolean" ? { backgroundAppActive: rec.backgroundAppActive } : {}),
+        ...(typeof rec.appName === "string" ? { appName: rec.appName } : {}),
+      });
+    });
 
     chassis.signal.addEventListener("abort", () => {
+      offProgress();
       feishuIntake.dispose();
       disposeEvents();
     }, { once: true });

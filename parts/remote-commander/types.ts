@@ -101,6 +101,7 @@ export interface RemoteConfig {
   lanPort?: number;
   errandRoleId?: string;
   lifeSessions?: Record<string, string>;
+  lastLifeMobileSessionId?: string;
   updatedAt: string;
 }
 
@@ -133,7 +134,21 @@ export interface RemoteCommandInput {
   taskId?: string;
   directWorker?: boolean;
   roleId?: string;
+  preferFallbackFlash?: boolean;
+  skipMobileTools?: boolean;
+  userApprovedOnce?: boolean;
+  resumeAfterHandoff?: boolean;
 }
+
+export type RemoteFailureKind =
+  | "phone_offline"
+  | "handoff_required"
+  | "approval_required"
+  | "model_rate_limit"
+  | "tool_timeout"
+  | "tool_failed"
+  | "interrupted"
+  | "empty_reply";
 
 export interface RemoteCommandResult {
   ok: boolean;
@@ -148,6 +163,11 @@ export interface RemoteCommandResult {
   sessionId?: string;
   sessionScope?: "life" | "coordinator";
   model?: string;
+  failureKind?: RemoteFailureKind;
+  stepReached?: string;
+  humanReason?: string;
+  handoffPackage?: Record<string, unknown>;
+  approvalId?: string;
   data?: unknown;
 }
 
@@ -163,6 +183,14 @@ export interface RemoteReplyRecord {
   reply: string;
   model?: string;
   provider?: string;
+  progressText?: string;
+  backgroundAppActive?: boolean;
+  appName?: string;
+  failureKind?: RemoteFailureKind;
+  stepReached?: string;
+  humanReason?: string;
+  handoffPackage?: Record<string, unknown>;
+  approvalId?: string;
   createdAt: string;
   completedAt?: string;
 }

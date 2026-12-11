@@ -1251,11 +1251,15 @@ describe("remote-commander · isolated life session, verb priority & reply track
       });
       expect(spawned).toHaveLength(1);
       expect(spawned[0].roleId).toBe("");
-      expect(spawned[0].title).toBe("📱 ShellMind · 周末出行规划");
+      expect(spawned[0].title).toBe("📱 ShellMind 随身大脑");
       expect(spawned[0].cwd).toBe(join(homeDir, "mobile-life-workspace"));
       expect(existsSync(join(homeDir, "mobile-life-workspace", ".workbench"))).toBe(false);
       // Clean prompt without "[来自手机远程消息]" noise, never touched coordinator "coord-eng-1"
-      expect(sent).toEqual([{ sid: "life-1", content: "明天北京天气如何" }]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].sid).toBe("life-1");
+      expect(sent[0].content).toContain("[ShellMind 随身主脑]");
+      expect(sent[0].content).toContain("明天北京天气如何");
+      expect(sent[0].content).not.toContain("[来自手机远程消息]");
 
       // 3. Cached life session reused when alive; slow turn returns pending:true then emits remote.reply + pullable via GET /remote/replies
       waitMode.set("life-1", "slow");
@@ -1406,6 +1410,167 @@ describe("remote-commander · isolated life session, verb priority & reply track
         reply: "浙江省",
       });
       expect(waitCall).toBe(2);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("migrates legacy lifeSessions into default, keeps single session across mobileSessionId switches with topic prefix, ignores transient getState errors, strips draft boilerplate, and handles /remote/approve + /remote/life-session/cleanup", async () => {
+    const workspaceDir = makeTemp("wb-single-ws-");
+    const homeDir = makeTemp("wb-single-home-");
+    const dshRoot = makeTemp("wb-single-dsh-");
+    const lifeProjDir = join(dshRoot, "sessions", `--${homeDir.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")}-mobile-life-workspace--`);
+    const keepSid = "session-23a627cb-6fad-4d2b-9c27-78d54fa9368f";
+    const orphans = ["session-98816b82-abef-4993-a4db-abbf2d9eaf44", "session-cbba910a-6266-4a03-9103-d5d8b52a17af", "session-3631d898-17bc-4cf0-96f5-f646ba287cb5"];
+    for (const sid of [keepSid, ...orphans]) {
+      mkdirSync(join(lifeProjDir, sid), { recursive: true });
+      writeFileSync(join(lifeProjDir, sid, "session.v4.jsonl.zstd"), "stub", "utf8");
+    }
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        token: "tok-single-1",
+        lifeSessions: { s_1796978216890_1: keepSid },
+      }),
+      "utf8",
+    );
+
+    const sent: Array<{ sid: string; content: string }> = [];
+    const renamed: Array<{ sid: string; title: string }> = [];
+    const deleted: string[] = [];
+    let spawnCount = 0;
+    let stateMode: "ok" | "transient" = "transient";
+    let waitMode: "ok" | "tool-error" = "ok";
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        sessionRuntime: {
+          id: "mock-dsh",
+          name: "Mock DSH",
+          isAvailable: () => true,
+          spawn: async () => {
+            spawnCount += 1;
+            return { sessionId: `unexpected-${spawnCount}`, driverId: "mock-dsh", roleId: "" };
+          },
+          send: async (sid: string, content: string) => {
+            sent.push({ sid, content });
+            return { accepted: true };
+          },
+          getState: async () => {
+            if (stateMode === "transient") {
+              return { cursor: -1, active: true, running: false, transientError: true };
+            }
+            return { cursor: 10, active: true, running: false, queue: [], pendingInput: null };
+          },
+          waitForReply: async () => {
+            if (waitMode === "tool-error") {
+              return {
+                reason: "idle",
+                cursor: 14,
+                reply: "让我先帮你看下手机…",
+                lastToolError: "wb_mobile: 手机后台伴侣当前未连上电脑",
+                stepSummaries: ["call:wb_mobile", "error:wb_mobile:phone_offline"],
+                pendingInput: null,
+              };
+            }
+            return { reason: "idle", cursor: 12, reply: "好的，已处理。", model: "deepseek-chat", provider: "deepseek", pendingInput: null };
+          },
+          renameSession: async (sid: string, title: string) => {
+            renamed.push({ sid, title });
+            return { ok: true, title };
+          },
+          deleteSession: async (sid: string) => {
+            deleted.push(sid);
+            return { ok: true, removedDirs: 1 };
+          },
+          stop: async () => {},
+        },
+      },
+    });
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
+    try {
+      // 1. Transient getState error MUST NOT respawn; keeps migrated keepSid
+      const r1 = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          mobileSessionId: "chat-A",
+          requestId: "req-mig-1",
+          text: "第一题",
+          l1Draft: "[前序参考草稿（供主脑审视甄别）]\n⚠️ 端侧处理超时\n实际补充事实：杭州出发",
+        },
+      });
+      expect(r1.json.sessionId).toBe(keepSid);
+      expect(spawnCount).toBe(0);
+      expect(sent[0].content).not.toContain("[前序参考草稿（供主脑审视甄别）]");
+      expect(sent[0].content).not.toContain("端侧处理超时");
+      expect(sent[0].content).toContain("实际补充事实：杭州出发");
+
+      // 2. Switching mobileSessionId reuses SAME keepSid and prepends topic-switch notice; skipMobileTools skips wb_mobile instruction
+      stateMode = "ok";
+      const r2 = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          mobileSessionId: "chat-B",
+          requestId: "req-mig-2",
+          skipMobileTools: true,
+          text: "换个新话题",
+        },
+      });
+      expect(r2.json.sessionId).toBe(keepSid);
+      expect(spawnCount).toBe(0);
+      expect(sent[1].content).toContain("[📱 手机切换了新对话，请独立回答以下新问题，无需延续上方旧话题]");
+      expect(sent[1].content).toContain("不要再调用 wb_mobile");
+
+      // 3. Unanswered lastToolError classifies into structured failureKind instead of emitting pre-error filler text as "done"
+      waitMode = "tool-error";
+      const rErr = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { channel: "shellmind", mobileSessionId: "chat-B", requestId: "req-err-3", text: "打开淘宝搜耳机" },
+      });
+      expect(rErr.json).toMatchObject({
+        ok: false,
+        failureKind: "phone_offline",
+        stepReached: "error:wb_mobile:phone_offline",
+      });
+      expect(rErr.json.humanReason).toContain("未连上电脑");
+
+      // 4. POST /remote/approve resolves approval cleanly
+      const aprRes = await invokeRoute(routes, "/remote/approve", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { approvalId: "apr-demo-1", decision: "approved" },
+      });
+      expect(aprRes.status).toBe(200);
+      expect(aprRes.json).toMatchObject({ ok: true, approvalId: "apr-demo-1", decision: "approved" });
+
+      // 5. POST /remote/life-session/cleanup deletes the 3 orphan sessions and renames keepSid
+      const cleanRes = await invokeRoute(routes, "/remote/life-session/cleanup", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { dshRoot },
+      });
+      expect(cleanRes.status).toBe(200);
+      expect(cleanRes.json.keepSessionId).toBe(keepSid);
+      expect(cleanRes.json.renamed).toBe(true);
+      expect(cleanRes.json.deletedSessionIds.sort()).toEqual([...orphans].sort());
+      expect(cleanRes.json.remainingSessionIds).toEqual([keepSid]);
+      expect(renamed).toEqual([{ sid: keepSid, title: "📱 ShellMind 随身大脑" }]);
+      expect(deleted.sort()).toEqual([...orphans].sort());
     } finally {
       await kernel.dispose();
     }

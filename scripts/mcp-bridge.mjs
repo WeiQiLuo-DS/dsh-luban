@@ -30,6 +30,7 @@ const BUILTIN_WORKBENCH_TOOLS = new Set([
 function inferCategoryFromRole(roleLower) {
   if (roleLower === "worker" || roleLower.startsWith("worker.")) return "worker";
   if (roleLower === "qa" || roleLower.startsWith("qa.")) return "qa";
+  if (roleLower === "chat" || roleLower === "companion.brain") return "chat";
   return "coordinator";
 }
 
@@ -59,7 +60,7 @@ function resolveRolePolicy(rawRole, rolesList) {
   const denySet = new Set();
   let hasAllow = false;
   for (const node of chain) {
-    if (node.category === "coordinator" || node.category === "worker" || node.category === "qa") {
+    if (node.category === "coordinator" || node.category === "worker" || node.category === "qa" || node.category === "chat") {
       category = node.category;
     }
     if (Array.isArray(node.tools?.allow)) {
@@ -143,6 +144,7 @@ function isToolAllowedForRole(toolName, rawRole) {
   }
   if (role === "worker" || role.startsWith("worker.")) return WORKER_TOOLS.has(toolName);
   if (role === "qa" || role.startsWith("qa.")) return QA_TOOLS.has(toolName);
+  if (role === "chat" || role === "companion.brain") return toolName === "wb_mobile" || toolName === "wb_vault";
   return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
 }
 

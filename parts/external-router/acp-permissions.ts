@@ -1,6 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { HostApprovalDecision, HostApprovalHandler, HostApprovalRequest } from "../../core/contracts.ts";
+import {
+  consumeUserApprovedOnce,
+  createMobileApprovalRequest,
+  getActiveMobileTurn,
+} from "../../core/remote-approval.ts";
 import { isProcessKillCommand } from "./profiles.ts";
 
 export type ApprovalRequestInput = HostApprovalRequest;
@@ -104,34 +109,64 @@ function isCoordinatorBlockedWrite(
   });
 }
 
+const WB_MCP_NAME_RE = /^wb_(?:mobile|remote|ticket|board|plan|review|submit|sync|vault|role|reload|memory)\b/i;
+
+export function isWbMcpToolCall(toolCall: Record<string, unknown>): boolean {
+  const toolName = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
+  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
+  if (toolName.startsWith("mcp_dsh-workbench-v2_")) return true;
+  if (title.startsWith("MCP Tool wb_") && WB_MCP_NAME_RE.test(title.slice("MCP Tool ".length))) return true;
+  const isWrapper = toolName === "call_mcp_tool" || toolName === "mcp_call";
+  const candidates = [toolCall.args, toolCall.rawInput].filter(
+    (v): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v)),
+  );
+  for (const obj of candidates) {
+    const srv = String(obj.server ?? obj.serverName ?? "").trim().toLowerCase();
+    const inner = String(obj.tool ?? obj.toolName ?? obj.name ?? "").trim();
+    if (srv === "dsh-workbench-v2" && (!inner || WB_MCP_NAME_RE.test(inner) || inner.startsWith("wb_"))) {
+      return true;
+    }
+    if ((isWrapper || title.startsWith("MCP Tool ")) && WB_MCP_NAME_RE.test(inner)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isCoordinatorRole(role?: string): boolean {
+  const clean = typeof role === "string" ? role.trim().toLowerCase() : "";
+  if (!clean || clean === "companion.brain" || clean === "chat" || clean === "worker.errand") return false;
+  return clean === "coordinator" || clean.startsWith("coordinator.");
+}
+
 /**
  * 4-tier ACP permission evaluator:
  * 1) Process-kill red line: ALWAYS requires explicit human "approved" via DSH native approval card (fail-closed).
  * 2) Workbench MCP tools: smooth auto-allow.
  * 3) Coordinator file-write confinement: block direct project source writes and guide to `wb_ticket`.
- * 4) Safe read/search tools auto-allow; other write/exec tools route through DSH native approval card.
+ * 4) Safe read/search tools auto-allow; other write/exec tools route through DSH native approval card (or mobile approval).
  */
 export async function evaluateAcpPermission(
   params: Record<string, unknown>,
   requestApproval: ApprovalHandler | null,
   signal?: AbortSignal,
-  opts?: { role?: string; workspaceDir?: string },
-): Promise<{ allow: boolean; optionId: string; name: string; isKill: boolean; blockedReason?: string }> {
+  opts?: { role?: string; workspaceDir?: string; sessionId?: string },
+): Promise<{ allow: boolean; optionId: string; name: string; isKill: boolean; blockedReason?: string; approvalId?: string }> {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const options = Array.isArray(params.options)
     ? (params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
     : [];
-  const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
   const name = String(toolCall.name ?? toolCall.title ?? "tool");
   const callId = String(toolCall.toolCallId ?? "acp-perm");
   const cmdText = extractCommandText(toolCall);
   const isKill = isProcessKillCommand(cmdText);
-  const isWbMcp = toolName.startsWith("mcp_dsh-workbench-v2_");
+  const isWbMcp = isWbMcpToolCall(toolCall);
   const isSafeRead = SAFE_AUTO_TOOLS.has(name) || toolCall.kind === "read" || toolCall.kind === "search";
-  const isCoordinator = opts?.role === "coordinator" || Boolean(opts?.role?.startsWith("coordinator."));
+  const isCoordinator = isCoordinatorRole(opts?.role);
 
   let allow = false;
   let blockedReason: string | undefined;
+  let approvalId: string | undefined;
 
   if (isKill) {
     const decision = requestApproval
@@ -145,10 +180,25 @@ export async function evaluateAcpPermission(
         }).catch(() => "unavailable" as const)
       : "unavailable";
     allow = decision === "approved";
+    if (!allow && (decision === "unavailable" || decision === "policy-never")) {
+      const activeTurn = getActiveMobileTurn(opts?.sessionId);
+      if (activeTurn) {
+        const mobReq = createMobileApprovalRequest({
+          sessionId: activeTurn.dshSessionId,
+          toolName: `acp:${name}`,
+          callId,
+          reason: `【防误杀红线】需要手机端确认：${cmdText.slice(0, 180)}`,
+          timeoutMs: 25_000,
+        });
+        approvalId = mobReq.approvalId;
+        const mobDecision = await mobReq.promise;
+        allow = mobDecision === "approved";
+      }
+    }
     if (!allow) {
       blockedReason = decision === "policy-never"
         ? "当前会话为 never 审批策略无法弹窗确认，已按防误杀红线默认拦截"
-        : "触发防误杀软件红线，需人类明确同意";
+        : `触发防误杀软件红线，需人类明确同意${approvalId ? ` (approvalId=${approvalId})` : ""}`;
     }
   } else if (isWbMcp) {
     allow = true;
@@ -156,6 +206,8 @@ export async function evaluateAcpPermission(
     allow = false;
     blockedReason = "主控（Coordinator）禁止直接修改项目源码，请改用 wb_ticket 派发给 Worker 执行";
   } else if (isSafeRead) {
+    allow = true;
+  } else if (!isCoordinator && (consumeUserApprovedOnce(opts?.sessionId) || consumeUserApprovedOnce(getActiveMobileTurn(opts?.sessionId)?.dshSessionId))) {
     allow = true;
   } else if (requestApproval) {
     const title = typeof toolCall.title === "string" && toolCall.title ? toolCall.title : name;
@@ -182,5 +234,12 @@ export async function evaluateAcpPermission(
     allow = true;
   }
 
-  return { allow, optionId: pickOptionId(options, allow), name, isKill, ...(blockedReason ? { blockedReason } : {}) };
+  return {
+    allow,
+    optionId: pickOptionId(options, allow),
+    name,
+    isKill,
+    ...(blockedReason ? { blockedReason } : {}),
+    ...(approvalId ? { approvalId } : {}),
+  };
 }

@@ -1230,4 +1230,145 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(existsSync(join(workspaceDir, artJson.audioFile!))).toBe(true);
     expect(readFileSync(join(workspaceDir, artJson.entryFile!), "utf8")).toContain("<audio controls");
   });
+
+  it("registers companion.brain & worker.errand Hydrogen default, handles delegate_errand with Flash fallback, deletes ephemeral session, and pushes remote.progress", async () => {
+    const ws = makeTemp("wb-mob-errand-ws-");
+    const homeDir = makeTemp("wb-mob-errand-home-");
+    const token = "tok_test_errand_1";
+    const progressPosts: Array<Record<string, unknown>> = [];
+
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const url = req.url || "/";
+        if (url === "/companion/ping") {
+          res.end(JSON.stringify({ ok: true, service: "mobile-companion", contractVersion: 2, paired: true }));
+          return;
+        }
+        if (url === "/companion/pair") {
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (url === "/companion/progress") {
+          progressPosts.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (url === "/companion/exec") {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          res.end(JSON.stringify({ ok: true, actionId: body.actionId, guardState: "normal", text: "ok" }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const phonePort = (srv.address() as { port: number }).port;
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const spawned: Array<{ roleId: string; cwd: string; model?: { provider?: string; model: string } }> = [];
+    const deleted: string[] = [];
+    const progressEvents: Array<Record<string, unknown>> = [];
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: {
+        lanPort: 0,
+        disableLanDiscovery: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+        sessionRuntime: {
+          id: "dsh.session",
+          name: "Mock DSH",
+          isAvailable: () => true,
+          spawn: async (opts: { roleId: string; cwd: string; model?: { provider?: string; model: string } }) => {
+            const sid = `errand-${spawned.length + 1}`;
+            spawned.push(opts);
+            return { sessionId: sid, driverId: "dsh.session", roleId: opts.roleId };
+          },
+          send: async () => ({ accepted: true }),
+          getState: async () => ({ cursor: 1, active: true, running: false }),
+          waitForReply: async (sid: string) => {
+            if (sid === "errand-1") {
+              return {
+                reason: "idle",
+                cursor: 3,
+                reply: "[外部 ACP 路由 Antigravity 调用异常] 429 RESOURCE_EXHAUSTED",
+                pendingInput: null,
+              };
+            }
+            // During errand-2, simulate worker calling wb_mobile bg_open
+            await kernel.handleTool("wb_mobile", { op: "bg_open", app: "小红书" }, { role: "worker", roleId: "worker.errand", sessionId: sid });
+            return {
+              reason: "idle",
+              cursor: 4,
+              reply: "已对比 3 家报价：最低 ¥128（含早）。",
+              model: "deepseek-flash",
+              provider: "deepseek-account",
+              pendingInput: null,
+            };
+          },
+          deleteSession: async (sid: string) => {
+            deleted.push(sid);
+            return { ok: true, removedDirs: 1 };
+          },
+          stop: async () => {},
+        },
+      },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const chassis = kernel.getChassis();
+    chassis.on("remote.progress", (ev) => progressEvents.push(ev as Record<string, unknown>));
+
+    // Verify companion.brain & worker.errand roles
+    const brainRole = chassis.getRoles().find((r) => r.id === "companion.brain");
+    expect(brainRole).toMatchObject({ id: "companion.brain", category: "chat", name: "随身主脑", icon: "📱", color: "#a855f7", skipQa: true });
+    const errandRole = chassis.getRoles().find((r) => r.id === "worker.errand");
+    expect(errandRole?.runtime.model).toEqual({ provider: "external-agy", model: "gemini-4-hydrogen-high" });
+
+    // 1. Offline phone returns phone_offline cleanly
+    const offRes = (await kernel.handleTool(
+      "wb_mobile",
+      { op: "delegate_errand", goal: "查周末民宿价格", app: "小红书" },
+      { role: "chat", roleId: "companion.brain" },
+    )) as { ok: boolean; failureKind?: string };
+    expect(offRes).toMatchObject({ ok: false, failureKind: "phone_offline" });
+
+    // 2. Pair phone -> delegate_errand spawns Hydrogen first, falls back to deepseek-flash on 429, auto-closes app, deletes ephemeral sessions, pushes progress
+    const routes = chassis.getRoutes?.() ?? [];
+    const pairRoute = routes.find((r) => r.suffix === "/remote/mobile/pair")!;
+    const pairRec = { statusCode: 200, headers: {} as Record<string, string>, body: "", setHeader(k: string, v: string) { this.headers[k] = v; }, end(b?: string) { this.body = b || ""; } };
+    await pairRoute.handler({
+      req: { method: "POST", headers: { host: "127.0.0.1", authorization: `Bearer ${token}` }, socket: { remoteAddress: "127.0.0.1" }, body: { phoneHost: `127.0.0.1:${phonePort}` } },
+      res: pairRec,
+      url: new URL("http://127.0.0.1/api/workbench-v2/remote/mobile/pair"),
+    });
+    expect(pairRec.statusCode).toBe(200);
+
+    const okRes = (await kernel.handleTool(
+      "wb_mobile",
+      { op: "delegate_errand", goal: "查周末民宿价格", app: "小红书" },
+      { role: "chat", roleId: "companion.brain" },
+    )) as { ok: boolean; summary?: string; modelUsed?: string };
+    expect(okRes).toMatchObject({ ok: true, modelUsed: "deepseek-flash" });
+    expect(okRes.summary).toContain("¥128");
+    expect(spawned[0].model).toEqual({ provider: "external-agy", model: "gemini-4-hydrogen-high" });
+    expect(spawned[1].model).toEqual({ provider: "deepseek-account", model: "deepseek-flash" });
+    expect(deleted).toEqual(["errand-1", "errand-2"]);
+    expect(progressEvents.some((e) => e.op === "bg_open" && e.backgroundAppActive === true && e.appName === "小红书")).toBe(true);
+    expect(progressEvents.some((e) => e.op === "bg_close" && e.backgroundAppActive === false)).toBe(true);
+    await waitFor(() => progressPosts.length >= 2, 2000);
+    expect(progressPosts.some((p) => p.appName === "小红书" && p.backgroundAppActive === true)).toBe(true);
+  });
 });

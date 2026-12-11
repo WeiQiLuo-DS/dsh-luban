@@ -6,6 +6,10 @@
 
 ## 未发布（主分支最新）
 
+- **双层随身主脑（`companion.brain`）+ 外勤跑腿代理（Hydrogen/Flash `worker.errand`）+ 结构化容错闭环**：
+  - **随身主脑与单一持久化生活会话（`life-session` + `store` + `external-router`）**：注册专用对话角色 `companion.brain`（随身主脑）；将 `mobile-life-workspace` 收敛为单一持久化会话（`default` / `📱 ShellMind 随身大脑`），切换手机对话自动注入独立话题隔离提示，仅在会话明确不存在时重建、网络瞬断绝不误建重复会话，剥离冗余草稿报错包装；修复 `external-router` 首轮注入判定，避免随身主脑或普通对话误入工程主控模式。
+  - **外勤跑腿 `wb_mobile(delegate_errand)` 与自动降级（`mobile-companion.mjs`）**：`worker.errand` 默认启用 `gemini-4-hydrogen-high`，遇到限流或异常自动降级 `deepseek-flash` 并用后自动清理临时跑腿会话与关闭副屏应用（遇登录/验证码通过 `bg_handoff_human` 保留现场）；同步支持 `remote.progress` 与手机 `/companion/progress` 实时进度推送。
+  - **工具权限放行、交互式审批与结构化失败回传（`acp-permissions` + `reply-tracker` + `host-config`）**：支持识别 `call_mcp_tool` / `mcp_call` / `MCP Tool wb_*` 封装自动放行工作台工具，新增 `POST /remote/approve`、`POST /remote/life-session/cleanup` 及 `preferFallbackFlash` / `skipMobileTools` / `userApprovedOnce` / `resumeAfterHandoff` 恢复标记；`waitForReply` 识别未回答的工具报错与中断状态，`RemoteReplyTracker` 输出结构化 `failureKind` / `stepReached` / `humanReason` / `handoffPackage` / `approvalId`。
 - **手机随身大脑独立会话隔离 & 思考完成自动回传（`life-session` + `reply-tracker` + `mobile-companion`）**：
   - **独立随身生活会话隔离（`parts/remote-commander/life-session.ts` + `store.ts`）**：手机端 `contextMode: "life"` 或来自 `shellmind` 渠道的常规提问自动路由至专属干净目录 `mobile-life-workspace`（零工作台 `.workbench/` 污染、保留全局默认模型并支持 `sc.rename` 标题与最多 20 条会话映射复用），彻底避免日常对话混入电脑端工程主控或改写工程代码；`帮助 / 进度 / 暂停 / 继续 / 新建` 等明确工作台指令依然优先即时响应。
   - **回合完成捕获与「直出 / 拉取 / 主动推送」三路回传（`loader/host-config.js` + `parts/remote-commander/reply-tracker.ts` + `examples/parts/mobile-companion.mjs`）**：静态外壳新增 `getState` 与 `waitForReply`（按最新倒序提取最终助手 Markdown 回复并附带模型来源）；短思考（默认 10 秒内）直接随请求返回完整回答，长思考先返回等待提示并在后台分段监听完成，通过 `remote.reply` 事件主动向手机伴侣 `/companion/reply` 推送（瞬时失败自动重试），同时开放 `GET /api/workbench-v2/remote/replies`（含 `:8952` 局域网网关与反向中继）供按单号拉取；`/remote/mobile/artifact` 同步支持 `audioWavB64` / `mediaBase64` 音频回传。

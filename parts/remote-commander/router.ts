@@ -10,6 +10,7 @@ import { ensureCompanionMounted } from "./companion-lazy.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
 import { clipText, formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
+import { handleRemoteApproveRequest, runLifeSessionCleanup } from "./life-cleanup.ts";
 import { dispatchLifePrompt } from "./life-session.ts";
 import { executeLocalParsedCommand } from "./local-verbs.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
@@ -255,8 +256,20 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
       taskId: typeof body.taskId === "string" ? body.taskId : undefined,
       directWorker: body.directWorker === true,
       ...(typeof body.roleId === "string" && body.roleId.trim() ? { roleId: body.roleId.trim() } : {}),
+      ...(body.preferFallbackFlash === true ? { preferFallbackFlash: true } : {}),
+      ...(body.skipMobileTools === true ? { skipMobileTools: true } : {}),
+      ...(body.userApprovedOnce === true ? { userApprovedOnce: true } : {}),
+      ...(body.resumeAfterHandoff === true ? { resumeAfterHandoff: true } : {}),
     }, deps);
     sendJson(ctx.res as ResLike, 200, out);
+  }));
+
+  mountRoute("/remote/approve", guardPost({}, (body, ctx) => {
+    handleRemoteApproveRequest(body, deps, ctx.req as ReqLike, ctx.res as ResLike);
+  }));
+
+  mountRoute("/remote/life-session/cleanup", guardPost({}, async (body, ctx) => {
+    sendJson(ctx.res as ResLike, 200, await runLifeSessionCleanup(body, deps));
   }));
 
   mountRoute("/remote/replies", guardGet((ctx) => {

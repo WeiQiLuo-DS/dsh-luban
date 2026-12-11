@@ -59,7 +59,11 @@ export function attachAcpStdoutReader(entry: AcpSessionEntry, requestApproval: A
     if (typeof msg.method === "string" && msg.id !== undefined) {
       if (msg.method === "session/request_permission") {
         const p = (msg.params as Record<string, unknown>) ?? {};
-        void evaluateAcpPermission(p, requestApproval, entry.activeSignal, { role: entry.role, workspaceDir: entry.cwd }).then((res) => {
+        void evaluateAcpPermission(p, requestApproval, entry.activeSignal, {
+          role: entry.role,
+          workspaceDir: entry.cwd,
+          sessionId: entry.key,
+        }).then((res) => {
           writeAcpJson(entry, { jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: res.optionId } } });
           if (!res.allow && entry.onUpdate) {
             const reason = res.blockedReason ? `（${res.blockedReason}）` : "";

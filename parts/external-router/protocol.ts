@@ -183,6 +183,72 @@ export function formatAcpToolUpdate(upd: Record<string, unknown>): string {
   return "";
 }
 
+export function detectStreamTurnContext(
+  messages: DshMessageLike[] = [],
+  systemPrompt = "",
+  defaultWorkspaceDir = "",
+): {
+  turnRole: string;
+  isCompanionBrain: boolean;
+  allowCoordinatorPrompt: boolean;
+  workspaceDir: string;
+} {
+  const texts: string[] = [];
+  if (typeof systemPrompt === "string" && systemPrompt.trim()) texts.push(systemPrompt);
+  let sessionWsDir = "";
+  for (const m of messages) {
+    if (!m) continue;
+    const t = contentToText(m.content);
+    if (t) texts.push(t);
+    if (!sessionWsDir && m.role === "user" && !isRealHumanUserMessage(m) && t) {
+      const tagMatch = /<working-directory>\s*([^<\r\n]+?)\s*<\/working-directory>/i.exec(t);
+      const lineMatch = /(?:^|\n)\s*(?:Working directory|当前工作目录|cwd)\s*[:：]\s*([^\r\n<]+)/i.exec(t);
+      const raw = (tagMatch?.[1] || lineMatch?.[1] || "").trim();
+      if (raw) sessionWsDir = raw;
+    }
+  }
+  const joined = texts.join("\n");
+  const isCompanionBrain =
+    joined.includes("[ShellMind 随身主脑]") ||
+    joined.includes("📱 ShellMind") ||
+    /\bcompanion\.brain\b/i.test(joined) ||
+    /[\\/]mobile-life-workspace(?:[\\/\s"']|$)/i.test(joined);
+  if (isCompanionBrain) {
+    return {
+      turnRole: "chat",
+      isCompanionBrain: true,
+      allowCoordinatorPrompt: false,
+      workspaceDir: sessionWsDir || defaultWorkspaceDir,
+    };
+  }
+  const isErrandWorker =
+    /\bworker\.errand\b/i.test(joined) ||
+    /[\\/]mobile-errand-tmp(?:[\\/\s"']|$)/i.test(joined);
+  if (isErrandWorker) {
+    return {
+      turnRole: "worker.errand",
+      isCompanionBrain: false,
+      allowCoordinatorPrompt: false,
+      workspaceDir: sessionWsDir || defaultWorkspaceDir,
+    };
+  }
+  const nonCoordMatch = /\[DSH 外骨骼工作台 · 角色 [^\]]*\(((?:worker|qa)\.[^)\s]+)\)\]/.exec(joined);
+  if (nonCoordMatch?.[1]) {
+    return {
+      turnRole: nonCoordMatch[1],
+      isCompanionBrain: false,
+      allowCoordinatorPrompt: false,
+      workspaceDir: sessionWsDir || defaultWorkspaceDir,
+    };
+  }
+  return {
+    turnRole: "auto",
+    isCompanionBrain: false,
+    allowCoordinatorPrompt: true,
+    workspaceDir: sessionWsDir || defaultWorkspaceDir,
+  };
+}
+
 export function buildFirstTurnPrompt(
   workspaceDir: string,
   messages: DshMessageLike[],

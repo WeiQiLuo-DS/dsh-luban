@@ -271,7 +271,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       const resolved = roles.get(rawRoleId || rawRole);
       const category =
         resolved?.category ??
-        (rawRole === "coordinator" || rawRole === "worker" || rawRole === "qa"
+        (rawRole === "coordinator" || rawRole === "worker" || rawRole === "qa" || rawRole === "chat"
           ? rawRole
           : rawRole.startsWith("worker.")
             ? "worker"

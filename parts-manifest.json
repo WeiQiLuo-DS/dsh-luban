@@ -223,6 +223,8 @@
         "route:/remote/bind",
         "route:/remote/command",
         "route:/remote/replies",
+        "route:/remote/approve",
+        "route:/remote/life-session/cleanup",
         "route:/remote/token",
         "route:/remote/ui",
         "route:/remote/guide",
@@ -232,7 +234,9 @@
         "route:/remote/mobile",
         "route:/remote/companion/install",
         "event:remote.notify",
-        "event:remote.reply"
+        "event:remote.reply",
+        "event:remote.progress",
+        "event:remote.approval"
       ],
       "standalone": true,
       "path": "parts/remote-commander"

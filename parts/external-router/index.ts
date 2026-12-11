@@ -13,6 +13,7 @@ import {
 } from "./profiles.ts";
 import {
   buildFirstTurnPrompt,
+  detectStreamTurnContext,
   extractConversationKey,
   extractLatestUserText,
   extractLatestUserTurn,
@@ -26,6 +27,7 @@ import {
 
 export {
   buildFirstTurnPrompt,
+  detectStreamTurnContext,
   extractConversationKey,
   extractLatestUserText,
   extractLatestUserTurn,
@@ -219,17 +221,18 @@ function buildDshAdapter(
       }
       const convKey = extractConversationKey(messages);
       const sessionKey = `${profile.id}:${convKey}`;
-      const wsDir = getWorkspaceDir();
+      const systemText = typeof (options as { system?: unknown }).system === "string" ? String((options as { system?: unknown }).system) : "";
+      const turnCtx = detectStreamTurnContext(messages, systemText, getWorkspaceDir());
+      const wsDir = turnCtx.workspaceDir;
+      const boundCoord = turnCtx.allowCoordinatorPrompt && isCoordinatorBound(wsDir);
+      const turnRole = turnCtx.turnRole !== "auto" ? turnCtx.turnRole : (boundCoord ? "coordinator" : "chat");
       const isWarm = acpPool.hasWarmSession(sessionKey);
-      const bridgeCtx =
-        !isWarm && getCoordinatorPrompt ? await Promise.resolve(getCoordinatorPrompt(wsDir)).catch(() => "") : "";
-      const promptText = isWarm
-        ? turn.text || "请分析这张图片。"
-        : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。", bridgeCtx);
+      const bridgeCtx = !isWarm && boundCoord && getCoordinatorPrompt ? await Promise.resolve(getCoordinatorPrompt(wsDir)).catch(() => "") : "";
+      const promptText = isWarm || !boundCoord ? turn.text || "请分析这张图片。" : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。", bridgeCtx);
       const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
       const blocks: AcpPromptBlock[] = [{ type: "text", text: promptText }, ...imageBlocks];
-      const turnRole = isCoordinatorBound(wsDir) ? "coordinator" : "chat";
-      yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal, turnRole);
+      const cwdOverride = turnCtx.isCompanionBrain || turnCtx.turnRole === "worker.errand" ? wsDir : undefined;
+      yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal, turnRole, cwdOverride);
     },
   };
   return adapter;

@@ -22,8 +22,74 @@ const MDNS_META_QUERY = "_services._dns-sd._udp.local.";
 const FALLBACK_LAN_PORTS = [8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962, 0];
 const OUTBOX_MAX_PROCESSED = 256;
 const HUB_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
+const APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 const HTTP_STATUS_SYM = Symbol("companionHttpStatus");
 const VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tun|tap/i;
+const DEFAULT_ERRAND_MODEL = { provider: "external-agy", model: "gemini-4-hydrogen-high" };
+const FALLBACK_FLASH_MODEL = { provider: "deepseek-account", model: "deepseek-flash" };
+
+function resolveRoleModelFromConfig(env, roleId) {
+  const fromEnv = env?.config?.roleModels?.[roleId];
+  if (fromEnv && typeof fromEnv === "object" && typeof fromEnv.model === "string" && fromEnv.model.trim()) {
+    return {
+      ...(typeof fromEnv.provider === "string" && fromEnv.provider.trim() ? { provider: fromEnv.provider.trim() } : {}),
+      model: fromEnv.model.trim(),
+      ...(typeof fromEnv.reasoningEffort === "string" && fromEnv.reasoningEffort.trim()
+        ? { reasoningEffort: fromEnv.reasoningEffort.trim() }
+        : {}),
+    };
+  }
+  const homeDir = typeof env?.homeDir === "string" ? env.homeDir.trim() : "";
+  if (homeDir) {
+    try {
+      const cfgPath = join(homeDir, "config.json");
+      if (existsSync(cfgPath)) {
+        const disk = JSON.parse(readFileSync(cfgPath, "utf8"));
+        const m = disk?.roleModels?.[roleId];
+        if (m && typeof m === "object" && typeof m.model === "string" && m.model.trim()) {
+          return {
+            ...(typeof m.provider === "string" && m.provider.trim() ? { provider: m.provider.trim() } : {}),
+            model: m.model.trim(),
+            ...(typeof m.reasoningEffort === "string" && m.reasoningEffort.trim()
+              ? { reasoningEffort: m.reasoningEffort.trim() }
+              : {}),
+          };
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+function getActiveTurnFromRegistry(sessionId) {
+  const reg = globalThis[APPROVAL_REGISTRY_KEY];
+  if (!reg || !(reg.activeTurns instanceof Map)) return null;
+  if (sessionId && reg.activeTurns.has(sessionId)) return reg.activeTurns.get(sessionId);
+  let latest = null;
+  for (const t of reg.activeTurns.values()) latest = t;
+  return latest;
+}
+
+function shouldPreferFlashFromRegistry(sessionId) {
+  const reg = globalThis[APPROVAL_REGISTRY_KEY];
+  if (!reg || !(reg.turnPreferFlash instanceof Map)) return false;
+  if (sessionId && reg.turnPreferFlash.get(sessionId)) return true;
+  for (const v of reg.turnPreferFlash.values()) {
+    if (v) return true;
+  }
+  return false;
+}
+
+function clipUtf8Bytes(text, maxBytes = 1150) {
+  const str = String(text ?? "").trim();
+  if (!str) return "";
+  if (Buffer.byteLength(str, "utf8") <= maxBytes) return str;
+  let end = Math.min(str.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(str.slice(0, end), "utf8") > maxBytes - 3) {
+    end -= 1;
+  }
+  return `${str.slice(0, end)}…`;
+}
 
 function normalizeWorkspaceKey(dir) {
   const abs = resolve(String(dir || process.cwd()));
@@ -1088,6 +1154,7 @@ export default {
     const getCompanionPort = () => cfgReader.snapshot().companionPort;
     const getDiscoverUdpPort = () => cfgReader.snapshot().discoverUdpPort;
 
+    const errandModel = resolveRoleModelFromConfig(env, "worker.errand") || { ...DEFAULT_ERRAND_MODEL };
     chassis.registerRole({
       id: "worker.errand",
       category: "worker",
@@ -1095,16 +1162,37 @@ export default {
       icon: "🏃",
       color: "#0ea5e9",
       skipQa: true,
-      promptInjection: "你是轻量外勤代理，可通过 wb_mobile 操纵手机副屏执行外勤检索与比价，完成后调 wb_submit 直接结单（免 QA 审核）。",
+      promptInjection: "你是轻量外勤代理，可通过 wb_mobile 操纵手机副屏执行外勤检索与比价，完成后直接输出 <1.2KB 的结构化结论（免 QA 审核）。",
       tools: {
         allow: ["wb_mobile", "wb_submit", "wb_sync", "wb_vault"],
         deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
       },
       knowledgeMounts: ["workbench:capabilities", "workbench:lessons"],
-      runtime: { preset: "standard", isolation: "none" },
-      workflowSteps: ["读取需求并调用 wb_mobile 操控手机副屏", "提纯结构化结论并调 wb_submit 直接结单"],
-      rules: ["遇阻塞通过 wb_sync 上报主控，完成后及时释放资源并调 wb_submit。"],
+      runtime: { preset: "standard", isolation: "none", model: errandModel },
+      workflowSteps: ["读取需求并调用 wb_mobile 操控手机副屏", "提纯结构化结论直接返回（遇登录/验证码立即调 bg_handoff_human）"],
+      rules: ["遇阻塞通过 wb_sync 上报主控，遇登录/验证码立即调 wb_mobile(op='bg_handoff_human') 暂停并上报。"],
       qaHint: "外勤轻骑凭结构化结论免 QA 直结。",
+    });
+
+    chassis.registerRole({
+      id: "companion.brain",
+      category: "chat",
+      name: "随身主脑",
+      icon: "📱",
+      color: "#a855f7",
+      skipQa: true,
+      promptInjection:
+        "你是 📱 ShellMind 随身主脑，直接负责手机端推理、汇总与日常问答。对于任何手机 App 搜索、比价、订票或多步 UI 操作，严禁在主会话遍历 UI 树，请单次调用 wb_mobile({ op: \"delegate_errand\", goal, app }) 委派给外勤轻骑（worker.errand）执行并汇总返回的紧凑摘要；若收到 skipMobileTools 或 resumeAfterHandoff 标记则直接推理回答。",
+      tools: {
+        allow: ["wb_mobile", "wb_vault"],
+        deny: ["wb_plan", "wb_ticket", "wb_submit", "wb_review", "wb_role", "wb_reload"],
+      },
+      runtime: { preset: "standard", isolation: "none" },
+      rules: [
+        "手机 App 搜索/比价/操作统一调 wb_mobile({ op: 'delegate_errand', goal, app }) 委派外勤轻骑执行。",
+        "收到 skipMobileTools 或 resumeAfterHandoff 标记时不再调用手机工具。",
+      ],
+      qaHint: "随身主脑为日常对话角色，免 QA 审核。",
     });
 
     let device = { online: false, guardState: "normal" };
@@ -1127,6 +1215,57 @@ export default {
     let outboundTimer = null;
     let outboundTickRunning = false;
     const activeAbortControllers = new Set();
+    let backgroundAppActive = false;
+    let currentAppName = "";
+    let handoffTriggeredInErrand = false;
+    let lastHandoffInfo = null;
+
+    const getSessionRuntime = () => {
+      const runtimes = chassis.getRuntimes?.() ?? [];
+      return (
+        runtimes.find((r) => r && r.id === "dsh.session" && typeof r.spawn === "function") ||
+        (config.sessionRuntime && typeof config.sessionRuntime.spawn === "function" ? config.sessionRuntime : null) ||
+        runtimes.find((r) => r && typeof r.spawn === "function" && typeof r.send === "function") ||
+        null
+      );
+    };
+
+    const pushProgressToPhone = async (payload) => {
+      if (disposed || chassis.signal.aborted) return;
+      const snap = cfgReader.snapshot();
+      const targetHost = activePhoneHost || snap.companionHost;
+      if (!targetHost || !snap.token) return;
+      try {
+        await requestCompanionJson(targetHost, "POST", "/companion/progress", {
+          token: snap.token,
+          body: payload,
+          timeoutMs: 2500,
+        });
+      } catch { /* best-effort progress push */ }
+    };
+
+    const emitMobileOpProgress = ({ op, stepText, appName, nextBackgroundActive, callCtx }) => {
+      if (typeof appName === "string" && appName.trim()) currentAppName = appName.trim();
+      if (typeof nextBackgroundActive === "boolean") backgroundAppActive = nextBackgroundActive;
+      const turn = getActiveTurnFromRegistry(callCtx?.sessionId);
+      const progressPayload = {
+        requestId: turn?.requestId || "",
+        mobileSessionId: turn?.mobileSessionId || "default",
+        stepText,
+        backgroundAppActive,
+        appName: currentAppName,
+        op,
+        at: new Date().toISOString(),
+      };
+      try { chassis.emit("remote.progress", progressPayload); } catch { /* ignore */ }
+      void pushProgressToPhone({
+        requestId: progressPayload.requestId,
+        mobileSessionId: progressPayload.mobileSessionId,
+        stepText: progressPayload.stepText,
+        backgroundAppActive: progressPayload.backgroundAppActive,
+        appName: progressPayload.appName,
+      });
+    };
 
     const getPresence = () => {
       const fresh = lastPollMs > 0 && Date.now() - lastPollMs < PRESENCE_TTL_MS;
@@ -2305,12 +2444,413 @@ export default {
       sendJson(res, 200, { ok: true, actionId, guardState });
     });
 
+    const formatMobileStepText = (op, args = {}, appName = "") => {
+      const appLabel = appName || String(args.app || args.appName || args.packageName || "").trim();
+      if (op === "delegate_errand") return `🏃 正在派发外勤轻骑${appLabel ? `（${appLabel}）` : ""}…`;
+      if (op === "bg_open") return `📱 正在后台打开 ${appLabel || "目标应用"}…`;
+      if (op === "bg_search") {
+        const q = String(args.query || args.keyword || args.goal || "").trim().slice(0, 24);
+        return `🔍 正在${appLabel ? `在 ${appLabel} 中` : ""}检索${q ? `「${q}」` : ""}…`;
+      }
+      if (op === "bg_action" || op === "bg_act_batch") return `👆 正在操作${appLabel || "手机副屏"}界面…`;
+      if (op === "bg_snapshot") return `📸 正在读取${appLabel || "手机副屏"}当前画面…`;
+      if (op === "bg_handoff_human") return "⏸️ 需要机主接管完成登录或验证码验证…";
+      if (op === "bg_close") return "🧹 已关闭手机副屏应用";
+      return `📱 正在执行 ${op}…`;
+    };
+
+    const executeMobileOp = async (op, args = {}, callCtx = {}) => {
+      const timeoutRaw = typeof args.timeoutMs === "number" ? args.timeoutMs : 25_000;
+      const timeoutMs = Math.min(45_000, Math.max(500, Math.floor(timeoutRaw)));
+      const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : undefined;
+      const actorRole = (typeof callCtx?.roleId === "string" && callCtx.roleId.trim())
+        || (typeof callCtx?.role === "string" && callCtx.role.trim())
+        || "coordinator";
+      const registerPreview = args.registerPreview === true;
+      const previewLabel = typeof args.previewLabel === "string" ? args.previewLabel.trim() : "";
+      const params = { ...args };
+      delete params.op;
+      delete params.timeoutMs;
+      delete params.allowQueueOffline;
+      delete params.registerPreview;
+      delete params.previewLabel;
+      if (registerPreview && params.includeScreenshot === undefined && params.screenshot === undefined) {
+        params.includeScreenshot = true;
+      }
+
+      const explicitApp = String(args.app || args.appName || args.packageName || "").trim();
+      const nextActive = op === "bg_close"
+        ? false
+        : /^(?:bg_open|bg_search|bg_action|bg_act_batch|bg_snapshot|bg_handoff_human|bg_recipe)$/i.test(op)
+          ? true
+          : undefined;
+      if (op === "bg_handoff_human") {
+        handoffTriggeredInErrand = true;
+        lastHandoffInfo = {
+          appName: explicitApp || currentAppName,
+          reason: typeof args.reason === "string" ? args.reason.trim() : "需要人工接管登录或验证",
+          at: new Date().toISOString(),
+        };
+      }
+      emitMobileOpProgress({
+        op,
+        stepText: formatMobileStepText(op, args, explicitApp),
+        appName: explicitApp,
+        nextBackgroundActive: nextActive,
+        callCtx,
+      });
+
+      const action = { actionId: `mob-${randomUUID().slice(0, 8)}`, op, params, createdAt: new Date().toISOString(), ...(ticketId ? { ticketId } : {}) };
+      const snap = cfgReader.snapshot();
+
+      if (!activePhoneHost && snap.companionHost) {
+        const hit = await probeCompanionHost(snap.companionHost, 900);
+        if (hit) {
+          activePhoneHost = hit.host;
+          outboundPaired = Boolean(hit.ping.paired || snap.token);
+          lastOutboundError = "";
+          updateDeviceFromCompanion(hit.host, hit.ping);
+        }
+      }
+
+      const buildResult = async (res, extraTransport) => {
+        const { screenshotJpegB64, imageJpegB64, actionId: _aid, ok: resOk, ...rest } = res ?? {};
+        const rawB64 = typeof screenshotJpegB64 === "string" && screenshotJpegB64.trim()
+          ? screenshotJpegB64.trim()
+          : typeof imageJpegB64 === "string" && imageJpegB64.trim()
+            ? imageJpegB64.trim()
+            : "";
+        const guardState = typeof res?.guardState === "string" ? res.guardState : device.guardState;
+        if (guardState === "captcha_or_login" || guardState === "payment_blocked") {
+          handoffTriggeredInErrand = true;
+          lastHandoffInfo = {
+            appName: explicitApp || currentAppName,
+            guardState,
+            reason: typeof res?.reason === "string" ? res.reason : "触发登录、验证码或支付保护",
+          };
+        }
+        const out = {
+          ok: resOk !== false,
+          actionId: action.actionId,
+          op,
+          guardState,
+          ...(extraTransport ? { transport: extraTransport } : {}),
+          ...rest,
+        };
+        if (rawB64) out.images = [{ mimeType: "image/jpeg", base64: rawB64 }];
+        if (registerPreview && (rawB64 || (typeof res?.html === "string" && res.html.trim()))) {
+          out.preview = await saveAndRegisterArtifact({
+            imageJpegB64: rawB64,
+            html: typeof res?.html === "string" ? res.html : "",
+            label: previewLabel || `手机截图 · ${op}`,
+            ticketId: ticketId || "",
+            note: typeof res?.note === "string" ? res.note : "",
+            actor: callCtx?.actor || actorRole,
+            notifyTicket: false,
+          });
+        }
+        return out;
+      };
+
+      if (activePhoneHost) {
+        const targetHost = activePhoneHost;
+        emitProgress(`向手机副屏直连下发 ${op}`, {
+          actionId: action.actionId,
+          op,
+          direction: "outbound",
+          actorRole,
+          transport: "outbound-8953",
+          actor: callCtx?.actor,
+          ...(ticketId ? { ticketId } : {}),
+        });
+        try {
+          const res = await requestCompanionJson(targetHost, "POST", "/companion/exec", {
+            token: snap.token,
+            body: {
+              actionId: action.actionId,
+              ...(ticketId ? { ticketId } : {}),
+              op,
+              ...(params.includeScreenshot === true ? { includeScreenshot: true } : {}),
+              params,
+            },
+            timeoutMs,
+          });
+          const guardRaw = typeof res?.guardState === "string" ? res.guardState.trim() : "";
+          const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked" ? guardRaw : "normal";
+          lastOutboundError = "";
+          updateDeviceFromCompanion(targetHost, { ...res, guardState });
+          emitProgress(`手机伴侣直连回传结果 (${action.actionId})`, {
+            actionId: action.actionId,
+            op,
+            actorRole,
+            guardState,
+            transport: "outbound-8953",
+            ...(ticketId ? { ticketId } : {}),
+          });
+          return await buildResult({ ...res, guardState }, "outbound-8953");
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          lastOutboundError = errMsg;
+          if (isTransportFailure(err)) {
+            activePhoneHost = "";
+          }
+          const has8952Fallback = Boolean(pollWaiter)
+            || (last8952PollMs > 0 && Date.now() - last8952PollMs < PRESENCE_TTL_MS);
+          if (!has8952Fallback) {
+            throw new Error(`手机伴侣直连执行 ${op} 失败 (${targetHost})：${errMsg}`);
+          }
+        }
+      }
+
+      const presence = getPresence();
+      if (!presence.online && !pollWaiter && args.allowQueueOffline !== true) {
+        throw new Error("当前无在线的移动伴侣客户端，请先在手机端开启伴侣连接或传 allowQueueOffline: true。");
+      }
+      emitProgress(`向手机副屏下发 ${op}`, {
+        actionId: action.actionId,
+        op,
+        direction: "outbound",
+        actorRole,
+        actor: callCtx?.actor,
+        ...(ticketId ? { ticketId } : {}),
+      });
+
+      const resPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          inflight.delete(action.actionId);
+          reject(new Error(`手机伴侣执行 ${op} 超时（>${timeoutMs}ms）`));
+        }, timeoutMs);
+        timer.unref?.();
+        inflight.set(action.actionId, { resolve, reject, timer });
+      });
+
+      if (pollWaiter) {
+        const waiter = pollWaiter;
+        pollWaiter = null;
+        clearTimeout(waiter.timer);
+        waiter.resolve(action);
+      } else {
+        queue.push(action);
+      }
+
+      const res = await resPromise;
+      return await buildResult(res);
+    };
+
+    const runDelegateErrand = async (args = {}, callCtx = {}) => {
+      const goal = String(args.goal || args.text || args.query || "").trim();
+      const app = String(args.app || args.appName || args.packageName || "").trim();
+      if (!goal) {
+        return { ok: false, op: "delegate_errand", failureKind: "invalid_args", humanReason: "delegate_errand 需要非空的 goal 参数。" };
+      }
+
+      const snap = cfgReader.snapshot();
+      if (!activePhoneHost && snap.companionHost) {
+        const hit = await probeCompanionHost(snap.companionHost, 900);
+        if (hit) {
+          activePhoneHost = hit.host;
+          outboundPaired = Boolean(hit.ping.paired || snap.token);
+          lastOutboundError = "";
+          updateDeviceFromCompanion(hit.host, hit.ping);
+        }
+      }
+      const phoneOnline = Boolean(
+        activePhoneHost ||
+        getPresence().online ||
+        pollWaiter ||
+        (last8952PollMs > 0 && Date.now() - last8952PollMs < PRESENCE_TTL_MS),
+      );
+      if (!phoneOnline) {
+        return { ok: false, op: "delegate_errand", failureKind: "phone_offline", humanReason: "手机后台伴侣当前未连上电脑" };
+      }
+
+      const rt = getSessionRuntime();
+      if (!rt || typeof rt.spawn !== "function" || typeof rt.send !== "function") {
+        return { ok: false, op: "delegate_errand", failureKind: "runtime_unavailable", humanReason: "电脑端会话引擎尚未就绪" };
+      }
+
+      emitMobileOpProgress({
+        op: "delegate_errand",
+        stepText: formatMobileStepText("delegate_errand", args, app),
+        appName: app,
+        callCtx,
+      });
+
+      const errandCwd = join(env.homeDir, "mobile-errand-tmp");
+      mkdirSync(errandCwd, { recursive: true });
+      const preferFlash = args.preferFallbackFlash === true || shouldPreferFlashFromRegistry(callCtx?.sessionId);
+      const configuredErrand = resolveRoleModelFromConfig(env, "worker.errand") || { ...DEFAULT_ERRAND_MODEL };
+      const primaryModel = preferFlash ? { ...FALLBACK_FLASH_MODEL } : configuredErrand;
+      const totalTimeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+        ? Math.min(180_000, Math.max(5_000, Math.floor(args.timeoutMs)))
+        : 90_000;
+
+      const isFallbackTrigger = (errText, replyText) =>
+        /429|rate[_\s-]?limit|quota|RESOURCE_EXHAUSTED|capacity|外部 ACP 路由.*异常|external-agy/i.test(
+          `${errText || ""}\n${replyText || ""}`,
+        );
+
+      const runAttempt = async (modelSpec) => {
+        handoffTriggeredInErrand = false;
+        lastHandoffInfo = null;
+        let sid = "";
+        let replyText = "";
+        let toolError = "";
+        let stepReached = "spawn";
+        try {
+          const spawned = await rt.spawn({
+            roleId: "worker.errand",
+            title: "🏃 外勤轻骑",
+            cwd: errandCwd,
+            model: modelSpec,
+          });
+          sid = typeof spawned?.sessionId === "string" ? spawned.sessionId.trim() : "";
+          if (!sid) throw new Error("创建外勤轻骑会话未返回 sessionId");
+          stepReached = "send";
+          let cursor = -1;
+          if (typeof rt.getState === "function") {
+            cursor = (await rt.getState(sid).catch(() => null))?.cursor ?? -1;
+          }
+          const prompt = [
+            `【外勤任务】${goal}`,
+            ...(app ? [`【目标应用】${app}`] : []),
+            "请调用 wb_mobile（bg_catalog / bg_search / bg_open / bg_snapshot / bg_action / bg_close）完成任务。",
+            "- 若遇到登录页、验证码或支付保护，立即调用 wb_mobile({ op: \"bg_handoff_human\", reason: \"...\" }) 并说明阻塞位置。",
+            "- 完成后仅返回 <1.2KB 的结构化结论，勿输出整棵 UI 树。",
+          ].join("\n");
+          const sent = await rt.send(sid, prompt, "queue");
+          if (sent?.accepted === false) {
+            toolError = sent.reply || "外勤会话暂忙";
+          } else if (typeof rt.waitForReply === "function") {
+            stepReached = "wait";
+            const deadline = Date.now() + totalTimeoutMs;
+            let graceUsed = false;
+            while (!chassis.signal.aborted) {
+              const rem = deadline - Date.now();
+              if (rem <= 0) { toolError = "外勤任务执行超时"; break; }
+              const waited = await rt.waitForReply(sid, {
+                afterSeq: cursor,
+                timeoutMs: Math.min(30_000, rem),
+                maxMessages: 50,
+                signal: chassis.signal,
+              });
+              if (typeof waited?.cursor === "number" && waited.cursor > cursor) cursor = waited.cursor;
+              if (Array.isArray(waited?.stepSummaries) && waited.stepSummaries.length > 0) {
+                stepReached = waited.stepSummaries[waited.stepSummaries.length - 1];
+              }
+              if (waited?.reason === "idle") {
+                if (waited.lastToolError) {
+                  toolError = waited.lastToolError;
+                  break;
+                }
+                const txt = typeof waited.reply === "string" ? waited.reply.trim() : "";
+                if (txt) { replyText = txt; break; }
+                const st = typeof rt.getState === "function" ? await rt.getState(sid).catch(() => null) : null;
+                if (st?.running) continue;
+                if (!graceUsed) { graceUsed = true; continue; }
+                toolError = "外勤轻骑未返回结果";
+                break;
+              }
+              if (waited?.reason === "input-required") {
+                toolError = "approval_required";
+                break;
+              }
+              if (waited?.reason === "timeout") continue;
+              toolError = waited?.lastToolError || waited?.reason || "errand_interrupted";
+              break;
+            }
+          } else {
+            replyText = typeof sent?.reply === "string" ? sent.reply.trim() : "";
+          }
+          return {
+            ok: !toolError && Boolean(replyText) && !isFallbackTrigger("", replyText),
+            replyText,
+            toolError: toolError || (isFallbackTrigger("", replyText) ? replyText : ""),
+            stepReached,
+            modelSpec,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            replyText,
+            toolError: err instanceof Error ? err.message : String(err),
+            stepReached,
+            modelSpec,
+          };
+        } finally {
+          if (backgroundAppActive && !handoffTriggeredInErrand && device.guardState === "normal") {
+            await executeMobileOp("bg_close", { ...(currentAppName ? { app: currentAppName } : {}), timeoutMs: 3000 }, callCtx).catch(() => {});
+          }
+          if (sid && typeof rt.deleteSession === "function") {
+            await rt.deleteSession(sid).catch(() => {});
+          }
+        }
+      };
+
+      let attempt = await runAttempt(primaryModel);
+      const canFallback =
+        primaryModel.provider !== FALLBACK_FLASH_MODEL.provider ||
+        primaryModel.model !== FALLBACK_FLASH_MODEL.model;
+      if (!attempt.ok && canFallback && !handoffTriggeredInErrand && (isFallbackTrigger(attempt.toolError, attempt.replyText) || !attempt.replyText)) {
+        emitMobileOpProgress({
+          op: "delegate_errand",
+          stepText: "⚡ 外勤主模型暂时受限，正在自动切换极速备选模型重试…",
+          appName: app,
+          callCtx,
+        });
+        attempt = await runAttempt({ ...FALLBACK_FLASH_MODEL });
+      }
+
+      const summary = clipUtf8Bytes(attempt.replyText, 1150);
+      if (handoffTriggeredInErrand || device.guardState === "captcha_or_login" || device.guardState === "payment_blocked") {
+        return {
+          ok: false,
+          op: "delegate_errand",
+          failureKind: "handoff_required",
+          stepReached: "bg_handoff_human",
+          humanReason: "手机端遇到登录或验证码，已保留现场交由机主处理。",
+          handoffPackage: lastHandoffInfo || { appName: currentAppName || app, guardState: device.guardState },
+          ...(summary ? { summary } : {}),
+        };
+      }
+      if (!attempt.ok) {
+        const errLower = `${attempt.toolError}\n${attempt.replyText}`;
+        const failureKind = /phone_offline|未连上|无在线/.test(errLower)
+          ? "phone_offline"
+          : /429|rate|quota|RESOURCE_EXHAUSTED|external-agy/i.test(errLower)
+            ? "model_rate_limit"
+            : /approval_required|防误杀|权限/.test(errLower)
+              ? "approval_required"
+              : /timeout|超时/i.test(errLower)
+                ? "tool_timeout"
+                : "tool_failed";
+        return {
+          ok: false,
+          op: "delegate_errand",
+          failureKind,
+          stepReached: attempt.stepReached,
+          humanReason: attempt.toolError || "外勤任务未完成，请稍后重试。",
+          ...(summary ? { summary } : {}),
+        };
+      }
+      return {
+        ok: true,
+        op: "delegate_errand",
+        summary,
+        modelUsed: attempt.modelSpec.model,
+        ...(attempt.modelSpec.provider ? { providerUsed: attempt.modelSpec.provider } : {}),
+      };
+    };
+
     chassis.registerTool({
       name: "wb_mobile",
-      description: "开放式无线移动伴侣工具（优先通过 :8953 直连手机执行，支持透传任意副屏操作、真机 QA 验收与截图直入原型沙盘）。",
-      roles: ["coordinator", "worker", "qa"],
+      description: "开放式无线移动伴侣工具（支持 delegate_errand 双层外勤调度及 :8953 直连手机副屏执行、真机 QA 验收与截图直入原型沙盘）。",
+      roles: ["coordinator", "worker", "qa", "chat", "companion.brain"],
       parameters: {
-        op: { type: "string", description: "任意手机副屏操作指令（如 bg_open / bg_snapshot / bg_act_batch / bg_recipe / bg_handoff_human / bg_close 或自定义扩展 op）", required: true },
+        op: { type: "string", description: "手机副屏操作指令（如 delegate_errand / bg_open / bg_search / bg_snapshot / bg_action / bg_act_batch / bg_recipe / bg_handoff_human / bg_close 或自定义扩展 op）", required: true },
+        goal: { type: "string", description: "可选：委派外勤轻骑执行的任务目标（delegate_errand 时使用）" },
+        app: { type: "string", description: "可选：目标手机应用名称（如 小红书 / 美团 / 淘宝）" },
+        preferFallbackFlash: { type: "boolean", description: "可选：delegate_errand 时优先使用极速备选模型 deepseek-flash" },
         packageName: { type: "string", description: "可选：目标应用包名" },
         steps: { type: "array", description: "可选：批量 UI 操作步骤数组", items: { type: "object", additionalProperties: true } },
         recipeId: { type: "string", description: "可选：经验配方 ID" },
@@ -2326,151 +2866,10 @@ export default {
       async execute(args, callCtx) {
         const op = typeof args.op === "string" ? args.op.trim() : "";
         if (!op) throw new Error("wb_mobile 需要非空的 op 参数。");
-        const timeoutRaw = typeof args.timeoutMs === "number" ? args.timeoutMs : 25_000;
-        const timeoutMs = Math.min(45_000, Math.max(500, Math.floor(timeoutRaw)));
-        const ticketId = typeof args.ticketId === "string" && args.ticketId.trim() ? args.ticketId.trim() : undefined;
-        const actorRole = (typeof callCtx?.roleId === "string" && callCtx.roleId.trim())
-          || (typeof callCtx?.role === "string" && callCtx.role.trim())
-          || "coordinator";
-        const registerPreview = args.registerPreview === true;
-        const previewLabel = typeof args.previewLabel === "string" ? args.previewLabel.trim() : "";
-        const params = { ...args };
-        delete params.op;
-        delete params.timeoutMs;
-        delete params.allowQueueOffline;
-        delete params.registerPreview;
-        delete params.previewLabel;
-        if (registerPreview && params.includeScreenshot === undefined && params.screenshot === undefined) {
-          params.includeScreenshot = true;
+        if (op === "delegate_errand") {
+          return runDelegateErrand(args, callCtx);
         }
-
-        const action = { actionId: `mob-${randomUUID().slice(0, 8)}`, op, params, createdAt: new Date().toISOString(), ...(ticketId ? { ticketId } : {}) };
-        const snap = cfgReader.snapshot();
-
-        // Outbound :8953 direct priority
-        if (!activePhoneHost && snap.companionHost) {
-          const hit = await probeCompanionHost(snap.companionHost, 900);
-          if (hit) {
-            activePhoneHost = hit.host;
-            outboundPaired = Boolean(hit.ping.paired || snap.token);
-            lastOutboundError = "";
-            updateDeviceFromCompanion(hit.host, hit.ping);
-          }
-        }
-
-        const buildResult = async (res, extraTransport) => {
-          const { screenshotJpegB64, imageJpegB64, actionId: _aid, ok: resOk, ...rest } = res ?? {};
-          const rawB64 = typeof screenshotJpegB64 === "string" && screenshotJpegB64.trim()
-            ? screenshotJpegB64.trim()
-            : typeof imageJpegB64 === "string" && imageJpegB64.trim()
-              ? imageJpegB64.trim()
-              : "";
-          const out = {
-            ok: resOk !== false,
-            actionId: action.actionId,
-            op,
-            guardState: typeof res?.guardState === "string" ? res.guardState : device.guardState,
-            ...(extraTransport ? { transport: extraTransport } : {}),
-            ...rest,
-          };
-          if (rawB64) out.images = [{ mimeType: "image/jpeg", base64: rawB64 }];
-          if (registerPreview && (rawB64 || (typeof res?.html === "string" && res.html.trim()))) {
-            out.preview = await saveAndRegisterArtifact({
-              imageJpegB64: rawB64,
-              html: typeof res?.html === "string" ? res.html : "",
-              label: previewLabel || `手机截图 · ${op}`,
-              ticketId: ticketId || "",
-              note: typeof res?.note === "string" ? res.note : "",
-              actor: callCtx?.actor || actorRole,
-              notifyTicket: false,
-            });
-          }
-          return out;
-        };
-
-        if (activePhoneHost) {
-          const targetHost = activePhoneHost;
-          emitProgress(`向手机副屏直连下发 ${op}`, {
-            actionId: action.actionId,
-            op,
-            direction: "outbound",
-            actorRole,
-            transport: "outbound-8953",
-            actor: callCtx?.actor,
-            ...(ticketId ? { ticketId } : {}),
-          });
-          try {
-            const res = await requestCompanionJson(targetHost, "POST", "/companion/exec", {
-              token: snap.token,
-              body: {
-                actionId: action.actionId,
-                ...(ticketId ? { ticketId } : {}),
-                op,
-                ...(params.includeScreenshot === true ? { includeScreenshot: true } : {}),
-                params,
-              },
-              timeoutMs,
-            });
-            const guardRaw = typeof res?.guardState === "string" ? res.guardState.trim() : "";
-            const guardState = guardRaw === "captcha_or_login" || guardRaw === "payment_blocked" ? guardRaw : "normal";
-            lastOutboundError = "";
-            updateDeviceFromCompanion(targetHost, { ...res, guardState });
-            emitProgress(`手机伴侣直连回传结果 (${action.actionId})`, {
-              actionId: action.actionId,
-              op,
-              actorRole,
-              guardState,
-              transport: "outbound-8953",
-              ...(ticketId ? { ticketId } : {}),
-            });
-            return await buildResult({ ...res, guardState }, "outbound-8953");
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            lastOutboundError = errMsg;
-            if (isTransportFailure(err)) {
-              activePhoneHost = "";
-            }
-            const has8952Fallback = Boolean(pollWaiter)
-              || (last8952PollMs > 0 && Date.now() - last8952PollMs < PRESENCE_TTL_MS);
-            if (!has8952Fallback) {
-              throw new Error(`手机伴侣直连执行 ${op} 失败 (${targetHost})：${errMsg}`);
-            }
-          }
-        }
-
-        const presence = getPresence();
-        if (!presence.online && !pollWaiter && args.allowQueueOffline !== true) {
-          throw new Error("当前无在线的移动伴侣客户端，请先在手机端开启伴侣连接或传 allowQueueOffline: true。");
-        }
-        emitProgress(`向手机副屏下发 ${op}`, {
-          actionId: action.actionId,
-          op,
-          direction: "outbound",
-          actorRole,
-          actor: callCtx?.actor,
-          ...(ticketId ? { ticketId } : {}),
-        });
-
-        const resPromise = new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
-            inflight.delete(action.actionId);
-            reject(new Error(`手机伴侣执行 ${op} 超时（>${timeoutMs}ms）`));
-          }, timeoutMs);
-          timer.unref?.();
-          inflight.set(action.actionId, { resolve, reject, timer });
-        });
-
-        if (pollWaiter) {
-          const waiter = pollWaiter;
-          pollWaiter = null;
-          clearTimeout(waiter.timer);
-          waiter.resolve(action);
-        } else {
-          queue.push(action);
-        }
-
-        const res = await resPromise;
-        return await buildResult(res);
+        return executeMobileOp(op, args, callCtx);
       },
     });
 
@@ -2558,6 +2957,18 @@ export default {
       void pushRemoteReplyToPhone(rec);
     });
 
+    const offRemoteApproval = chassis.on("remote.approval", (ev) => {
+      if (!ev || typeof ev !== "object" || ev.resolved === true) return;
+      void pushProgressToPhone({
+        requestId: ev.requestId || "",
+        mobileSessionId: ev.mobileSessionId || "default",
+        stepText: ev.reason || "⏸️ 电脑端操作需要你确认授权",
+        backgroundAppActive,
+        appName: currentAppName,
+        approvalId: ev.approvalId,
+      });
+    });
+
     const offRemoteUpdated = chassis.on("remote.updated", () => {
       if (!disposed) {
         void syncLan();
@@ -2569,6 +2980,7 @@ export default {
       if (disposed) return;
       disposed = true;
       offRemoteReply();
+      offRemoteApproval();
       offRemoteUpdated();
       if (outboundTimer) { clearTimeout(outboundTimer); outboundTimer = null; }
       for (const ctrl of activeAbortControllers) {

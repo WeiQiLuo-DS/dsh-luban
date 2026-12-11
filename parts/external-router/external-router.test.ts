@@ -14,6 +14,7 @@ import {
 } from "./profiles.ts";
 import {
   buildFirstTurnPrompt,
+  detectStreamTurnContext,
   externalRouterPart,
   extractConversationKey,
   extractLatestUserText,
@@ -743,6 +744,96 @@ rl.on("line", (line) => {
     try { process.kill(failPid, 0); } catch { alive = false; }
     expect(alive).toBe(false);
     await failKernel.dispose();
+    await kernel.dispose();
+  });
+
+  it("auto-allows generic call_mcp_tool/mcp_call wb_* wrappers, excludes companion.brain/chat/worker.errand from coordinator, and avoids coding workbench prompts on life/chat turns", async () => {
+    const ws = makeTempDir();
+    // 1) Wrapper MCP tools auto-allow even when coordinator would otherwise ask approval
+    for (const toolCall of [
+      { toolCallId: "w-1", name: "call_mcp_tool", args: { serverName: "dsh-workbench-v2", toolName: "wb_mobile", arguments: { op: "delegate_errand" } } },
+      { toolCallId: "w-2", name: "mcp_call", rawInput: { server: "dsh-workbench-v2", tool: "wb_remote" } },
+      { toolCallId: "w-3", name: "unknown_wrapper", title: "MCP Tool wb_mobile", args: { name: "wb_mobile" } },
+      { toolCallId: "w-4", name: "call_mcp_tool", args: { name: "wb_ticket" } },
+    ]) {
+      const res = await evaluateAcpPermission({ toolCall, options: [{ optionId: "allow", kind: "allow_once" }] }, null, undefined, {
+        role: "coordinator",
+        workspaceDir: ws,
+      });
+      expect(res.allow).toBe(true);
+    }
+
+    // 2) companion.brain / chat / worker.errand are NEVER treated as coordinator
+    const editCall = { toolCallId: "e-1", name: "replace_file_content", kind: "edit", args: { TargetFile: join(ws, "src", "a.ts") } };
+    for (const role of ["companion.brain", "chat", "worker.errand"]) {
+      const res = await evaluateAcpPermission({ toolCall: editCall }, null, undefined, { role, workspaceDir: ws });
+      expect(res.allow).toBe(true);
+    }
+
+    // 3) detectStreamTurnContext & stream() skip coding workbench prompt for companion.brain & unbound chats
+    const lifeCtx = detectStreamTurnContext(
+      [
+        { role: "user", content: "<working-directory>C:/Users/demo/.dsh/workbench-v2/mobile-life-workspace</working-directory>" },
+        { id: "u1", role: "user", source: { kind: "user" }, content: "[ShellMind 随身主脑] 帮我比价" },
+      ],
+      "",
+      ws,
+    );
+    expect(lifeCtx).toMatchObject({ turnRole: "chat", isCompanionBrain: true, allowCoordinatorPrompt: false });
+
+    const errandCtx = detectStreamTurnContext(
+      [{ id: "u2", role: "user", source: { kind: "user" }, content: "【外勤任务】打开小红书 (worker.errand)" }],
+      "",
+      ws,
+    );
+    expect(errandCtx).toMatchObject({ turnRole: "worker.errand", isCompanionBrain: false, allowCoordinatorPrompt: false });
+
+    const capturePromptFile = join(ws, "captured-prompt.txt");
+    const captureScript = join(ws, "capture-acp.mjs");
+    writeFileSync(
+      captureScript,
+      `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-cap-1", models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "M1" }] } } });
+  if (msg.method === "session/prompt") {
+    writeFileSync(${JSON.stringify(capturePromptFile)}, msg.params.prompt[0].text, "utf8");
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+    const shim = writeCliShim(ws, "cap-acp", captureScript);
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir: makeTempDir(),
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        isCoordinatorBound: () => true,
+        getCoordinatorPrompt: () => "CODING_WORKBENCH_ONLY_INSTRUCTIONS",
+        externalRouters: [{ id: "external-cap", name: "Capture ACP", binary: shim, extraArgs: ["acp"], protocol: "acp-stdio" }],
+      },
+    });
+    const adapter = getExternalRouterHub(kernel.getChassis())!.getLlmAdapters()[0].adapter;
+    for await (const _chunk of adapter.stream({
+      provider: "external-cap",
+      model: "m1",
+      messages: [
+        { id: "m-life-1", role: "user", source: { kind: "user" }, content: "[ShellMind 随身主脑] 明天杭州天气？" },
+      ],
+    })) { /* drain */ }
+    const sentPrompt = readFileSync(capturePromptFile, "utf8");
+    expect(sentPrompt).not.toContain("CODING_WORKBENCH_ONLY_INSTRUCTIONS");
+    expect(sentPrompt).not.toContain("wb_ticket");
+    expect(sentPrompt).toContain("明天杭州天气？");
     await kernel.dispose();
   });
 });

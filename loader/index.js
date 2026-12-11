@@ -17,6 +17,7 @@ import {
   readManifestTools,
   readRecentHumanMessages,
   readUserConfig,
+  resolveDshRoot,
   resolveWorkbenchHome,
 } from "./host-config.js";
 import { recoverRestartHandoff } from "./restart-handoff.js";
@@ -199,10 +200,18 @@ export function apply(ctx, config = {}) {
     };
   };
 
+  const createHostSessionRuntime = (sc) =>
+    createDshSessionRuntime(sc, onBeforeSpawn, {
+      dshRoot: resolveDshRoot(),
+      getWorkspaceController: () => {
+        try { return ctx?.root?.get?.("workspaceController") ?? ctx?.get?.("workspaceController") ?? null; } catch { return null; }
+      },
+    });
+
   const resolveSessionRuntime = () => {
     if (!hostSessionRuntime) {
       const sc = ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController");
-      const rt = createDshSessionRuntime(sc, onBeforeSpawn);
+      const rt = createHostSessionRuntime(sc);
       if (rt) { hostSessionRuntime = rt; pool?.registerRuntimeOnAll?.(rt); }
     }
     return hostSessionRuntime;
@@ -301,15 +310,28 @@ export function apply(ctx, config = {}) {
         } catch { /* a closed bridge must not break the scheduler */ }
       },
       getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
-      isCoordinatorBound: (targetWs) =>
-        Boolean(pool?.resolveEntry({ workspaceDir: targetWs })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.().hostAttached),
+      isCoordinatorBound: (targetWs) => {
+        const cleanWs = typeof targetWs === "string" ? targetWs.trim() : "";
+        if (!cleanWs) return false;
+        const norm = cleanWs.replace(/\\/g, "/").toLowerCase();
+        if (norm.endsWith("/mobile-life-workspace") || norm.includes("/mobile-life-workspace/") || norm.endsWith("/mobile-errand-tmp") || norm.includes("/mobile-errand-tmp/")) {
+          return false;
+        }
+        return Boolean(pool?.resolveEntry({ workspaceDir: cleanWs })?.loader?.getKernel?.()?.getOrchestrator?.()?.snapshot?.().hostAttached);
+      },
       getCoordinatorPrompt: async (targetWs) => {
-        const entry = pool?.resolveEntry({ workspaceDir: targetWs });
+        const cleanWs = typeof targetWs === "string" ? targetWs.trim() : "";
+        if (!cleanWs) return "";
+        const norm = cleanWs.replace(/\\/g, "/").toLowerCase();
+        if (norm.endsWith("/mobile-life-workspace") || norm.includes("/mobile-life-workspace/") || norm.endsWith("/mobile-errand-tmp") || norm.includes("/mobile-errand-tmp/")) {
+          return "";
+        }
+        const entry = pool?.resolveEntry({ workspaceDir: cleanWs });
         const k = entry?.loader?.getKernel?.();
         const bound = Boolean(k?.getOrchestrator?.()?.snapshot?.().hostAttached);
         let isWb = false;
-        if (!bound && typeof targetWs === "string" && targetWs.trim()) {
-          try { isWb = statSync(join(targetWs.trim(), ".workbench")).isDirectory(); } catch { isWb = false; }
+        if (!bound) {
+          try { isWb = statSync(join(cleanWs, ".workbench")).isDirectory(); } catch { isWb = false; }
         }
         if (!bound && !isWb) return "";
         const coordRole = k?.getChassis?.()?.getRoles?.().find((r) => r.id === "coordinator");
@@ -703,7 +725,7 @@ export function apply(ctx, config = {}) {
     });
     ctx.inject(["llm"], (scoped) => { if (scoped?.llm) hostBridge.syncHostLlmAdapters(primaryLoader.getKernel(), scoped.llm); });
     ctx.inject(["sessionController"], (scoped) => {
-      const rt = createDshSessionRuntime(scoped?.sessionController, onBeforeSpawn);
+      const rt = createHostSessionRuntime(scoped?.sessionController);
       if (rt) { hostSessionRuntime = rt; pool.registerRuntimeOnAll(rt); }
       recoverHandoffIfAny();
     });

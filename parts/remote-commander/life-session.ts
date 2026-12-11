@@ -1,11 +1,14 @@
-/** Dedicated clean life-session isolation for mobile companion chats (zero .workbench/ contamination). */
+/** Single persistent life-session isolation for mobile companion chats (zero .workbench/ contamination). */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { grantUserApprovedOnce } from "../../core/remote-approval.ts";
 import type { RouterDeps } from "./auth.ts";
-import { clipText } from "./formatter.ts";
 import { toCommandResultFromOutcome } from "./reply-tracker.ts";
 import { formatStructuredRemotePrompt } from "./structured.ts";
 import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
+
+export const LIFE_SESSION_TITLE = "📱 ShellMind 随身大脑";
+export const TOPIC_SWITCH_PREFIX = "[📱 手机切换了新对话，请独立回答以下新问题，无需延续上方旧话题]\n\n";
 
 export interface LifeSessionResolution {
   ok: boolean;
@@ -16,14 +19,37 @@ export interface LifeSessionResolution {
 }
 
 const inflightSpawns = new Map<string, Promise<LifeSessionResolution>>();
+const warmedSessions = new Set<string>();
+
+export function stripLifeDraftBoilerplate(raw: string): string {
+  if (typeof raw !== "string") return "";
+  let text = raw.replace(/^\uFEFF/, "").trim();
+  if (!text) return "";
+  text = text
+    .replace(/\[前序参考草稿（供主脑审视甄别）\]\s*/g, "")
+    .replace(/\[端侧参考草稿\]\s*/g, "")
+    .replace(/【端侧参考草稿】\s*/g, "")
+    .replace(/（仅作参考，请主脑核实后回答）\s*/g, "");
+  const filtered = text
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return true;
+      if (/^\[?(?:前序状态|端侧状态|错误状态|status|errorCode)[:：\s]/i.test(trimmed)) return false;
+      if (/^(?:⚠️|❌)\s*(?:端侧|前序|L1).*(?:失败|超时|未连上|不可用|错误)/i.test(trimmed)) return false;
+      return true;
+    })
+    .join("\n")
+    .trim();
+  return filtered;
+}
 
 export async function resolveOrCreateLifeSession(
-  mobileSessionId: string | undefined,
-  mobileSessionTitle: string | undefined,
+  _mobileSessionId: string | undefined,
+  _mobileSessionTitle: string | undefined,
   deps: RouterDeps,
 ): Promise<LifeSessionResolution> {
-  const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
-  const dedupeKey = `${deps.store.filePath}::${key}`;
+  const dedupeKey = `${deps.store.filePath}::default`;
   const existing = inflightSpawns.get(dedupeKey);
   if (existing) return existing;
 
@@ -36,11 +62,22 @@ export async function resolveOrCreateLifeSession(
       return { ok: false, error: "当前电脑端会话引擎尚未就绪，请先打开或登录 DeepSeek 客户端。" };
     }
 
-    const cachedSid = deps.store.getLifeSessionId(key);
+    const cachedSid = deps.store.getLifeSessionId("default");
     if (cachedSid) {
       if (typeof rt.getState === "function") {
-        const st = await rt.getState(cachedSid).catch(() => null);
-        if (st && (st.active || st.cursor >= 0)) {
+        let stateCheckError = false;
+        let st: Awaited<ReturnType<NonNullable<typeof rt.getState>>> | undefined;
+        try {
+          st = await rt.getState(cachedSid);
+        } catch {
+          stateCheckError = true;
+        }
+        const isExplicitlyNotFound =
+          !stateCheckError &&
+          (st === null ||
+            st?.notFound === true ||
+            (st !== undefined && !st.active && st.cursor < 0 && !st.transientError));
+        if (!isExplicitlyNotFound) {
           return { ok: true, sessionId: cachedSid, reused: true, lifeWorkspaceDir };
         }
       } else {
@@ -48,13 +85,16 @@ export async function resolveOrCreateLifeSession(
       }
     }
 
-    const cleanTitle = typeof mobileSessionTitle === "string" ? mobileSessionTitle.trim() : "";
-    const title = cleanTitle ? `📱 ShellMind · ${clipText(cleanTitle, 24)}` : "📱 ShellMind 随身大脑";
+    const hasCompanionBrain = Boolean(deps.chassis.getRoles?.().some((r) => r.id === "companion.brain"));
     try {
-      const spawned = await rt.spawn({ roleId: "", cwd: lifeWorkspaceDir, title });
+      const spawned = await rt.spawn({
+        roleId: hasCompanionBrain ? "companion.brain" : "",
+        cwd: lifeWorkspaceDir,
+        title: LIFE_SESSION_TITLE,
+      });
       const newSid = typeof spawned?.sessionId === "string" ? spawned.sessionId.trim() : "";
       if (!newSid) return { ok: false, error: "创建随身大脑会话未返回有效的 sessionId" };
-      deps.store.setLifeSessionId(key, newSid);
+      deps.store.setLifeSessionId("default", newSid);
       return { ok: true, sessionId: newSid, reused: false, lifeWorkspaceDir };
     } catch (err) {
       return {
@@ -74,9 +114,17 @@ function hasExplicitStructuredFacts(input: RemoteCommandInput): boolean {
   return Boolean(
     input.facts !== undefined ||
     (Array.isArray(input.ownerQuotes) && input.ownerQuotes.some((q) => String(q ?? "").trim().length > 0)) ||
-    (typeof input.l1Draft === "string" && input.l1Draft.trim().length > 0) ||
+    (typeof input.l1Draft === "string" && stripLifeDraftBoilerplate(input.l1Draft).length > 0) ||
     (typeof input.taskId === "string" && input.taskId.trim().length > 0),
   );
+}
+
+function buildCompanionHeader(input: RemoteCommandInput): string {
+  if (input.skipMobileTools === true || input.resumeAfterHandoff === true) {
+    return "[ShellMind 随身主脑 · 仅推理总结] 请直接基于已有上下文推理回答，不要再调用 wb_mobile 手机工具。";
+  }
+  const flashHint = input.preferFallbackFlash === true ? ", preferFallbackFlash: true" : "";
+  return `[ShellMind 随身主脑] 直接处理推理与总结；任何手机 App 搜索/比价/订票/多步 UI 操作，严禁自行遍历 UI 树，请单次调用 wb_mobile({ op: "delegate_errand", goal, app${flashHint} }) 委派外勤轻骑执行并汇总摘要。`;
 }
 
 export async function dispatchLifePrompt(
@@ -102,9 +150,39 @@ export async function dispatchLifePrompt(
       reply: "当前电脑端会话引擎尚未就绪。",
     };
   }
-  const cleanPrompt = hasExplicitStructuredFacts(input)
-    ? formatStructuredRemotePrompt(input)
-    : input.text.trim();
+
+  const prevMobileSid = deps.store.getLastLifeMobileSessionId?.() || "";
+  const switchedTopic = Boolean(life.reused && prevMobileSid && prevMobileSid !== opts.mobileSessionId);
+  deps.store.setLastLifeMobileSessionId?.(opts.mobileSessionId);
+
+  if (input.userApprovedOnce === true) {
+    grantUserApprovedOnce(life.sessionId, 1);
+  }
+
+  const cleanedDraft = typeof input.l1Draft === "string" ? stripLifeDraftBoilerplate(input.l1Draft) : undefined;
+  const cleanedText = stripLifeDraftBoilerplate(input.text);
+  const cleanedInput: RemoteCommandInput = {
+    ...input,
+    text: cleanedText || input.text.trim(),
+    ...(cleanedDraft !== undefined ? { l1Draft: cleanedDraft || undefined } : {}),
+  };
+
+  const body = hasExplicitStructuredFacts(cleanedInput)
+    ? formatStructuredRemotePrompt(cleanedInput)
+    : cleanedInput.text.trim();
+
+  const needsHeader =
+    !life.reused ||
+    !warmedSessions.has(life.sessionId) ||
+    switchedTopic ||
+    input.skipMobileTools === true ||
+    input.resumeAfterHandoff === true ||
+    input.preferFallbackFlash === true;
+  warmedSessions.add(life.sessionId);
+
+  const prefix = `${switchedTopic ? TOPIC_SWITCH_PREFIX : ""}${needsHeader ? `${buildCompanionHeader(input)}\n\n` : ""}`;
+  const cleanPrompt = `${prefix}${body}`.trim();
+
   if (deps.replyTracker) {
     const out = await deps.replyTracker.dispatchAndWait({
       requestId: opts.requestId,
@@ -115,6 +193,9 @@ export async function dispatchLifePrompt(
       rt,
       chassis: deps.chassis,
       prompt: cleanPrompt,
+      preferFallbackFlash: input.preferFallbackFlash === true,
+      skipMobileTools: input.skipMobileTools === true,
+      resumeAfterHandoff: input.resumeAfterHandoff === true,
     });
     return toCommandResultFromOutcome(out, {
       requestId: opts.requestId,

@@ -1,5 +1,7 @@
 /** Turn completion tracker + inline / pull / push reply delivery for remote commands. */
 import type { AgentRuntimeDriver, WorkbenchChassis } from "../../core/contracts.ts";
+import { getLatestApprovalForSession, registerActiveMobileTurn } from "../../core/remote-approval.ts";
+import { buildCommandResultFromOutcome, classifyRemoteFailure } from "./failure-classify.ts";
 import { clipText } from "./formatter.ts";
 import type { RemoteCommandResult, RemoteReplyRecord } from "./types.ts";
 
@@ -20,6 +22,9 @@ export interface TrackTurnParams {
   rt: AgentRuntimeDriver;
   chassis: WorkbenchChassis;
   prompt?: string;
+  preferFallbackFlash?: boolean;
+  skipMobileTools?: boolean;
+  resumeAfterHandoff?: boolean;
   sendFn?: () => Promise<{ accepted?: boolean; ok?: boolean; reply?: string; error?: string }>;
 }
 
@@ -67,6 +72,22 @@ export class RemoteReplyTracker {
     this.prune();
     const hit = this.entries.get(clean);
     return hit ? { ...hit.record } : undefined;
+  }
+
+  updateProgress(
+    requestId: string,
+    patch: { progressText?: string; backgroundAppActive?: boolean; appName?: string },
+  ): void {
+    const clean = requestId.trim();
+    if (!clean) return;
+    const hit = this.entries.get(clean);
+    if (!hit || hit.record.status !== "pending") return;
+    this.save({
+      ...hit.record,
+      ...(patch.progressText !== undefined ? { progressText: patch.progressText } : {}),
+      ...(patch.backgroundAppActive !== undefined ? { backgroundAppActive: patch.backgroundAppActive } : {}),
+      ...(patch.appName !== undefined ? { appName: patch.appName } : {}),
+    });
   }
 
   list(filter: { mobileSessionId?: string; since?: string } = {}): RemoteReplyRecord[] {
@@ -122,15 +143,27 @@ export class RemoteReplyTracker {
       }
     }
 
+    const unregisterTurn = registerActiveMobileTurn({
+      requestId,
+      mobileSessionId,
+      dshSessionId,
+      preferFallbackFlash: params.preferFallbackFlash,
+      skipMobileTools: params.skipMobileTools,
+      resumeAfterHandoff: params.resumeAfterHandoff,
+      startedAt: createdAt,
+    });
+
     let sendRes: { accepted?: boolean; ok?: boolean; reply?: string; error?: string };
     try {
       sendRes = params.sendFn
         ? await params.sendFn()
         : await rt.send(dshSessionId, params.prompt ?? "", "queue");
     } catch (err) {
+      unregisterTurn();
       return { ok: false, pending: false, error: err instanceof Error ? err.message : String(err) };
     }
     if (sendRes?.accepted === false || sendRes?.ok === false) {
+      unregisterTurn();
       return { ok: false, pending: false, error: sendRes.error || sendRes.reply || "会话暂忙，消息未被接收" };
     }
 
@@ -143,6 +176,7 @@ export class RemoteReplyTracker {
     };
 
     if (typeof rt.waitForReply !== "function") {
+      unregisterTurn();
       const immediate = typeof sendRes?.reply === "string" ? sendRes.reply.trim() : "";
       if (immediate) {
         const rec = this.finalize(chassis, {
@@ -162,12 +196,26 @@ export class RemoteReplyTracker {
     const signal = chassis.signal ?? new AbortController().signal;
     const completionPromise = (async (): Promise<RemoteReplyRecord | undefined> => {
       const deadline = Date.now() + this.totalTimeoutMs;
-      const failWith = (msg: string) =>
+      const latestProgress = () => {
+        const cur = this.entries.get(requestId)?.record;
+        return {
+          ...(cur?.progressText ? { progressText: cur.progressText } : {}),
+          ...(cur?.backgroundAppActive !== undefined ? { backgroundAppActive: cur.backgroundAppActive } : {}),
+          ...(cur?.appName ? { appName: cur.appName } : {}),
+        };
+      };
+      const failClassified = (info: ReturnType<typeof classifyRemoteFailure>) =>
         this.finalize(chassis, {
           ...baseRecord,
+          ...latestProgress(),
           ok: false,
           status: "error",
-          reply: msg,
+          reply: info.humanReason,
+          failureKind: info.failureKind,
+          stepReached: info.stepReached,
+          humanReason: info.humanReason,
+          ...(info.handoffPackage ? { handoffPackage: info.handoffPackage } : {}),
+          ...(info.approvalId ? { approvalId: info.approvalId } : {}),
           completedAt: new Date().toISOString(),
         });
 
@@ -176,7 +224,7 @@ export class RemoteReplyTracker {
         while (!signal.aborted) {
           const remaining = deadline - Date.now();
           if (remaining <= 0) {
-            return failWith("电脑端思考超时（超过 5 分钟未收到回复），请在电脑窗口查看。");
+            return failClassified({ failureKind: "tool_timeout", stepReached: "wait", humanReason: "电脑端思考超时（超过 5 分钟未收到回复），请在电脑窗口查看。" });
           }
           const prevCursor = cursor;
           const sliceMs = Math.min(this.sliceTimeoutMs, remaining);
@@ -192,9 +240,21 @@ export class RemoteReplyTracker {
           }
           if (waited.reason === "idle") {
             const text = typeof waited.reply === "string" ? waited.reply.trim() : "";
+            if (waited.lastToolError || waited.interrupted) {
+              return failClassified(classifyRemoteFailure({
+                reason: waited.reason,
+                lastToolError: waited.lastToolError,
+                interrupted: waited.interrupted,
+                reply: text,
+                stepSummaries: waited.stepSummaries,
+                dshSessionId,
+                pendingInput: waited.pendingInput,
+              }));
+            }
             if (text) {
               return this.finalize(chassis, {
                 ...baseRecord,
+                ...latestProgress(),
                 ok: true,
                 status: "done",
                 reply: text,
@@ -209,23 +269,40 @@ export class RemoteReplyTracker {
               emptyIdleGraceUsed = true;
               continue;
             }
-            return failWith("电脑端已完成处理，但未返回文本内容。");
+            return failClassified(classifyRemoteFailure({ reason: waited.reason, dshSessionId, stepSummaries: waited.stepSummaries }));
           }
           if (waited.reason === "input-required") {
+            const pendingApr = getLatestApprovalForSession(dshSessionId);
             return this.finalize(chassis, {
               ...baseRecord,
+              ...latestProgress(),
               ok: true,
               status: "input_required",
               reply: INPUT_REQUIRED_REPLY_TEXT,
+              failureKind: "approval_required",
+              humanReason: INPUT_REQUIRED_REPLY_TEXT,
+              ...(pendingApr ? { approvalId: pendingApr.approvalId } : {}),
               completedAt: new Date().toISOString(),
             });
           }
           if (waited.reason === "timeout") continue;
-          return failWith(`电脑端对话已中断（${waited.reason || "unknown"}）。`);
+          return failClassified(classifyRemoteFailure({
+            reason: waited.reason,
+            interrupted: waited.interrupted || waited.reason === "aborted" || waited.reason === "cancelled",
+            lastToolError: waited.lastToolError,
+            stepSummaries: waited.stepSummaries,
+            dshSessionId,
+          }));
         }
       } catch (err) {
         if (signal.aborted) return undefined;
-        return failWith(`电脑端处理失败：${err instanceof Error ? err.message : String(err)}`);
+        return failClassified(classifyRemoteFailure({
+          reason: "error",
+          lastToolError: err instanceof Error ? err.message : String(err),
+          dshSessionId,
+        }));
+      } finally {
+        unregisterTurn();
       }
       return undefined;
     })();
@@ -266,36 +343,5 @@ export function toCommandResultFromOutcome(
     fallbackReply?: string;
   },
 ): RemoteCommandResult {
-  const mode = opts.sessionScope === "life" ? "life" : "coordinator";
-  const action = opts.sessionScope === "life" ? "life_chat" : "wish";
-  const tierField = opts.effectiveTier ? { effectiveTier: opts.effectiveTier } : {};
-  if (!out.ok && !out.record) {
-    return {
-      ok: false, contractVersion: 2, mode: "unhandled", action, ...tierField,
-      requestId: opts.requestId, sessionId: opts.sessionId, sessionScope: opts.sessionScope,
-      reply: out.error || "发送失败",
-    };
-  }
-  if (out.pending) {
-    return {
-      ok: true, contractVersion: 2, mode, action, ...tierField,
-      pending: true, requestId: opts.requestId, sessionId: opts.sessionId, sessionScope: opts.sessionScope,
-      reply: out.reply || PENDING_REPLY_TEXT,
-    };
-  }
-  if (out.record) {
-    return {
-      ok: out.record.status !== "error", contractVersion: 2,
-      mode: out.record.status === "error" ? "unhandled" : mode,
-      action, ...tierField, pending: false,
-      requestId: opts.requestId, sessionId: opts.sessionId, sessionScope: opts.sessionScope,
-      reply: out.record.reply,
-      ...(out.record.model ? { model: out.record.model } : {}),
-    };
-  }
-  return {
-    ok: true, contractVersion: 2, mode, action, ...tierField,
-    pending: false, requestId: opts.requestId, sessionId: opts.sessionId, sessionScope: opts.sessionScope,
-    reply: opts.fallbackReply || "💬 已发送。",
-  };
+  return buildCommandResultFromOutcome(out, { ...opts, pendingReplyText: PENDING_REPLY_TEXT });
 }

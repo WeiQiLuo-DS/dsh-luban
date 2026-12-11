@@ -2,7 +2,7 @@
  * DSH home/config persistence, manifest tool loading, and native sessionController adapter.
  */
 import { randomUUID, createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -198,9 +198,138 @@ function extractAssistantReplyFromRecords(records) {
   return { reply: "", model: undefined, provider: undefined };
 }
 
+function extractEventErrorText(ev) {
+  if (!ev || typeof ev !== "object") return "";
+  const data = ev.data && typeof ev.data === "object" ? ev.data : ev;
+  const err = data.error ?? ev.error;
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err && typeof err === "object" && typeof err.message === "string" && err.message.trim()) return err.message.trim();
+  const msg = data.message ?? ev.message;
+  const content = msg && typeof msg === "object" ? msg.content : data.content ?? ev.content;
+  if (typeof content === "string" && content.trim()) return content.trim();
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : ""))
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (joined) return joined;
+  }
+  return typeof data.reason === "string" && data.reason.trim() ? data.reason.trim() : "";
+}
+
+function inspectTurnEvents(rawRecords, extraRecords, afterSeq, waitReason) {
+  const hasExtra = Array.isArray(extraRecords) && extraRecords.length > 0;
+  const combined = [];
+  const seenSeqs = new Set();
+  for (const rec of [...(Array.isArray(extraRecords) ? extraRecords : []), ...(Array.isArray(rawRecords) ? rawRecords : [])]) {
+    if (!rec || typeof rec !== "object") continue;
+    const ev = rec.event && typeof rec.event === "object" ? rec.event : rec;
+    const seq = typeof ev?.seq === "number" ? ev.seq : (typeof rec?.seq === "number" ? rec.seq : null);
+    if (seq !== null) {
+      if (typeof afterSeq === "number" && seq <= afterSeq) continue;
+      if (seenSeqs.has(seq)) continue;
+      seenSeqs.add(seq);
+    }
+    combined.push({ rec, ev, seq, idx: combined.length });
+  }
+  combined.sort((a, b) => {
+    if (a.seq !== null && b.seq !== null && a.seq !== b.seq) return a.seq - b.seq;
+    return a.idx - b.idx;
+  });
+
+  let latestAssistantTextOrder = -1;
+  let lastToolErrorOrder = -1;
+  let lastToolError = "";
+  let interrupted = waitReason === "aborted" || waitReason === "cancelled" || waitReason === "interrupted";
+  const stepSummaries = [];
+
+  for (let i = 0; i < combined.length; i += 1) {
+    const { rec, ev, seq } = combined[i];
+    const order = seq !== null ? seq : i;
+    const evType = ev.type ?? rec.type ?? "";
+    const msg = ev.data?.message ?? ev.message ?? rec.data?.message ?? (evType === "assistant/message" ? ev.data : undefined);
+
+    if (evType === "assistant/message" || msg?.role === "assistant") {
+      const hasText = Array.isArray(msg?.content)
+        ? msg.content.some((b) => b && typeof b === "object" && b.type === "text" && typeof b.text === "string" && b.text.trim().length > 0)
+        : (typeof msg?.content === "string" && msg.content.trim().length > 0) || (typeof msg?.text === "string" && msg.text.trim().length > 0);
+      if (hasText) latestAssistantTextOrder = order;
+      if (hasExtra && Array.isArray(msg?.content)) {
+        for (const b of msg.content) {
+          if (b && typeof b === "object" && (b.type === "tool-call" || b.type === "tool_use") && typeof b.name === "string") {
+            stepSummaries.push(`call:${b.name}`);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (evType === "tool/call" || evType === "tool_call") {
+      const toolName = String(ev.data?.toolName ?? ev.data?.name ?? ev.toolName ?? ev.name ?? "tool");
+      if (hasExtra) stepSummaries.push(`call:${toolName}`);
+      continue;
+    }
+
+    if (evType === "tool/result" || evType === "tool_result" || evType === "tool/error" || evType === "tool_error") {
+      const data = ev.data && typeof ev.data === "object" ? ev.data : ev;
+      const toolName = String(data.toolName ?? data.message?.name ?? ev.toolName ?? ev.name ?? "");
+      const isErr = Boolean(
+        evType === "tool/error" ||
+        evType === "tool_error" ||
+        data.error !== undefined ||
+        data.message?.isError === true ||
+        ev.isError === true ||
+        ev.error !== undefined ||
+        data.ok === false ||
+        ev.ok === false,
+      );
+      if (isErr) {
+        const errText = extractEventErrorText(ev) || "工具调用失败";
+        lastToolError = toolName ? `${toolName}: ${errText}` : errText;
+        lastToolErrorOrder = order;
+        stepSummaries.push(`error:${toolName || "tool"}:${lastToolError.slice(0, 80)}`);
+      } else if (hasExtra && toolName) {
+        stepSummaries.push(`ok:${toolName}`);
+      }
+      continue;
+    }
+
+    if (
+      evType === "turn/interrupted" ||
+      evType === "turn/cancelled" ||
+      evType === "agent/interrupted" ||
+      (evType === "turn/end" && (ev.data?.interrupted === true || ["interrupted", "cancelled", "aborted"].includes(String(ev.data?.reason ?? ""))))
+    ) {
+      interrupted = true;
+    }
+  }
+
+  const unresolvedToolError = lastToolError && lastToolErrorOrder > latestAssistantTextOrder ? lastToolError : "";
+  return {
+    lastToolError: unresolvedToolError,
+    interrupted,
+    stepSummaries: stepSummaries.slice(-10),
+  };
+}
+
+function isExplicitNotFoundError(err) {
+  if (!err || typeof err !== "object") return false;
+  const code = String(err.code ?? "").trim();
+  const name = String(err.name ?? "").trim();
+  const msg = String(err.message ?? "");
+  return (
+    code === "session/not-found" ||
+    code === "SESSION_QUERY_SESSION_NOT_FOUND" ||
+    name === "ApiSessionNotFound" ||
+    /session\/not-found|SESSION_QUERY_SESSION_NOT_FOUND|not found/i.test(msg)
+  );
+}
+
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
-export function createDshSessionRuntime(sc, onBeforeCreate) {
+export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) {
   if (!sc || typeof sc.create !== "function") return null;
+  const readSurfaceEvents = typeof sc.events === "function" ? sc.events.bind(sc) : typeof sc.page === "function" ? sc.page.bind(sc) : null;
   return {
     id: "dsh.session",
     name: "DSH 原生会话",
@@ -271,8 +400,11 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
           queue: Array.isArray(st.queue) ? st.queue : [],
           pendingInput: st.pendingInput ?? null,
         };
-      } catch {
-        return null;
+      } catch (err) {
+        if (isExplicitNotFoundError(err)) {
+          return { cursor: -1, active: false, running: false, queue: [], pendingInput: null, notFound: true };
+        }
+        return { cursor: -1, active: true, running: false, queue: [], pendingInput: null, transientError: true };
       }
     },
     async waitForReply(sessionId, opts = {}) {
@@ -291,15 +423,74 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
       const rawRecords = Array.isArray(out?.output?.records) ? out.output.records : out?.records;
       const extracted = extractAssistantReplyFromRecords(rawRecords);
       const rawCursor = out?.state?.cursor ?? out?.cursor;
+      const cursor = typeof rawCursor === "number" ? rawCursor : (typeof opts.afterSeq === "number" ? opts.afterSeq : -1);
+      const reason = typeof out?.reason === "string" ? out.reason : "unknown";
+      let extraRecords = null;
+      if (readSurfaceEvents && cursor > (typeof opts.afterSeq === "number" ? opts.afterSeq : -1)) {
+        try {
+          const evPage = await readSurfaceEvents({ sessionId, throughSeq: cursor, maxMessages: 50 }, opts.signal);
+          extraRecords = Array.isArray(evPage?.records) ? evPage.records : null;
+        } catch { extraRecords = null; }
+      }
+      const inspected = inspectTurnEvents(rawRecords, extraRecords, opts.afterSeq, reason);
       const pendingInput = out?.state?.pendingInput ?? out?.pendingInput ?? null;
       return {
-        reason: typeof out?.reason === "string" ? out.reason : "unknown",
-        cursor: typeof rawCursor === "number" ? rawCursor : (typeof opts.afterSeq === "number" ? opts.afterSeq : -1),
+        reason,
+        cursor,
         reply: extracted.reply,
         model: extracted.model,
         provider: extracted.provider,
         pendingInput,
+        ...(inspected.lastToolError ? { lastToolError: inspected.lastToolError } : {}),
+        ...(inspected.interrupted ? { interrupted: true } : {}),
+        ...(inspected.stepSummaries.length > 0 ? { stepSummaries: inspected.stepSummaries } : {}),
       };
+    },
+    async renameSession(sessionId, title) {
+      const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+      const cleanTitle = typeof title === "string" ? title.trim() : "";
+      if (!sid || !cleanTitle) return { ok: false, error: "sessionId and title are required" };
+      if (typeof sc.rename !== "function") return { ok: false, error: "DSH sessionController.rename is unavailable" };
+      try {
+        const res = await sc.rename({ sessionId: sid, title: cleanTitle });
+        return { ok: true, title: res?.title ?? cleanTitle };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    async deleteSession(sessionId) {
+      const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+      if (!sid || /[\\/]/.test(sid) || sid.includes("..")) {
+        return { ok: false, error: "invalid sessionId" };
+      }
+      if (typeof sc.cancel === "function") await sc.cancel({ sessionId: sid }).catch(() => {});
+      if (typeof sc.delete === "function") await sc.delete({ sessionId: sid }).catch(() => {});
+      else if (typeof sc.remove === "function") await sc.remove({ sessionId: sid }).catch(() => {});
+      else if (typeof sc.archive === "function") await sc.archive({ sessionId: sid }).catch(() => {});
+      const wc = typeof extraServices?.getWorkspaceController === "function"
+        ? extraServices.getWorkspaceController()
+        : extraServices?.workspaceController;
+      if (wc && typeof wc.archiveSession === "function") {
+        await wc.archiveSession({ sessionId: sid, stopActivity: true }).catch(() => {});
+      }
+      let removedDirs = 0;
+      const dshRoot = typeof extraServices?.dshRoot === "string" && extraServices.dshRoot.trim()
+        ? extraServices.dshRoot.trim()
+        : resolveDshRoot();
+      const sessionsRoot = join(dshRoot, "sessions");
+      if (existsSync(sessionsRoot)) {
+        try {
+          for (const proj of readdirSync(sessionsRoot, { withFileTypes: true })) {
+            if (!proj.isDirectory()) continue;
+            const candidate = join(sessionsRoot, proj.name, sid);
+            if (existsSync(candidate)) {
+              rmSync(candidate, { recursive: true, force: true });
+              removedDirs += 1;
+            }
+          }
+        } catch { /* best-effort */ }
+      }
+      return { ok: true, removedDirs };
     },
     async stop(sessionId) {
       if (typeof sc.cancel === "function") await sc.cancel({ sessionId }).catch(() => {});

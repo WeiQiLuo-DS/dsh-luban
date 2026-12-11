@@ -34,6 +34,7 @@ import { hostReloaderPart } from "../parts/host-reloader/index.ts";
 import { remoteCommanderPart } from "../parts/remote-commander/index.ts";
 import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
+import { setMobileApprovalEmitter } from "./remote-approval.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 import { SessionActivityTracker, type SessionBindingLike } from "./session-activity.ts";
 
@@ -93,6 +94,8 @@ const BRIDGE_EVENTS = [
   "remote.updated",
   "remote.notify",
   "remote.reply",
+  "remote.progress",
+  "remote.approval",
   "mobile.updated",
   "coordinator.reincarnated",
 ];
@@ -169,6 +172,9 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     parts: parts ?? ALL_PARTS,
   });
   const chassis = kernel.getChassis();
+  setMobileApprovalEmitter((payload) => {
+    try { chassis.emit("remote.approval", payload); } catch { /* ignore */ }
+  });
 
   // Apply optional per-role model overrides configured by the human in Settings
   const roleModels = config.roleModels;
