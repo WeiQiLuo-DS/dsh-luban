@@ -68,6 +68,8 @@ export function createBuiltinSessionDriver(host?: AgentRuntimeDriver): AgentRunt
       }
       return host.send(sessionId, content, mode);
     },
+    ...(host?.getState ? { getState: (sessionId) => host.getState!(sessionId) } : {}),
+    ...(host?.waitForReply ? { waitForReply: (sessionId, opts) => host.waitForReply!(sessionId, opts) } : {}),
     subscribe(sessionId, onEvent) {
       return host?.subscribe ? host.subscribe(sessionId, onEvent) : () => {};
     },

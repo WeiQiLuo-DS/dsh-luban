@@ -92,6 +92,7 @@ const BRIDGE_EVENTS = [
   "reload.recovered",
   "remote.updated",
   "remote.notify",
+  "remote.reply",
   "mobile.updated",
   "coordinator.reincarnated",
 ];

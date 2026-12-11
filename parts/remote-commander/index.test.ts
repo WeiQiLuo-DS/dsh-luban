@@ -1135,3 +1135,279 @@ describe("remote-commander · lazy companion mount, /remote/skill.md, /remote/mc
     }
   });
 });
+
+describe("remote-commander · isolated life session, verb priority & reply tracker", () => {
+  it("routes contextMode:life to isolated mobile-life-workspace without touching coordinator, prioritizes verbs, and delivers inline + pull + push replies", async () => {
+    const workspaceDir = makeTemp("wb-life-ws-");
+    const homeDir = makeTemp("wb-life-home-");
+    mkdirSync(join(workspaceDir, ".workbench"), { recursive: true });
+    writeFileSync(join(workspaceDir, ".workbench", "sessions.json"), JSON.stringify({ hostSessionId: "coord-eng-1" }), "utf8");
+
+    const spawned: Array<{ roleId: string; title: string; cwd: string }> = [];
+    const sent: Array<{ sid: string; content: string }> = [];
+    const aliveSessions = new Set<string>();
+    const waitMode = new Map<string, "fast" | "slow" | "input">();
+    let seqCounter = 10;
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        sessionRuntime: {
+          id: "mock-dsh",
+          name: "Mock DSH",
+          isAvailable: () => true,
+          spawn: async (opts: { roleId: string; title: string; cwd: string }) => {
+            const sid = `life-${spawned.length + 1}`;
+            spawned.push(opts);
+            aliveSessions.add(sid);
+            return { sessionId: sid, driverId: "mock-dsh", roleId: opts.roleId };
+          },
+          send: async (sid: string, content: string) => {
+            sent.push({ sid, content });
+            return { accepted: true };
+          },
+          getState: async (sid: string) => {
+            if (!aliveSessions.has(sid)) return null;
+            return { cursor: seqCounter, active: true, running: false, queue: [], pendingInput: null };
+          },
+          waitForReply: async (sid: string, opts?: { afterSeq?: number }) => {
+            const mode = waitMode.get(sid) ?? "fast";
+            if (mode === "slow") {
+              await new Promise((r) => setTimeout(r, 80));
+              seqCounter += 2;
+              return {
+                reason: "idle",
+                cursor: seqCounter,
+                reply: "异步深度回答：**已完成总结**",
+                model: "deepseek-reasoner",
+                provider: "deepseek",
+                pendingInput: null,
+              };
+            }
+            if (mode === "input") {
+              seqCounter += 1;
+              return { reason: "input-required", cursor: seqCounter, reply: "", pendingInput: { tool: "write" } };
+            }
+            seqCounter += 2;
+            return {
+              reason: "idle",
+              cursor: (opts?.afterSeq ?? 0) + 2,
+              reply: "明天北京晴，12~22°C。",
+              model: "deepseek-chat",
+              provider: "deepseek",
+              pendingInput: null,
+            };
+          },
+          stop: async () => {},
+        },
+      },
+    });
+    const chassis = kernel.getChassis();
+    const routes = chassis.getRoutes?.() ?? [];
+    const emittedReplies: Array<Record<string, unknown>> = [];
+    chassis.on("remote.reply", (rec) => {
+      emittedReplies.push(rec as Record<string, unknown>);
+    });
+
+    try {
+      // 1. Explicit workbench verb wins even when tier !== "auto" and channel === "shellmind"
+      const verbRes = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { channel: "shellmind", contextMode: "life", tier: "l1_web", text: "进度" },
+      });
+      expect(verbRes.status).toBe(200);
+      expect(verbRes.json.mode).toBe("local");
+      expect(verbRes.json.action).toBe("status");
+      expect(spawned).toHaveLength(0);
+
+      // 2. contextMode: "life" spawns isolated session in mobile-life-workspace (NO .workbench/) and returns inline reply
+      const lifeFast = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          contextMode: "life",
+          requestId: "req-fast-1",
+          mobileSessionId: "mob-chat-1",
+          mobileSessionTitle: "周末出行规划",
+          text: "明天北京天气如何",
+        },
+      });
+      expect(lifeFast.status).toBe(200);
+      expect(lifeFast.json).toMatchObject({
+        ok: true,
+        mode: "life",
+        pending: false,
+        requestId: "req-fast-1",
+        sessionId: "life-1",
+        sessionScope: "life",
+        reply: "明天北京晴，12~22°C。",
+        model: "deepseek-chat",
+      });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].roleId).toBe("");
+      expect(spawned[0].title).toBe("📱 ShellMind · 周末出行规划");
+      expect(spawned[0].cwd).toBe(join(homeDir, "mobile-life-workspace"));
+      expect(existsSync(join(homeDir, "mobile-life-workspace", ".workbench"))).toBe(false);
+      // Clean prompt without "[来自手机远程消息]" noise, never touched coordinator "coord-eng-1"
+      expect(sent).toEqual([{ sid: "life-1", content: "明天北京天气如何" }]);
+
+      // 3. Cached life session reused when alive; slow turn returns pending:true then emits remote.reply + pullable via GET /remote/replies
+      waitMode.set("life-1", "slow");
+      const lifeSlow = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          mobileSessionId: "mob-chat-1",
+          requestId: "req-slow-2",
+          waitMs: 15,
+          text: "帮我深度分析下周末路线",
+        },
+      });
+      expect(spawned).toHaveLength(1); // reused life-1
+      expect(lifeSlow.status).toBe(200);
+      expect(lifeSlow.json).toMatchObject({
+        ok: true,
+        pending: true,
+        requestId: "req-slow-2",
+        sessionId: "life-1",
+        sessionScope: "life",
+      });
+      expect(lifeSlow.json.reply).toContain("深度思考");
+
+      await new Promise((r) => setTimeout(r, 120));
+      expect(emittedReplies.some((r) => r.requestId === "req-slow-2" && r.status === "done")).toBe(true);
+
+      const repliesHandler = routes.find((r) => r.suffix === "/remote/replies")!;
+      const pullRec = makeRecorder();
+      await repliesHandler.handler({
+        req: { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } },
+        res: pullRec.res,
+        url: new URL("http://127.0.0.1:4321/api/workbench-v2/remote/replies?requestId=req-slow-2"),
+      });
+      const pullJson = JSON.parse(pullRec.out.body);
+      expect(pullRec.out.statusCode).toBe(200);
+      expect(pullJson).toMatchObject({
+        ok: true,
+        status: "done",
+        item: {
+          requestId: "req-slow-2",
+          mobileSessionId: "mob-chat-1",
+          dshSessionId: "life-1",
+          sessionScope: "life",
+          reply: "异步深度回答：**已完成总结**",
+          model: "deepseek-reasoner",
+        },
+      });
+
+      const listRec = makeRecorder();
+      await repliesHandler.handler({
+        req: { method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } },
+        res: listRec.res,
+        url: new URL("http://127.0.0.1:4321/api/workbench-v2/remote/replies?mobileSessionId=mob-chat-1"),
+      });
+      const listJson = JSON.parse(listRec.out.body);
+      expect(listJson.ok).toBe(true);
+      expect(listJson.items.map((x: { requestId: string }) => x.requestId)).toEqual(["req-fast-1", "req-slow-2"]);
+
+      // 4. Stale life session respawns cleanly when getState returns null; input-required emits pause message
+      aliveSessions.delete("life-1");
+      waitMode.set("life-2", "input");
+      const respawned = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          mobileSessionId: "mob-chat-1",
+          requestId: "req-input-3",
+          text: "需要确认的操作",
+        },
+      });
+      expect(spawned).toHaveLength(2);
+      expect(respawned.json.sessionId).toBe("life-2");
+      expect(respawned.json.reply).toContain("等待你的确认");
+      expect(emittedReplies.some((r) => r.requestId === "req-input-3" && r.status === "input_required")).toBe(true);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("retries once when waitForReply returns idle with empty reply and getState shows newer cursor", async () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), "wb-remote-race-ws-"));
+    const homeDir = mkdtempSync(join(tmpdir(), "wb-remote-race-home-"));
+    tempDirs.push(workspaceDir, homeDir);
+    let waitCall = 0;
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        sessionRuntime: {
+          id: "mock-dsh",
+          name: "Mock DSH",
+          isAvailable: () => true,
+          spawn: async () => ({ sessionId: "life-race-1", driverId: "mock-dsh", roleId: "" }),
+          send: async () => ({ accepted: true }),
+          getState: async () => ({
+            cursor: waitCall === 0 ? 4 : 18,
+            active: true,
+            running: false,
+            queue: [],
+            pendingInput: null,
+          }),
+          waitForReply: async (_sid: string, opts?: { afterSeq?: number }) => {
+            waitCall += 1;
+            if (waitCall === 1) {
+              return { reason: "idle", cursor: 14, reply: "", pendingInput: null };
+            }
+            return {
+              reason: "idle",
+              cursor: 18,
+              reply: "浙江省",
+              model: "gemini-4-neon-xhigh",
+              provider: "external-agy",
+              pendingInput: null,
+              afterSeqSeen: opts?.afterSeq,
+            };
+          },
+          stop: async () => {},
+        },
+      },
+    });
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
+    try {
+      const res = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          contextMode: "life",
+          requestId: "req-race-1",
+          mobileSessionId: "mob-race-1",
+          text: "杭州千岛湖在哪个省？",
+        },
+      });
+      expect(res.status).toBe(200);
+      expect(res.json).toMatchObject({
+        ok: true,
+        pending: false,
+        requestId: "req-race-1",
+        sessionId: "life-race-1",
+        sessionScope: "life",
+        reply: "浙江省",
+      });
+      expect(waitCall).toBe(2);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+});

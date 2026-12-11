@@ -1,8 +1,9 @@
 /** Access gates, JSON body parser, board snapshot reader, and public state builder. */
 import { basename, join } from "node:path";
-import type { WorkbenchChassis } from "../../core/contracts.ts";
+import type { AgentRuntimeDriver, WorkbenchChassis } from "../../core/contracts.ts";
 import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
+import type { RemoteReplyTracker } from "./reply-tracker.ts";
 import { isWorkspacePaused, maskToken, type RemoteConfigStore } from "./store.ts";
 import type { BoardStatusSnapshot, DshImLike, OpenQuestionSummary, RemotePublicState } from "./types.ts";
 
@@ -33,6 +34,8 @@ export interface RouterDeps {
   feishuIntake: FeishuIntakeManager;
   getDshIm: () => DshImLike | null | undefined;
   getCoordinatorSessionId: () => string;
+  getRuntime?: () => AgentRuntimeDriver | undefined;
+  replyTracker?: RemoteReplyTracker;
   sendToCoordinator: (sessionId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
   spawnCoordinator?: (opts?: {
     reason?: string;

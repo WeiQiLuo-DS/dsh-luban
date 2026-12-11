@@ -5,13 +5,14 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { PartDefinition, PartEnv, ToolParamSpec, WorkbenchChassis } from "../../core/contracts.ts";
+import type { AgentRuntimeDriver, PartDefinition, PartEnv, ToolParamSpec, WorkbenchChassis } from "../../core/contracts.ts";
 import { bindChatToSession, discoverImChannels, RemoteDispatcher } from "./delivery.ts";
 import { ensureCompanionMounted, registerLazyMobilePrefix } from "./companion-lazy.ts";
 import { bindMilestoneNotifications } from "./events.ts";
 import { FeishuIntakeManager } from "./feishu-intake.ts";
 import { formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
+import { RemoteReplyTracker } from "./reply-tracker.ts";
 import { buildPublicState, executeRemoteCommand, readBoardSnapshot, registerRemoteRoutes, type RouterDeps } from "./router.ts";
 import { registerSelfDescribeRoutes } from "./self-describe.ts";
 import { RemoteConfigStore, setWorkspacePaused } from "./store.ts";
@@ -22,6 +23,8 @@ export * from "./store.ts";
 export * from "./formatter.ts";
 export * from "./parser.ts";
 export * from "./reincarnate.ts";
+export * from "./life-session.ts";
+export * from "./reply-tracker.ts";
 export * from "./delivery.ts";
 export * from "./feishu-intake.ts";
 export * from "./events.ts";
@@ -82,6 +85,7 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/test",
     "route:/remote/bind",
     "route:/remote/command",
+    "route:/remote/replies",
     "route:/remote/token",
     "route:/remote/ui",
     "route:/remote/guide",
@@ -91,6 +95,7 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/mobile",
     "route:/remote/companion/install",
     "event:remote.notify",
+    "event:remote.reply",
   ],
   standalone: true,
   mount(chassis: WorkbenchChassis, env: PartEnv): void {
@@ -130,14 +135,19 @@ export const remoteCommanderPart: PartDefinition = {
       return "";
     };
 
+    const getRuntime = (): AgentRuntimeDriver | undefined => {
+      const direct = config.sessionRuntime as AgentRuntimeDriver | undefined;
+      if (direct && typeof direct.send === "function") return direct;
+      return [...(chassis.getRuntimes?.() ?? [])].find((d) => typeof d.send === "function");
+    };
+
     const sendToCoordinator = async (sessionId: string, message: string): Promise<{ ok: boolean; error?: string }> => {
       if (sessionId.startsWith("external:")) {
         chassis.timeline.append({ kind: "sync", topic: "remote-wish", actor: "human:remote", to: "@coordinator", summary: message });
         chassis.emit("agent.sync", { to: "@coordinator", topic: "remote-wish", summary: message, at: new Date().toISOString() });
         return { ok: true };
       }
-      const rt = (config.sessionRuntime as { send?: (sid: string, msg: string, mode?: string) => Promise<{ accepted?: boolean; reason?: string }> } | undefined)
-        ?? [...(chassis.getRuntimes?.() ?? [])].find((d) => typeof d.send === "function");
+      const rt = getRuntime();
       if (!rt || typeof rt.send !== "function") return { ok: false, error: "当前环境尚未就绪" };
       try {
         const res = (await rt.send(sessionId, message, "queue")) as { accepted?: boolean; reason?: string; reply?: string } | undefined;
@@ -153,6 +163,7 @@ export const remoteCommanderPart: PartDefinition = {
       fetchImpl: typeof config.remoteFetch === "function" ? (config.remoteFetch as typeof fetch) : undefined,
       onNotify: (ev) => chassis.emit("remote.notify", { event: "remote.notify", ...ev }),
     });
+    const replyTracker = new RemoteReplyTracker();
 
     const spawnCoordinator = typeof config.spawnCoordinator === "function"
       ? (opts?: { reason?: string; wake?: boolean; prompt?: string; title?: string }) =>
@@ -169,6 +180,8 @@ export const remoteCommanderPart: PartDefinition = {
       feishuIntake,
       getDshIm,
       getCoordinatorSessionId,
+      getRuntime,
+      replyTracker,
       sendToCoordinator,
       spawnCoordinator,
       getApiBase,

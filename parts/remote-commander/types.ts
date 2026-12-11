@@ -100,6 +100,7 @@ export interface RemoteConfig {
   feishuAllowedSenders?: string[];
   lanPort?: number;
   errandRoleId?: string;
+  lifeSessions?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -119,6 +120,10 @@ export interface RemoteCommandInput {
   text: string;
   workspaceDir?: string;
   idempotencyKey?: string;
+  requestId?: string;
+  mobileSessionId?: string;
+  mobileSessionTitle?: string;
+  waitMs?: number;
   contextMode?: "life" | "engineering";
   tier?: "auto" | "l1_web" | "errand_no_qa" | "l3_main";
   escalateToMainBrain?: boolean;
@@ -132,13 +137,34 @@ export interface RemoteCommandInput {
 
 export interface RemoteCommandResult {
   ok: boolean;
-  mode: "local" | "coordinator" | "errand" | "duplicate" | "unhandled";
+  mode: "local" | "coordinator" | "life" | "errand" | "duplicate" | "unhandled";
   reply: string;
   action?: string;
   contractVersion?: number;
   effectiveTier?: "l1_web" | "errand_no_qa" | "l3_main";
   ticketId?: string;
+  pending?: boolean;
+  requestId?: string;
+  sessionId?: string;
+  sessionScope?: "life" | "coordinator";
+  model?: string;
   data?: unknown;
+}
+
+export type RemoteReplyStatus = "pending" | "done" | "input_required" | "error";
+
+export interface RemoteReplyRecord {
+  ok: boolean;
+  status: RemoteReplyStatus;
+  requestId: string;
+  mobileSessionId: string;
+  dshSessionId: string;
+  sessionScope: "life" | "coordinator";
+  reply: string;
+  model?: string;
+  provider?: string;
+  createdAt: string;
+  completedAt?: string;
 }
 
 export interface RemotePublicState {

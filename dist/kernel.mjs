@@ -5256,6 +5256,8 @@ function createBuiltinSessionDriver(host) {
       }
       return host.send(sessionId, content, mode);
     },
+    ...host?.getState ? { getState: (sessionId) => host.getState(sessionId) } : {},
+    ...host?.waitForReply ? { waitForReply: (sessionId, opts) => host.waitForReply(sessionId, opts) } : {},
     subscribe(sessionId, onEvent) {
       return host?.subscribe ? host.subscribe(sessionId, onEvent) : () => {
       };
@@ -14216,7 +14218,7 @@ var hostReloaderPart = {
 
 // parts/remote-commander/index.ts
 import { existsSync as existsSync46, readFileSync as readFileSync32 } from "node:fs";
-import { basename as basename9, join as join52 } from "node:path";
+import { basename as basename9, join as join53 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
@@ -14236,7 +14238,13 @@ var DEFAULT_NOTIFY = {
 };
 var MAX_DELIVERIES = 20;
 var MAX_IDEMPOTENCY = 200;
+var MAX_LIFE_SESSIONS = 20;
 var IDEMPOTENCY_TTL_MS = 10 * 60 * 1e3;
+function normalizeLifeSessions(raw2) {
+  if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) return void 0;
+  const entries = Object.entries(raw2).map(([k, v]) => [k.trim(), typeof v === "string" ? v.trim() : ""]).filter(([k, v]) => k.length > 0 && v.length > 0).slice(-MAX_LIFE_SESSIONS);
+  return entries.length > 0 ? Object.fromEntries(entries) : void 0;
+}
 function maskToken(token) {
   const clean2 = token.trim();
   if (!clean2) return "";
@@ -14360,6 +14368,7 @@ var RemoteConfigStore = class {
       lanPort = void 0;
     }
     const errandRoleId = typeof parsed.errandRoleId === "string" && parsed.errandRoleId.trim() ? parsed.errandRoleId.trim() : void 0;
+    const lifeSessions = normalizeLifeSessions(parsed.lifeSessions);
     const cfg = {
       version: 1,
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : false,
@@ -14371,6 +14380,7 @@ var RemoteConfigStore = class {
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
+      ...lifeSessions ? { lifeSessions } : {},
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
     };
     if (!loadedFromDisk || !existingToken) {
@@ -14395,7 +14405,8 @@ var RemoteConfigStore = class {
       ...this.config,
       targets: this.config.targets.map((t) => ({ ...t })),
       notify: { ...this.config.notify },
-      ...this.config.feishuAllowedSenders ? { feishuAllowedSenders: [...this.config.feishuAllowedSenders] } : {}
+      ...this.config.feishuAllowedSenders ? { feishuAllowedSenders: [...this.config.feishuAllowedSenders] } : {},
+      ...this.config.lifeSessions ? { lifeSessions: { ...this.config.lifeSessions } } : {}
     };
   }
   updateConfig(patch) {
@@ -14419,11 +14430,30 @@ var RemoteConfigStore = class {
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
+      ...cur.lifeSessions ? { lifeSessions: { ...cur.lifeSessions } } : {},
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     this.saveConfig(next);
     this.config = next;
     return this.getConfig();
+  }
+  getLifeSessionId(mobileSessionId) {
+    this.syncFromDisk();
+    const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
+    return this.config.lifeSessions?.[key] || "";
+  }
+  setLifeSessionId(mobileSessionId, dshSessionId) {
+    this.syncFromDisk();
+    const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
+    const sid = dshSessionId.trim();
+    if (!sid) return;
+    const map = { ...this.config.lifeSessions ?? {} };
+    delete map[key];
+    map[key] = sid;
+    const lifeSessions = normalizeLifeSessions(map);
+    const next = { ...this.config, ...lifeSessions ? { lifeSessions } : {}, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+    this.saveConfig(next);
+    this.config = next;
   }
   revealToken() {
     this.syncFromDisk();
@@ -15659,8 +15689,796 @@ var FeishuIntakeManager = class {
   }
 };
 
+// parts/remote-commander/reply-tracker.ts
+var MAX_REPLIES = 100;
+var REPLY_TTL_MS = 30 * 60 * 1e3;
+var DEFAULT_SLICE_TIMEOUT_MS = 45e3;
+var DEFAULT_TOTAL_TIMEOUT_MS = 5 * 60 * 1e3;
+var PENDING_REPLY_TEXT = "\u23F3 \u7535\u8111\u7AEF\u6B63\u5728\u4E3A\u4F60\u6DF1\u5EA6\u601D\u8003\uFF0C\u5B8C\u6210\u540E\u4F1A\u81EA\u52A8\u5C06\u5B8C\u6574\u56DE\u7B54\u9001\u56DE\u624B\u673A\u5BF9\u8BDD\u2026";
+var INPUT_REQUIRED_REPLY_TEXT = "\u23F8 \u7535\u8111\u7AEF\u6B63\u5728\u7B49\u5F85\u4F60\u7684\u786E\u8BA4/\u5BA1\u6279\uFF0C\u8BF7\u5728\u7535\u8111\u7A97\u53E3\u67E5\u770B";
+var RemoteReplyTracker = class {
+  entries = /* @__PURE__ */ new Map();
+  sliceTimeoutMs;
+  totalTimeoutMs;
+  constructor(opts = {}) {
+    this.sliceTimeoutMs = opts.sliceTimeoutMs ?? DEFAULT_SLICE_TIMEOUT_MS;
+    this.totalTimeoutMs = opts.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
+  }
+  prune(now = Date.now()) {
+    for (const [k, v] of this.entries) {
+      if (now - v.updatedAtMs > REPLY_TTL_MS) this.entries.delete(k);
+    }
+    while (this.entries.size > MAX_REPLIES) {
+      const oldest = this.entries.keys().next().value;
+      if (!oldest) break;
+      this.entries.delete(oldest);
+    }
+  }
+  save(rec) {
+    const now = Date.now();
+    this.prune(now);
+    this.entries.delete(rec.requestId);
+    this.entries.set(rec.requestId, { record: { ...rec }, updatedAtMs: now });
+    this.prune(now);
+  }
+  get(requestId) {
+    const clean2 = requestId.trim();
+    if (!clean2) return void 0;
+    this.prune();
+    const hit = this.entries.get(clean2);
+    return hit ? { ...hit.record } : void 0;
+  }
+  list(filter = {}) {
+    this.prune();
+    const mobFilter = typeof filter.mobileSessionId === "string" ? filter.mobileSessionId.trim() : "";
+    const sinceMs = typeof filter.since === "string" && filter.since.trim() ? Date.parse(filter.since.trim()) : NaN;
+    const out = [];
+    for (const { record } of this.entries.values()) {
+      if (mobFilter && record.mobileSessionId !== mobFilter) continue;
+      if (Number.isFinite(sinceMs)) {
+        const ts = Date.parse(record.completedAt || record.createdAt);
+        if (Number.isFinite(ts) && ts <= sinceMs) continue;
+      }
+      out.push({ ...record });
+    }
+    return out;
+  }
+  finalize(chassis, rec) {
+    this.save(rec);
+    try {
+      chassis.timeline?.append({
+        kind: "sync",
+        topic: "remote.reply",
+        actor: rec.sessionScope === "life" ? "life-brain" : "coordinator",
+        to: `mobile:${rec.mobileSessionId}`,
+        summary: clipText2(rec.reply, 160),
+        data: {
+          requestId: rec.requestId,
+          mobileSessionId: rec.mobileSessionId,
+          dshSessionId: rec.dshSessionId,
+          sessionScope: rec.sessionScope,
+          status: rec.status
+        }
+      });
+    } catch {
+    }
+    try {
+      chassis.emit("remote.reply", { ...rec });
+    } catch {
+    }
+    return rec;
+  }
+  async dispatchAndWait(params) {
+    const { requestId, mobileSessionId, dshSessionId, sessionScope, waitMs, rt, chassis } = params;
+    const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+    let cursor = -1;
+    if (typeof rt.getState === "function") {
+      try {
+        cursor = (await rt.getState(dshSessionId))?.cursor ?? -1;
+      } catch {
+        cursor = -1;
+      }
+    }
+    let sendRes;
+    try {
+      sendRes = params.sendFn ? await params.sendFn() : await rt.send(dshSessionId, params.prompt ?? "", "queue");
+    } catch (err) {
+      return { ok: false, pending: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (sendRes?.accepted === false || sendRes?.ok === false) {
+      return { ok: false, pending: false, error: sendRes.error || sendRes.reply || "\u4F1A\u8BDD\u6682\u5FD9\uFF0C\u6D88\u606F\u672A\u88AB\u63A5\u6536" };
+    }
+    const baseRecord = {
+      requestId,
+      mobileSessionId,
+      dshSessionId,
+      sessionScope,
+      createdAt
+    };
+    if (typeof rt.waitForReply !== "function") {
+      const immediate = typeof sendRes?.reply === "string" ? sendRes.reply.trim() : "";
+      if (immediate) {
+        const rec = this.finalize(chassis, {
+          ...baseRecord,
+          ok: true,
+          status: "done",
+          reply: immediate,
+          completedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        return { ok: true, pending: false, record: rec };
+      }
+      return { ok: true, pending: false, noWaitSupport: true };
+    }
+    this.save({ ...baseRecord, ok: true, status: "pending", reply: PENDING_REPLY_TEXT });
+    const signal = chassis.signal ?? new AbortController().signal;
+    const completionPromise = (async () => {
+      const deadline = Date.now() + this.totalTimeoutMs;
+      const failWith = (msg) => this.finalize(chassis, {
+        ...baseRecord,
+        ok: false,
+        status: "error",
+        reply: msg,
+        completedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      try {
+        let emptyIdleGraceUsed = false;
+        while (!signal.aborted) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            return failWith("\u7535\u8111\u7AEF\u601D\u8003\u8D85\u65F6\uFF08\u8D85\u8FC7 5 \u5206\u949F\u672A\u6536\u5230\u56DE\u590D\uFF09\uFF0C\u8BF7\u5728\u7535\u8111\u7A97\u53E3\u67E5\u770B\u3002");
+          }
+          const prevCursor = cursor;
+          const sliceMs = Math.min(this.sliceTimeoutMs, remaining);
+          const waited = await rt.waitForReply(dshSessionId, {
+            afterSeq: cursor,
+            timeoutMs: sliceMs,
+            maxMessages: 50,
+            signal
+          });
+          if (signal.aborted) return void 0;
+          if (typeof waited.cursor === "number" && waited.cursor > cursor) {
+            cursor = waited.cursor;
+          }
+          if (waited.reason === "idle") {
+            const text3 = typeof waited.reply === "string" ? waited.reply.trim() : "";
+            if (text3) {
+              return this.finalize(chassis, {
+                ...baseRecord,
+                ok: true,
+                status: "done",
+                reply: text3,
+                ...waited.model ? { model: waited.model } : {},
+                ...waited.provider ? { provider: waited.provider } : {},
+                completedAt: (/* @__PURE__ */ new Date()).toISOString()
+              });
+            }
+            const st = typeof rt.getState === "function" ? await rt.getState(dshSessionId).catch(() => null) : null;
+            if (st?.running) continue;
+            if (!emptyIdleGraceUsed && (typeof st?.cursor === "number" && st.cursor > cursor || typeof waited.cursor !== "number" || waited.cursor <= prevCursor)) {
+              emptyIdleGraceUsed = true;
+              continue;
+            }
+            return failWith("\u7535\u8111\u7AEF\u5DF2\u5B8C\u6210\u5904\u7406\uFF0C\u4F46\u672A\u8FD4\u56DE\u6587\u672C\u5185\u5BB9\u3002");
+          }
+          if (waited.reason === "input-required") {
+            return this.finalize(chassis, {
+              ...baseRecord,
+              ok: true,
+              status: "input_required",
+              reply: INPUT_REQUIRED_REPLY_TEXT,
+              completedAt: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          }
+          if (waited.reason === "timeout") continue;
+          return failWith(`\u7535\u8111\u7AEF\u5BF9\u8BDD\u5DF2\u4E2D\u65AD\uFF08${waited.reason || "unknown"}\uFF09\u3002`);
+        }
+      } catch (err) {
+        if (signal.aborted) return void 0;
+        return failWith(`\u7535\u8111\u7AEF\u5904\u7406\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`);
+      }
+      return void 0;
+    })();
+    void completionPromise.catch(() => void 0);
+    if (waitMs <= 0) {
+      return { ok: true, pending: true, reply: PENDING_REPLY_TEXT };
+    }
+    let timer;
+    const raced = await Promise.race([
+      completionPromise.then((rec) => ({ timedOut: false, rec })),
+      new Promise((resolve19) => {
+        timer = setTimeout(() => resolve19({ timedOut: true }), waitMs);
+        timer.unref?.();
+      })
+    ]);
+    if (timer) clearTimeout(timer);
+    if (raced.timedOut || !raced.rec) {
+      return { ok: true, pending: true, reply: PENDING_REPLY_TEXT };
+    }
+    return {
+      ok: raced.rec.status !== "error",
+      pending: false,
+      record: raced.rec
+    };
+  }
+};
+function toCommandResultFromOutcome(out, opts) {
+  const mode = opts.sessionScope === "life" ? "life" : "coordinator";
+  const action = opts.sessionScope === "life" ? "life_chat" : "wish";
+  const tierField = opts.effectiveTier ? { effectiveTier: opts.effectiveTier } : {};
+  if (!out.ok && !out.record) {
+    return {
+      ok: false,
+      contractVersion: 2,
+      mode: "unhandled",
+      action,
+      ...tierField,
+      requestId: opts.requestId,
+      sessionId: opts.sessionId,
+      sessionScope: opts.sessionScope,
+      reply: out.error || "\u53D1\u9001\u5931\u8D25"
+    };
+  }
+  if (out.pending) {
+    return {
+      ok: true,
+      contractVersion: 2,
+      mode,
+      action,
+      ...tierField,
+      pending: true,
+      requestId: opts.requestId,
+      sessionId: opts.sessionId,
+      sessionScope: opts.sessionScope,
+      reply: out.reply || PENDING_REPLY_TEXT
+    };
+  }
+  if (out.record) {
+    return {
+      ok: out.record.status !== "error",
+      contractVersion: 2,
+      mode: out.record.status === "error" ? "unhandled" : mode,
+      action,
+      ...tierField,
+      pending: false,
+      requestId: opts.requestId,
+      sessionId: opts.sessionId,
+      sessionScope: opts.sessionScope,
+      reply: out.record.reply,
+      ...out.record.model ? { model: out.record.model } : {}
+    };
+  }
+  return {
+    ok: true,
+    contractVersion: 2,
+    mode,
+    action,
+    ...tierField,
+    pending: false,
+    requestId: opts.requestId,
+    sessionId: opts.sessionId,
+    sessionScope: opts.sessionScope,
+    reply: opts.fallbackReply || "\u{1F4AC} \u5DF2\u53D1\u9001\u3002"
+  };
+}
+
 // parts/remote-commander/router.ts
-import { basename as basename8, join as join51 } from "node:path";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { basename as basename8, join as join52 } from "node:path";
+
+// parts/remote-commander/life-session.ts
+import { mkdirSync as mkdirSync23 } from "node:fs";
+import { join as join51 } from "node:path";
+
+// parts/remote-commander/structured.ts
+function formatStructuredRemotePrompt(input) {
+  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
+  const factLines = Array.isArray(input.facts) ? input.facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2) : input.facts && typeof input.facts === "object" ? Object.entries(input.facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`) : [];
+  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
+  const blocks = [];
+  if (input.taskId) blocks.push(`\u5173\u8054\u4EFB\u52A1\u5355\u53F7\uFF1A${input.taskId}`);
+  if (quotes.length > 0) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
+${quotes.map((q) => `> ${q}`).join("\n")}`);
+  else if (input.text.trim()) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
+> ${input.text.trim()}`);
+  if (factLines.length > 0) blocks.push(`\u3010\u73B0\u573A\u4E8B\u5B9E\u3011
+${factLines.join("\n")}`);
+  if (rawDraft) blocks.push(`\u3010\u7AEF\u4FA7\u53C2\u8003\u8349\u7A3F\u3011
+${rawDraft}`);
+  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) blocks.push(`\u3010\u8865\u5145\u8BF4\u660E\u3011
+${input.text.trim()}`);
+  return blocks.join("\n\n").trim() || input.text.trim();
+}
+function hasStructuredFields(input) {
+  return Boolean(
+    input.escalateToMainBrain || input.directWorker || input.roleId || input.tier && input.tier !== "auto" || input.contextMode || input.facts !== void 0 || input.ownerQuotes !== void 0 || input.l1Draft !== void 0
+  );
+}
+
+// parts/remote-commander/life-session.ts
+var inflightSpawns = /* @__PURE__ */ new Map();
+async function resolveOrCreateLifeSession(mobileSessionId, mobileSessionTitle, deps) {
+  const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
+  const dedupeKey = `${deps.store.filePath}::${key}`;
+  const existing = inflightSpawns.get(dedupeKey);
+  if (existing) return existing;
+  const task = (async () => {
+    const lifeWorkspaceDir = join51(deps.homeDir, "mobile-life-workspace");
+    mkdirSync23(lifeWorkspaceDir, { recursive: true });
+    const rt = deps.getRuntime?.();
+    if (!rt || typeof rt.spawn !== "function") {
+      return { ok: false, error: "\u5F53\u524D\u7535\u8111\u7AEF\u4F1A\u8BDD\u5F15\u64CE\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u5148\u6253\u5F00\u6216\u767B\u5F55 DeepSeek \u5BA2\u6237\u7AEF\u3002" };
+    }
+    const cachedSid = deps.store.getLifeSessionId(key);
+    if (cachedSid) {
+      if (typeof rt.getState === "function") {
+        const st = await rt.getState(cachedSid).catch(() => null);
+        if (st && (st.active || st.cursor >= 0)) {
+          return { ok: true, sessionId: cachedSid, reused: true, lifeWorkspaceDir };
+        }
+      } else {
+        return { ok: true, sessionId: cachedSid, reused: true, lifeWorkspaceDir };
+      }
+    }
+    const cleanTitle = typeof mobileSessionTitle === "string" ? mobileSessionTitle.trim() : "";
+    const title = cleanTitle ? `\u{1F4F1} ShellMind \xB7 ${clipText2(cleanTitle, 24)}` : "\u{1F4F1} ShellMind \u968F\u8EAB\u5927\u8111";
+    try {
+      const spawned = await rt.spawn({ roleId: "", cwd: lifeWorkspaceDir, title });
+      const newSid = typeof spawned?.sessionId === "string" ? spawned.sessionId.trim() : "";
+      if (!newSid) return { ok: false, error: "\u521B\u5EFA\u968F\u8EAB\u5927\u8111\u4F1A\u8BDD\u672A\u8FD4\u56DE\u6709\u6548\u7684 sessionId" };
+      deps.store.setLifeSessionId(key, newSid);
+      return { ok: true, sessionId: newSid, reused: false, lifeWorkspaceDir };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `\u521B\u5EFA\u968F\u8EAB\u5927\u8111\u4F1A\u8BDD\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+      };
+    }
+  })().finally(() => {
+    if (inflightSpawns.get(dedupeKey) === task) inflightSpawns.delete(dedupeKey);
+  });
+  inflightSpawns.set(dedupeKey, task);
+  return task;
+}
+function hasExplicitStructuredFacts(input) {
+  return Boolean(
+    input.facts !== void 0 || Array.isArray(input.ownerQuotes) && input.ownerQuotes.some((q) => String(q ?? "").trim().length > 0) || typeof input.l1Draft === "string" && input.l1Draft.trim().length > 0 || typeof input.taskId === "string" && input.taskId.trim().length > 0
+  );
+}
+async function dispatchLifePrompt(input, opts, deps) {
+  const life = await resolveOrCreateLifeSession(opts.mobileSessionId, input.mobileSessionTitle, deps);
+  if (!life.ok || !life.sessionId) {
+    return {
+      ok: false,
+      contractVersion: 2,
+      mode: "unhandled",
+      action: "life_chat",
+      ...opts.effectiveTier ? { effectiveTier: opts.effectiveTier } : {},
+      requestId: opts.requestId,
+      sessionScope: "life",
+      reply: life.error || "\u968F\u8EAB\u5927\u8111\u4F1A\u8BDD\u672A\u5C31\u7EEA"
+    };
+  }
+  const rt = deps.getRuntime?.();
+  if (!rt || typeof rt.send !== "function") {
+    return {
+      ok: false,
+      contractVersion: 2,
+      mode: "unhandled",
+      action: "life_chat",
+      ...opts.effectiveTier ? { effectiveTier: opts.effectiveTier } : {},
+      requestId: opts.requestId,
+      sessionId: life.sessionId,
+      sessionScope: "life",
+      reply: "\u5F53\u524D\u7535\u8111\u7AEF\u4F1A\u8BDD\u5F15\u64CE\u5C1A\u672A\u5C31\u7EEA\u3002"
+    };
+  }
+  const cleanPrompt = hasExplicitStructuredFacts(input) ? formatStructuredRemotePrompt(input) : input.text.trim();
+  if (deps.replyTracker) {
+    const out = await deps.replyTracker.dispatchAndWait({
+      requestId: opts.requestId,
+      mobileSessionId: opts.mobileSessionId,
+      dshSessionId: life.sessionId,
+      sessionScope: "life",
+      waitMs: opts.waitMs,
+      rt,
+      chassis: deps.chassis,
+      prompt: cleanPrompt
+    });
+    return toCommandResultFromOutcome(out, {
+      requestId: opts.requestId,
+      sessionId: life.sessionId,
+      sessionScope: "life",
+      effectiveTier: opts.effectiveTier,
+      fallbackReply: "\u{1F4AC} \u5DF2\u9001\u8FBE\u968F\u8EAB\u5927\u8111\uFF0C\u7A0D\u540E\u53EF\u67E5\u770B\u56DE\u590D\u3002"
+    });
+  }
+  try {
+    const sent = await rt.send(life.sessionId, cleanPrompt, "queue");
+    if (sent.accepted === false) {
+      return {
+        ok: false,
+        contractVersion: 2,
+        mode: "unhandled",
+        action: "life_chat",
+        requestId: opts.requestId,
+        sessionId: life.sessionId,
+        sessionScope: "life",
+        reply: sent.reply || "\u968F\u8EAB\u5927\u8111\u4F1A\u8BDD\u6682\u5FD9"
+      };
+    }
+    return {
+      ok: true,
+      contractVersion: 2,
+      mode: "life",
+      action: "life_chat",
+      pending: false,
+      requestId: opts.requestId,
+      sessionId: life.sessionId,
+      sessionScope: "life",
+      reply: sent.reply?.trim() || "\u{1F4AC} \u5DF2\u9001\u8FBE\u968F\u8EAB\u5927\u8111\u3002"
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      contractVersion: 2,
+      mode: "unhandled",
+      action: "life_chat",
+      requestId: opts.requestId,
+      sessionId: life.sessionId,
+      sessionScope: "life",
+      reply: `\u53D1\u9001\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+    };
+  }
+}
+
+// parts/remote-commander/parser.ts
+var HELP_SET = /* @__PURE__ */ new Set(["/help", "help", "/wb", "wb", "\u5E2E\u52A9", "\u83DC\u5355", "\u6307\u4EE4", "\u600E\u4E48\u7528", "\u547D\u4EE4", "\u5FEB\u6377\u6307\u4EE4"]);
+var STATUS_SET = /* @__PURE__ */ new Set(["/status", "status", "/s", "\u8FDB\u5EA6", "\u72B6\u6001", "\u770B\u770B\u8FDB\u5EA6", "\u67E5\u8FDB\u5EA6", "\u67E5\u770B\u8FDB\u5EA6", "\u5728\u5E72\u561B", "\u505A\u5230\u54EA\u4E86", "\u60C5\u51B5"]);
+var PAUSE_SET = /* @__PURE__ */ new Set(["/pause", "pause", "\u6682\u505C", "\u5148\u505C\u4E00\u4E0B", "\u6682\u505C\u6D3E\u5355", "\u522B\u6D3E\u5355\u4E86", "\u505C\u4E00\u4E0B"]);
+var RESUME_SET = /* @__PURE__ */ new Set(["/resume", "resume", "\u7EE7\u7EED", "\u6062\u590D", "\u5F00\u95F8", "\u6062\u590D\u6D3E\u5355", "\u7EE7\u7EED\u5E72\u6D3B"]);
+var RESTART_SET = /* @__PURE__ */ new Set(["/restart", "restart", "\u91CD\u542F", "\u91CD\u542F\u4E00\u4E0B", "\u9759\u9ED8\u91CD\u542F"]);
+var REINCARNATE_SET = /* @__PURE__ */ new Set(["/reincarnate", "reincarnate", "/rebirth", "\u8F6C\u751F", "\u4E3B\u63A7\u8F6C\u751F", "\u6362\u4E3B\u63A7", "\u6362\u65B0\u4E3B\u63A7", "\u65B0\u5F00\u4E3B\u63A7", "\u91CD\u7F6E\u4E3B\u63A7"]);
+var YES_WORDS = /* @__PURE__ */ new Set(["\u540C\u610F", "\u597D", "\u597D\u7684", "\u901A\u8FC7", "\u53EF\u4EE5", "\u884C", "\u786E\u5B9A", "\u6279\u51C6", "\u91C7\u7528", "\u5C31\u8FD9\u4E2A", "ok", "yes", "y"]);
+var NO_WORDS = /* @__PURE__ */ new Set(["\u62D2\u7EDD", "\u4E0D\u540C\u610F", "\u5426", "\u53D6\u6D88", "\u7B97\u4E86", "\u4E0D\u884C", "\u8DF3\u8FC7", "no", "n"]);
+function stripTrailingPunct(text3) {
+  return text3.trim().replace(/[。！？!?,，、；;.\s]+$/g, "");
+}
+function parseRemoteCommand(rawText, openQuestions = []) {
+  const trimmed = String(rawText ?? "").trim();
+  if (!trimmed) return { kind: "help" };
+  const clean2 = stripTrailingPunct(trimmed);
+  const lower = clean2.toLowerCase();
+  if (HELP_SET.has(lower)) return { kind: "help" };
+  if (STATUS_SET.has(lower)) return { kind: "status" };
+  if (PAUSE_SET.has(lower)) return { kind: "pause" };
+  if (RESUME_SET.has(lower)) return { kind: "resume" };
+  if (RESTART_SET.has(lower)) return { kind: "restart" };
+  if (REINCARNATE_SET.has(lower)) return { kind: "reincarnate" };
+  const reincarnateMatch = /^(?:\/reincarnate|\/rebirth|主控转生|转生|换新主控|重置主控)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (reincarnateMatch && reincarnateMatch[1].trim()) {
+    return { kind: "reincarnate", note: reincarnateMatch[1].trim() };
+  }
+  const urgentMatch = /^(?:\/urgent|急单|加急)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed) || /^⚡(?:\s*[:：]\s*|\s*)(.+)$/is.exec(trimmed);
+  if (urgentMatch && urgentMatch[1].trim()) {
+    return { kind: "ticket", text: urgentMatch[1].trim(), urgent: true };
+  }
+  const draftMatch = /^(?:\/draft|草稿|灵感|便签)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (draftMatch && draftMatch[1].trim()) {
+    return { kind: "draft", text: draftMatch[1].trim() };
+  }
+  const ticketMatch = /^(?:\/ticket|\/todo|新建|待办|许愿|加个任务|加任务)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
+  if (ticketMatch) {
+    const body = ticketMatch[1].trim();
+    if (body) return { kind: "ticket", text: body };
+  }
+  const slashReply = /^\/(?:reply|decide)\s+(\S+)\s+(.+)$/is.exec(trimmed);
+  if (slashReply) {
+    const ref = slashReply[1].trim();
+    const ans = slashReply[2].trim();
+    const num = /^\d+$/.test(ref) ? Number(ref) : void 0;
+    return {
+      kind: "reply",
+      ...num ? { index: num } : { questionRef: ref },
+      answer: ans,
+      explicit: true
+    };
+  }
+  const slashSingleReply = /^\/(?:reply|decide)\s+(.+)$/is.exec(trimmed);
+  if (slashSingleReply) {
+    return {
+      kind: "reply",
+      answer: slashSingleReply[1].trim(),
+      explicit: true
+    };
+  }
+  const indexedZh = /^(\d{1,2})\s*(?:号|题)?\s*(?:选|[:：]|\s+)\s*(.+)$/is.exec(clean2);
+  if (indexedZh) {
+    return {
+      kind: "reply",
+      index: Number(indexedZh[1]),
+      answer: indexedZh[2].trim(),
+      explicit: true
+    };
+  }
+  if (openQuestions.length > 0) {
+    const bareNum = /^(\d{1,2})$/.exec(clean2);
+    if (bareNum) {
+      return { kind: "reply", answer: bareNum[1], explicit: false };
+    }
+    const pickNum = /^(?:选|第)\s*(\d{1,2})\s*个?$/.exec(clean2);
+    if (pickNum) {
+      return { kind: "reply", answer: pickNum[1], explicit: false };
+    }
+    if (YES_WORDS.has(lower) || NO_WORDS.has(lower)) {
+      return { kind: "reply", answer: clean2, explicit: false };
+    }
+  }
+  return { kind: "wish", text: trimmed };
+}
+function resolveOptionAnswer(question, rawAnswer) {
+  const clean2 = rawAnswer.trim();
+  const options = Array.isArray(question.options) ? question.options : [];
+  if (options.length === 0) return clean2;
+  if (/^\d{1,2}$/.test(clean2)) {
+    const idx = Number(clean2);
+    if (idx >= 1 && idx <= options.length) {
+      return options[idx - 1];
+    }
+  }
+  const pick2 = /^(?:选|第)\s*(\d{1,2})\s*个?$/.exec(clean2);
+  if (pick2) {
+    const idx = Number(pick2[1]);
+    if (idx >= 1 && idx <= options.length) {
+      return options[idx - 1];
+    }
+  }
+  return clean2;
+}
+
+// parts/remote-commander/reincarnate.ts
+async function rebindImTargets(sid, deps) {
+  const targets = deps.store.getConfig().targets;
+  for (const t of targets) {
+    await bindChatToSession(deps.getDshIm, t.botId, t.targetId, sid).catch(() => {
+    });
+  }
+}
+async function ensureCoordinatorSession(deps) {
+  let sid = deps.getCoordinatorSessionId().trim();
+  let autoSpawned = false;
+  let recovery = "";
+  if (!sid && typeof deps.spawnCoordinator === "function") {
+    try {
+      const sp = await deps.spawnCoordinator({ reason: "remote-auto-start", wake: false });
+      if (sp && sp.ok !== false && typeof sp.sessionId === "string" && sp.sessionId.trim()) {
+        sid = sp.sessionId.trim();
+        autoSpawned = true;
+        recovery = typeof sp.recoverySummary === "string" ? sp.recoverySummary : "";
+      }
+    } catch {
+    }
+  }
+  if (!sid) return { ok: false };
+  return { ok: true, sessionId: sid, autoSpawned, recoverySummary: recovery };
+}
+async function runReincarnateCommand(note, actor, deps) {
+  if (typeof deps.spawnCoordinator !== "function") {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7ED1\u5B9A\u3002"
+    };
+  }
+  let sp;
+  try {
+    sp = await deps.spawnCoordinator({ reason: "remote-reincarnate", wake: false });
+  } catch (err) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
+    };
+  }
+  if (!sp || sp.ok === false || typeof sp.sessionId !== "string" || !sp.sessionId.trim()) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "reincarnate",
+      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${sp?.error || "\u672A\u80FD\u521B\u5EFA\u65B0\u4F1A\u8BDD"}`
+    };
+  }
+  const sid = sp.sessionId.trim();
+  const rec = sp.recoverySummary?.trim() || "\u7A7A\u767D\u5F00\u5C40";
+  const prompt = note ? `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002
+\u7528\u6237\u6700\u65B0\u4EA4\u4EE3\uFF1A${note}` : `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u4E0A\u4E0B\u6587\u5168\u65B0\u5E72\u51C0\uFF09\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002\u8BF7\u7B80\u77ED\u62A5\u5230\u5E76\u7EE7\u7EED\u8DDF\u8FDB\u53F0\u9762\u4E8B\u9879\u3002`;
+  await deps.sendToCoordinator(sid, prompt);
+  await rebindImTargets(sid, deps);
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "reincarnate",
+    reply: "\u267B\uFE0F \u5DF2\u5B8C\u6210\u4E3B\u63A7\u8F6C\u751F\uFF01\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5DF2\u63A5\u7BA1\u53F0\u9762\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF0C\u684C\u9762\u7A97\u53E3\u5DF2\u81EA\u52A8\u5207\u5165\u65B0\u5BF9\u8BDD\u3002",
+    data: {
+      sessionId: sid,
+      previousSessionId: sp.previousSessionId ?? null,
+      recoverySummary: rec
+    }
+  };
+}
+async function deliverOrAutoSpawnWish(wishText, actor, deps) {
+  const ensured = await ensureCoordinatorSession(deps);
+  if (!ensured.ok || !ensured.sessionId) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${wishText.slice(0, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
+    };
+  }
+  const sid = ensured.sessionId;
+  const autoSpawned = Boolean(ensured.autoSpawned);
+  const recovery = ensured.recoverySummary ?? "";
+  const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${wishText}`);
+  if (autoSpawned) await rebindImTargets(sid, deps);
+  if (!forwarded.ok) {
+    return {
+      ok: false,
+      mode: "unhandled",
+      action: "wish",
+      reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002`
+    };
+  }
+  return {
+    ok: true,
+    mode: "coordinator",
+    action: "wish",
+    sessionId: sid,
+    sessionScope: "coordinator",
+    reply: autoSpawned ? "\u{1F680} \u5F53\u524D\u5DE5\u7A0B\u5C1A\u672A\u5F00\u542F\u4E3B\u63A7\uFF0C\u5DF2\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5E76\u8F6C\u8FBE\u4F60\u7684\u9700\u6C42\uFF01" : "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002",
+    ...autoSpawned ? { data: { sessionId: sid, autoSpawned: true, recoverySummary: recovery } } : {}
+  };
+}
+async function dispatchCoordinatorPrompt(prompt, actor, opts, deps) {
+  const rt = deps.getRuntime?.();
+  if (opts.trackReply && deps.replyTracker && rt && typeof rt.waitForReply === "function") {
+    const ensured = await ensureCoordinatorSession(deps);
+    if (ensured.ok && ensured.sessionId && !ensured.sessionId.startsWith("external:")) {
+      const sid = ensured.sessionId;
+      const out = await deps.replyTracker.dispatchAndWait({
+        requestId: opts.requestId,
+        mobileSessionId: opts.mobileSessionId,
+        dshSessionId: sid,
+        sessionScope: "coordinator",
+        waitMs: opts.waitMs,
+        rt,
+        chassis: deps.chassis,
+        sendFn: () => deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${prompt}`)
+      });
+      if (ensured.autoSpawned) await rebindImTargets(sid, deps);
+      return toCommandResultFromOutcome(out, {
+        requestId: opts.requestId,
+        sessionId: sid,
+        sessionScope: "coordinator",
+        effectiveTier: opts.effectiveTier,
+        fallbackReply: "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002"
+      });
+    }
+  }
+  const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+  return {
+    ...res,
+    ...opts.contractV2 || opts.effectiveTier ? { contractVersion: 2 } : {},
+    ...opts.effectiveTier ? { effectiveTier: opts.effectiveTier } : {}
+  };
+}
+
+// parts/remote-commander/local-verbs.ts
+async function executeLocalParsedCommand(parsed, snap, actor, callTool, deps) {
+  if (parsed.kind === "help") return { ok: true, mode: "local", action: "help", reply: formatHelpCard() };
+  if (parsed.kind === "status") return { ok: true, mode: "local", action: "status", reply: formatStatusCard(snap), data: snap };
+  if (parsed.kind === "pause") {
+    setWorkspacePaused(deps.workspaceDir, true, `remote:${actor}`);
+    deps.chassis.emit("remote.updated", { paused: true, at: (/* @__PURE__ */ new Date()).toISOString() });
+    return {
+      ok: true,
+      mode: "local",
+      action: "pause",
+      data: { paused: true },
+      reply: "\u23F8 \u5DF2\u6682\u505C\u81EA\u52A8\u5F80\u4E0B\u6D3E\u5355\uFF01\u6B63\u5728\u505A\u7684\u4EFB\u52A1\u4F1A\u5B89\u5168\u6536\u5C3E\uFF0C\u65B0\u4EFB\u52A1\u4F1A\u5148\u6392\u961F\u7B49\u4F60\u6062\u590D\uFF08\u53D1\u300C\u7EE7\u7EED\u300D\u5373\u53EF\u5F00\u95F8\uFF09\u3002"
+    };
+  }
+  if (parsed.kind === "resume") {
+    setWorkspacePaused(deps.workspaceDir, false);
+    deps.chassis.emit("remote.updated", { paused: false, at: (/* @__PURE__ */ new Date()).toISOString() });
+    return {
+      ok: true,
+      mode: "local",
+      action: "resume",
+      data: { paused: false },
+      reply: snap.held > 0 ? `\u25B6 \u5DF2\u6062\u590D\u81EA\u52A8\u6D3E\u5355\uFF08\u53E6\u6709 ${snap.held} \u4E2A\u624B\u52A8\u6682\u5B58\u4EFB\u52A1\u4FDD\u6301\u5F85\u786E\u8BA4\u72B6\u6001\uFF09\u3002` : "\u25B6 \u5DF2\u6062\u590D\u81EA\u52A8\u6D3E\u5355\uFF0C\u5DE5\u4F5C\u53F0\u7EE7\u7EED\u5F80\u524D\u63A8\u3002"
+    };
+  }
+  if (parsed.kind === "restart") {
+    try {
+      const reloadRes = await callTool("wb_reload", { mode: "auto" });
+      if (reloadRes && reloadRes.ok === false) {
+        return { ok: false, mode: "local", action: "restart", reply: `\u6682\u65F6\u65E0\u6CD5\u91CD\u542F\uFF1A${String(reloadRes.error || reloadRes.reason || "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u4E0D\u652F\u6301")}`, data: reloadRes };
+      }
+      const tier = String(reloadRes?.tier || reloadRes?.mode || "hot");
+      return {
+        ok: true,
+        mode: "local",
+        action: "restart",
+        data: reloadRes,
+        reply: tier === "hot" ? "\u267B\uFE0F \u5DF2\u6267\u884C\u65E0\u611F\u70ED\u66F4\u65B0\uFF0C\u5DE5\u4F5C\u53F0\u4E0D\u7528\u91CD\u542F\u5C31\u5DF2\u662F\u6700\u65B0\u72B6\u6001\u3002" : "\u{1F7E1} \u5DF2\u9884\u7EA6\u65E0\u6253\u6270\u9759\u9ED8\u91CD\u542F\uFF0C\u7B49\u5F53\u524D\u4EE3\u7406\u548C\u7535\u8111\u64CD\u4F5C\u7A7A\u95F2\u51E0\u79D2\u540E\u5C31\u4F1A\u81EA\u52A8\u91CD\u542F\u5E76\u5411\u4F60\u62A5\u5E73\u5B89\u3002"
+      };
+    } catch (err) {
+      return { ok: false, mode: "local", action: "restart", reply: `\u6682\u65F6\u65E0\u6CD5\u91CD\u542F\uFF1A${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  if (parsed.kind === "ticket") {
+    try {
+      const title = clipText2(parsed.text, 28) || "\u624B\u673A\u65B0\u589E\u4EFB\u52A1";
+      const urgent = parsed.urgent === true;
+      const created = await callTool("wb_ticket", {
+        action: "quick",
+        title,
+        goal: parsed.text,
+        ...urgent ? { urgent: true } : {}
+      });
+      const tid = String(created?.ticketId || "");
+      return {
+        ok: true,
+        mode: "local",
+        action: "ticket",
+        data: created,
+        reply: snap.paused ? `\u{1F4DD} \u5DF2\u8BB0\u5165\u6682\u5B58\u961F\u5217\uFF08${tid || title}\uFF09\uFF0C\u7B49\u4F60\u53D1\u300C\u7EE7\u7EED\u300D\u5C31\u4F1A\u7ACB\u523B\u5B89\u6392 AI \u5F00\u59CB\u505A\u3002` : `${urgent ? "\u26A1 \u5DF2\u52A0\u6025\u6D3E\u5355" : "\u{1F680} \u5DF2\u65B0\u5EFA\u4EFB\u52A1"} ${tid ? `\uFF08${tid}\uFF09` : ""} \u5E76\u9001\u5165\u6267\u884C\u961F\u5217\uFF01${urgent ? "\uFF08\u8C41\u514D\u5CF0\u8C37\u9650\u6D41\uFF09" : "\u505A\u597D\u6216\u9A8C\u6536\u65F6\u4F1A\u63D0\u9192\u4F60\u3002"}`
+      };
+    } catch (err) {
+      return { ok: false, mode: "local", action: "ticket", reply: `\u8BB0\u4EFB\u52A1\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  if (parsed.kind === "draft") {
+    try {
+      const drafted = await callTool("wb_plan", {
+        action: "draft",
+        text: parsed.text,
+        summary: parsed.text,
+        topic: "mobile-idea"
+      });
+      return {
+        ok: true,
+        mode: "local",
+        action: "draft",
+        data: drafted,
+        reply: `\u{1F4A1} \u5DF2\u8BB0\u5165\u684C\u9762\u7AEF\u300C\u84DD\u56FE\u8349\u7A3F\u7BB1\u300D\uFF08${clipText2(parsed.text, 36)}\uFF09\uFF0C\u53EF\u5728\u84DD\u56FE\u9762\u677F\u968F\u65F6\u6536\u5F55\u6216\u6D3E\u5355\u3002`
+      };
+    } catch (err) {
+      return { ok: false, mode: "local", action: "draft", reply: `\u8BB0\u8349\u7A3F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  if (parsed.kind === "reply") {
+    if (snap.questions.length === 0) {
+      return { ok: true, mode: "local", action: "reply", reply: "\u2705 \u76EE\u524D\u6CA1\u6709\u5F85\u62CD\u677F\u7684\u95EE\u9898\uFF0C\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A\u4F60\u7684\u60F3\u6CD5\u300D\u5373\u53EF\u52A0\u4EFB\u52A1\u3002" };
+    }
+    const target = parsed.questionRef ? snap.questions.find((q) => q.questionId === parsed.questionRef) : parsed.index ? snap.questions[parsed.index - 1] : snap.questions.length === 1 ? snap.questions[0] : void 0;
+    if (!target) {
+      const list2 = snap.questions.map((q, i) => `${i + 1}. ${clipText2(q.question, 60)}`).join("\n");
+      return { ok: false, mode: "unhandled", action: "reply", reply: `\u5F53\u524D\u6709 ${snap.questions.length} \u4E2A\u95EE\u9898\u5728\u7B49\u62CD\u677F\uFF0C\u8BF7\u5E26\u9898\u53F7\u56DE\u590D\uFF08\u6BD4\u5982\u300C1 \u90092\u300D\uFF09\uFF1A
+${list2}` };
+    }
+    try {
+      const answer = resolveOptionAnswer(target, parsed.answer);
+      const resolved = await callTool("wb_ticket", { action: "resolve_question", questionId: target.questionId, answer });
+      return { ok: true, mode: "local", action: "reply", reply: `\u{1F44D} \u5DF2\u6536\u5230\u4F60\u7684\u51B3\u5B9A\uFF1A\u300C${clipText2(answer, 60)}\u300D\uFF0C\u5DF2\u8F6C\u544A AI \u7EE7\u7EED\u5F80\u4E0B\u505A\uFF01`, data: resolved };
+    } catch (err) {
+      return { ok: false, mode: "unhandled", action: "reply", reply: `\u88C1\u51B3\u63D0\u4EA4\u5931\u8D25\uFF08\u53EF\u80FD\u8BE5\u95EE\u9898\u5DF2\u88AB\u5173\u95ED\uFF09\uFF1A${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  return runReincarnateCommand(parsed.note, actor, deps);
+}
 
 // parts/remote-commander/mobile-ui.ts
 function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
@@ -15899,231 +16717,6 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
 </html>`;
 }
 
-// parts/remote-commander/parser.ts
-var HELP_SET = /* @__PURE__ */ new Set(["/help", "help", "/wb", "wb", "\u5E2E\u52A9", "\u83DC\u5355", "\u6307\u4EE4", "\u600E\u4E48\u7528", "\u547D\u4EE4", "\u5FEB\u6377\u6307\u4EE4"]);
-var STATUS_SET = /* @__PURE__ */ new Set(["/status", "status", "/s", "\u8FDB\u5EA6", "\u72B6\u6001", "\u770B\u770B\u8FDB\u5EA6", "\u67E5\u8FDB\u5EA6", "\u67E5\u770B\u8FDB\u5EA6", "\u5728\u5E72\u561B", "\u505A\u5230\u54EA\u4E86", "\u60C5\u51B5"]);
-var PAUSE_SET = /* @__PURE__ */ new Set(["/pause", "pause", "\u6682\u505C", "\u5148\u505C\u4E00\u4E0B", "\u6682\u505C\u6D3E\u5355", "\u522B\u6D3E\u5355\u4E86", "\u505C\u4E00\u4E0B"]);
-var RESUME_SET = /* @__PURE__ */ new Set(["/resume", "resume", "\u7EE7\u7EED", "\u6062\u590D", "\u5F00\u95F8", "\u6062\u590D\u6D3E\u5355", "\u7EE7\u7EED\u5E72\u6D3B"]);
-var RESTART_SET = /* @__PURE__ */ new Set(["/restart", "restart", "\u91CD\u542F", "\u91CD\u542F\u4E00\u4E0B", "\u9759\u9ED8\u91CD\u542F"]);
-var REINCARNATE_SET = /* @__PURE__ */ new Set(["/reincarnate", "reincarnate", "/rebirth", "\u8F6C\u751F", "\u4E3B\u63A7\u8F6C\u751F", "\u6362\u4E3B\u63A7", "\u6362\u65B0\u4E3B\u63A7", "\u65B0\u5F00\u4E3B\u63A7", "\u91CD\u7F6E\u4E3B\u63A7"]);
-var YES_WORDS = /* @__PURE__ */ new Set(["\u540C\u610F", "\u597D", "\u597D\u7684", "\u901A\u8FC7", "\u53EF\u4EE5", "\u884C", "\u786E\u5B9A", "\u6279\u51C6", "\u91C7\u7528", "\u5C31\u8FD9\u4E2A", "ok", "yes", "y"]);
-var NO_WORDS = /* @__PURE__ */ new Set(["\u62D2\u7EDD", "\u4E0D\u540C\u610F", "\u5426", "\u53D6\u6D88", "\u7B97\u4E86", "\u4E0D\u884C", "\u8DF3\u8FC7", "no", "n"]);
-function stripTrailingPunct(text3) {
-  return text3.trim().replace(/[。！？!?,，、；;.\s]+$/g, "");
-}
-function parseRemoteCommand(rawText, openQuestions = []) {
-  const trimmed = String(rawText ?? "").trim();
-  if (!trimmed) return { kind: "help" };
-  const clean2 = stripTrailingPunct(trimmed);
-  const lower = clean2.toLowerCase();
-  if (HELP_SET.has(lower)) return { kind: "help" };
-  if (STATUS_SET.has(lower)) return { kind: "status" };
-  if (PAUSE_SET.has(lower)) return { kind: "pause" };
-  if (RESUME_SET.has(lower)) return { kind: "resume" };
-  if (RESTART_SET.has(lower)) return { kind: "restart" };
-  if (REINCARNATE_SET.has(lower)) return { kind: "reincarnate" };
-  const reincarnateMatch = /^(?:\/reincarnate|\/rebirth|主控转生|转生|换新主控|重置主控)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
-  if (reincarnateMatch && reincarnateMatch[1].trim()) {
-    return { kind: "reincarnate", note: reincarnateMatch[1].trim() };
-  }
-  const urgentMatch = /^(?:\/urgent|急单|加急)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed) || /^⚡(?:\s*[:：]\s*|\s*)(.+)$/is.exec(trimmed);
-  if (urgentMatch && urgentMatch[1].trim()) {
-    return { kind: "ticket", text: urgentMatch[1].trim(), urgent: true };
-  }
-  const draftMatch = /^(?:\/draft|草稿|灵感|便签)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
-  if (draftMatch && draftMatch[1].trim()) {
-    return { kind: "draft", text: draftMatch[1].trim() };
-  }
-  const ticketMatch = /^(?:\/ticket|\/todo|新建|待办|许愿|加个任务|加任务)(?:\s*[:：]\s*|\s+)(.+)$/is.exec(trimmed);
-  if (ticketMatch) {
-    const body = ticketMatch[1].trim();
-    if (body) return { kind: "ticket", text: body };
-  }
-  const slashReply = /^\/(?:reply|decide)\s+(\S+)\s+(.+)$/is.exec(trimmed);
-  if (slashReply) {
-    const ref = slashReply[1].trim();
-    const ans = slashReply[2].trim();
-    const num = /^\d+$/.test(ref) ? Number(ref) : void 0;
-    return {
-      kind: "reply",
-      ...num ? { index: num } : { questionRef: ref },
-      answer: ans,
-      explicit: true
-    };
-  }
-  const slashSingleReply = /^\/(?:reply|decide)\s+(.+)$/is.exec(trimmed);
-  if (slashSingleReply) {
-    return {
-      kind: "reply",
-      answer: slashSingleReply[1].trim(),
-      explicit: true
-    };
-  }
-  const indexedZh = /^(\d{1,2})\s*(?:号|题)?\s*(?:选|[:：]|\s+)\s*(.+)$/is.exec(clean2);
-  if (indexedZh) {
-    return {
-      kind: "reply",
-      index: Number(indexedZh[1]),
-      answer: indexedZh[2].trim(),
-      explicit: true
-    };
-  }
-  if (openQuestions.length > 0) {
-    const bareNum = /^(\d{1,2})$/.exec(clean2);
-    if (bareNum) {
-      return { kind: "reply", answer: bareNum[1], explicit: false };
-    }
-    const pickNum = /^(?:选|第)\s*(\d{1,2})\s*个?$/.exec(clean2);
-    if (pickNum) {
-      return { kind: "reply", answer: pickNum[1], explicit: false };
-    }
-    if (YES_WORDS.has(lower) || NO_WORDS.has(lower)) {
-      return { kind: "reply", answer: clean2, explicit: false };
-    }
-  }
-  return { kind: "wish", text: trimmed };
-}
-function resolveOptionAnswer(question, rawAnswer) {
-  const clean2 = rawAnswer.trim();
-  const options = Array.isArray(question.options) ? question.options : [];
-  if (options.length === 0) return clean2;
-  if (/^\d{1,2}$/.test(clean2)) {
-    const idx = Number(clean2);
-    if (idx >= 1 && idx <= options.length) {
-      return options[idx - 1];
-    }
-  }
-  const pick2 = /^(?:选|第)\s*(\d{1,2})\s*个?$/.exec(clean2);
-  if (pick2) {
-    const idx = Number(pick2[1]);
-    if (idx >= 1 && idx <= options.length) {
-      return options[idx - 1];
-    }
-  }
-  return clean2;
-}
-
-// parts/remote-commander/reincarnate.ts
-async function rebindImTargets(sid, deps) {
-  const targets = deps.store.getConfig().targets;
-  for (const t of targets) {
-    await bindChatToSession(deps.getDshIm, t.botId, t.targetId, sid).catch(() => {
-    });
-  }
-}
-async function runReincarnateCommand(note, actor, deps) {
-  if (typeof deps.spawnCoordinator !== "function") {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7ED1\u5B9A\u3002"
-    };
-  }
-  let sp;
-  try {
-    sp = await deps.spawnCoordinator({ reason: "remote-reincarnate", wake: false });
-  } catch (err) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
-    };
-  }
-  if (!sp || sp.ok === false || typeof sp.sessionId !== "string" || !sp.sessionId.trim()) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "reincarnate",
-      reply: `\u4E3B\u63A7\u8F6C\u751F\u5931\u8D25\uFF1A${sp?.error || "\u672A\u80FD\u521B\u5EFA\u65B0\u4F1A\u8BDD"}`
-    };
-  }
-  const sid = sp.sessionId.trim();
-  const rec = sp.recoverySummary?.trim() || "\u7A7A\u767D\u5F00\u5C40";
-  const prompt = note ? `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002
-\u7528\u6237\u6700\u65B0\u4EA4\u4EE3\uFF1A${note}` : `[\u4E3B\u63A7\u8F6C\u751F\u4EA4\u63A5 \xB7 \u6765\u81EA ${actor}] \u4F60\u662F\u521A\u8F6C\u751F\u63A5\u68D2\u7684\u65B0\u4E3B\u63A7\u4F1A\u8BDD\uFF08\u4E0A\u4E0B\u6587\u5168\u65B0\u5E72\u51C0\uFF09\u3002\u53F0\u9762\u78C1\u76D8\u6062\u590D\u6458\u8981\uFF1A${rec}\u3002\u8BF7\u7B80\u77ED\u62A5\u5230\u5E76\u7EE7\u7EED\u8DDF\u8FDB\u53F0\u9762\u4E8B\u9879\u3002`;
-  await deps.sendToCoordinator(sid, prompt);
-  await rebindImTargets(sid, deps);
-  return {
-    ok: true,
-    mode: "coordinator",
-    action: "reincarnate",
-    reply: "\u267B\uFE0F \u5DF2\u5B8C\u6210\u4E3B\u63A7\u8F6C\u751F\uFF01\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5DF2\u63A5\u7BA1\u53F0\u9762\u84DD\u56FE\u4E0E\u5DE5\u5355\uFF0C\u684C\u9762\u7A97\u53E3\u5DF2\u81EA\u52A8\u5207\u5165\u65B0\u5BF9\u8BDD\u3002",
-    data: {
-      sessionId: sid,
-      previousSessionId: sp.previousSessionId ?? null,
-      recoverySummary: rec
-    }
-  };
-}
-async function deliverOrAutoSpawnWish(wishText, actor, deps) {
-  let sid = deps.getCoordinatorSessionId().trim();
-  let autoSpawned = false;
-  let recovery = "";
-  if (!sid && typeof deps.spawnCoordinator === "function") {
-    try {
-      const sp = await deps.spawnCoordinator({ reason: "remote-auto-start", wake: false });
-      if (sp && sp.ok !== false && typeof sp.sessionId === "string" && sp.sessionId.trim()) {
-        sid = sp.sessionId.trim();
-        autoSpawned = true;
-        recovery = typeof sp.recoverySummary === "string" ? sp.recoverySummary : "";
-      }
-    } catch {
-    }
-  }
-  if (!sid) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "wish",
-      reply: `\u76EE\u524D\u8FD8\u6CA1\u6709\u5F00\u542F\u5DE5\u4F5C\u53F0\u603B\u63A7\u5BF9\u8BDD\u3002\u60F3\u8BB0\u4E3A\u5F85\u529E\u53EF\u4EE5\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A${wishText.slice(0, 24)}\u300D\uFF0C\u6216\u5728\u7535\u8111\u7AEF\u5148\u5F00\u542F\u5DE5\u4F5C\u53F0\u3002`
-    };
-  }
-  const forwarded = await deps.sendToCoordinator(sid, `[\u6765\u81EA\u624B\u673A\u8FDC\u7A0B\u6D88\u606F \xB7 ${actor}] ${wishText}`);
-  if (autoSpawned) await rebindImTargets(sid, deps);
-  if (!forwarded.ok) {
-    return {
-      ok: false,
-      mode: "unhandled",
-      action: "wish",
-      reply: `\u6682\u65F6\u8054\u7CFB\u4E0D\u4E0A\u603B\u63A7 AI\uFF08${forwarded.error || "\u4F1A\u8BDD\u5FD9"}\uFF09\u3002\u4F60\u4E5F\u53EF\u4EE5\u53D1\u300C\u65B0\u5EFA\uFF1Axxx\u300D\u76F4\u63A5\u6392\u8FDB\u4EFB\u52A1\u961F\u5217\u3002`
-    };
-  }
-  return {
-    ok: true,
-    mode: "coordinator",
-    action: "wish",
-    reply: autoSpawned ? "\u{1F680} \u5F53\u524D\u5DE5\u7A0B\u5C1A\u672A\u5F00\u542F\u4E3B\u63A7\uFF0C\u5DF2\u81EA\u52A8\u62C9\u8D77\u65B0\u4E3B\u63A7\u4F1A\u8BDD\u5E76\u8F6C\u8FBE\u4F60\u7684\u9700\u6C42\uFF01" : "\u{1F4AC} \u5DF2\u628A\u4F60\u7684\u8BDD\u8F6C\u8FBE\u7ED9\u603B\u63A7 AI\uFF0C\u6709\u7ED3\u679C\u4F1A\u7B2C\u4E00\u65F6\u95F4\u901A\u77E5\u4F60\u3002",
-    ...autoSpawned ? { data: { sessionId: sid, autoSpawned: true, recoverySummary: recovery } } : {}
-  };
-}
-
-// parts/remote-commander/structured.ts
-function formatStructuredRemotePrompt(input) {
-  const quotes = Array.isArray(input.ownerQuotes) ? input.ownerQuotes.map((q) => String(q ?? "").trim()).filter(Boolean) : [];
-  const factLines = Array.isArray(input.facts) ? input.facts.map((f) => `- ${String(f ?? "").trim()}`).filter((s) => s.length > 2) : input.facts && typeof input.facts === "object" ? Object.entries(input.facts).map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`) : [];
-  const rawDraft = typeof input.l1Draft === "string" ? input.l1Draft.trim() : "";
-  const blocks = [];
-  if (input.taskId) blocks.push(`\u5173\u8054\u4EFB\u52A1\u5355\u53F7\uFF1A${input.taskId}`);
-  if (quotes.length > 0) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
-${quotes.map((q) => `> ${q}`).join("\n")}`);
-  else if (input.text.trim()) blocks.push(`\u3010\u673A\u4E3B\u539F\u8BDD\u3011
-> ${input.text.trim()}`);
-  if (factLines.length > 0) blocks.push(`\u3010\u73B0\u573A\u4E8B\u5B9E\u3011
-${factLines.join("\n")}`);
-  if (rawDraft) blocks.push(`\u3010\u7AEF\u4FA7\u53C2\u8003\u8349\u7A3F\u3011
-${rawDraft}`);
-  if (quotes.length > 0 && input.text.trim() && !quotes.includes(input.text.trim())) blocks.push(`\u3010\u8865\u5145\u8BF4\u660E\u3011
-${input.text.trim()}`);
-  return blocks.join("\n\n").trim() || input.text.trim();
-}
-function hasStructuredFields(input) {
-  return Boolean(
-    input.escalateToMainBrain || input.directWorker || input.roleId || input.tier && input.tier !== "auto" || input.contextMode || input.facts !== void 0 || input.ownerQuotes !== void 0 || input.l1Draft !== void 0
-  );
-}
-
 // parts/remote-commander/router.ts
 async function executeRemoteCommand(input, deps) {
   const idKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
@@ -16133,13 +16726,22 @@ async function executeRemoteCommand(input, deps) {
   }
   const snap = readBoardSnapshot(deps.chassis, deps.workspaceDir);
   const actor = input.senderId?.trim() || input.channel?.trim() || "remote";
+  const requestId = typeof input.requestId === "string" && input.requestId.trim() ? input.requestId.trim() : randomUUID3();
+  const mobileSessionId = typeof input.mobileSessionId === "string" && input.mobileSessionId.trim() ? input.mobileSessionId.trim() : "default";
+  const rawWait = typeof input.waitMs === "number" && Number.isFinite(input.waitMs) ? input.waitMs : input.channel === "shellmind" ? 1e4 : 0;
+  const waitMs = Math.min(25e3, Math.max(0, Math.floor(rawWait)));
   const callTool = async (name, args) => {
     const tool = deps.chassis.getTools().find((t) => t.name === name);
     if (!tool) throw new Error(`\u5DE5\u5177 ${name} \u5F53\u524D\u672A\u542F\u7528`);
     return tool.execute(args, { actor, role: "coordinator", workspaceDir: deps.workspaceDir });
   };
+  const parsed = parseRemoteCommand(input.text, snap.questions);
+  const hasText = input.text.trim().length > 0;
+  const isExplicitVerb = parsed.kind !== "wish" && (hasText || !input.directWorker && input.tier !== "errand_no_qa" && !hasStructuredFields(input)) && !(parsed.kind === "reply" && !parsed.explicit && input.contextMode === "life");
   let result;
-  if (input.directWorker || input.tier === "errand_no_qa") {
+  if (isExplicitVerb) {
+    result = await executeLocalParsedCommand(parsed, snap, actor, callTool, deps);
+  } else if (input.directWorker || input.tier === "errand_no_qa") {
     const prompt = formatStructuredRemotePrompt(input);
     const title = clipText2(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "\u8FDC\u7A0B\u5FEB\u5355\u4EFB\u52A1", 32);
     const roleId = input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand";
@@ -16173,120 +16775,25 @@ async function executeRemoteCommand(input, deps) {
         reply: `\u5FEB\u5355\u76F4\u6D3E\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}`
       };
     }
-  } else if (input.escalateToMainBrain || input.tier && input.tier !== "auto") {
-    const prompt = formatStructuredRemotePrompt(input);
-    const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
-    result = { ...res, contractVersion: 2, effectiveTier: input.tier === "l1_web" ? "l1_web" : "l3_main" };
   } else {
-    const parsed = parseRemoteCommand(input.text, snap.questions);
-    if (parsed.kind === "help") {
-      result = { ok: true, mode: "local", action: "help", reply: formatHelpCard() };
-    } else if (parsed.kind === "status") {
-      result = { ok: true, mode: "local", action: "status", reply: formatStatusCard(snap), data: snap };
-    } else if (parsed.kind === "pause") {
-      setWorkspacePaused(deps.workspaceDir, true, `remote:${actor}`);
-      deps.chassis.emit("remote.updated", { paused: true, at: (/* @__PURE__ */ new Date()).toISOString() });
-      result = {
-        ok: true,
-        mode: "local",
-        action: "pause",
-        data: { paused: true },
-        reply: "\u23F8 \u5DF2\u6682\u505C\u81EA\u52A8\u5F80\u4E0B\u6D3E\u5355\uFF01\u6B63\u5728\u505A\u7684\u4EFB\u52A1\u4F1A\u5B89\u5168\u6536\u5C3E\uFF0C\u65B0\u4EFB\u52A1\u4F1A\u5148\u6392\u961F\u7B49\u4F60\u6062\u590D\uFF08\u53D1\u300C\u7EE7\u7EED\u300D\u5373\u53EF\u5F00\u95F8\uFF09\u3002"
-      };
-    } else if (parsed.kind === "resume") {
-      setWorkspacePaused(deps.workspaceDir, false);
-      deps.chassis.emit("remote.updated", { paused: false, at: (/* @__PURE__ */ new Date()).toISOString() });
-      result = {
-        ok: true,
-        mode: "local",
-        action: "resume",
-        data: { paused: false },
-        reply: snap.held > 0 ? `\u25B6 \u5DF2\u6062\u590D\u81EA\u52A8\u6D3E\u5355\uFF08\u53E6\u6709 ${snap.held} \u4E2A\u624B\u52A8\u6682\u5B58\u4EFB\u52A1\u4FDD\u6301\u5F85\u786E\u8BA4\u72B6\u6001\uFF09\u3002` : "\u25B6 \u5DF2\u6062\u590D\u81EA\u52A8\u6D3E\u5355\uFF0C\u5DE5\u4F5C\u53F0\u7EE7\u7EED\u5F80\u524D\u63A8\u3002"
-      };
-    } else if (parsed.kind === "restart") {
-      try {
-        const reloadRes = await callTool("wb_reload", { mode: "auto" });
-        if (reloadRes && reloadRes.ok === false) {
-          result = { ok: false, mode: "local", action: "restart", reply: `\u6682\u65F6\u65E0\u6CD5\u91CD\u542F\uFF1A${String(reloadRes.error || reloadRes.reason || "\u5F53\u524D\u5BBF\u4E3B\u73AF\u5883\u4E0D\u652F\u6301")}`, data: reloadRes };
-        } else {
-          const tier = String(reloadRes?.tier || reloadRes?.mode || "hot");
-          result = {
-            ok: true,
-            mode: "local",
-            action: "restart",
-            data: reloadRes,
-            reply: tier === "hot" ? "\u267B\uFE0F \u5DF2\u6267\u884C\u65E0\u611F\u70ED\u66F4\u65B0\uFF0C\u5DE5\u4F5C\u53F0\u4E0D\u7528\u91CD\u542F\u5C31\u5DF2\u662F\u6700\u65B0\u72B6\u6001\u3002" : "\u{1F7E1} \u5DF2\u9884\u7EA6\u65E0\u6253\u6270\u9759\u9ED8\u91CD\u542F\uFF0C\u7B49\u5F53\u524D\u4EE3\u7406\u548C\u7535\u8111\u64CD\u4F5C\u7A7A\u95F2\u51E0\u79D2\u540E\u5C31\u4F1A\u81EA\u52A8\u91CD\u542F\u5E76\u5411\u4F60\u62A5\u5E73\u5B89\u3002"
-          };
-        }
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "restart", reply: `\u6682\u65F6\u65E0\u6CD5\u91CD\u542F\uFF1A${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "ticket") {
-      try {
-        const title = clipText2(parsed.text, 28) || "\u624B\u673A\u65B0\u589E\u4EFB\u52A1";
-        const urgent = parsed.urgent === true;
-        const created = await callTool("wb_ticket", {
-          action: "quick",
-          title,
-          goal: parsed.text,
-          ...urgent ? { urgent: true } : {}
-        });
-        const tid = String(created?.ticketId || "");
-        result = {
-          ok: true,
-          mode: "local",
-          action: "ticket",
-          data: created,
-          reply: snap.paused ? `\u{1F4DD} \u5DF2\u8BB0\u5165\u6682\u5B58\u961F\u5217\uFF08${tid || title}\uFF09\uFF0C\u7B49\u4F60\u53D1\u300C\u7EE7\u7EED\u300D\u5C31\u4F1A\u7ACB\u523B\u5B89\u6392 AI \u5F00\u59CB\u505A\u3002` : `${urgent ? "\u26A1 \u5DF2\u52A0\u6025\u6D3E\u5355" : "\u{1F680} \u5DF2\u65B0\u5EFA\u4EFB\u52A1"} ${tid ? `\uFF08${tid}\uFF09` : ""} \u5E76\u9001\u5165\u6267\u884C\u961F\u5217\uFF01${urgent ? "\uFF08\u8C41\u514D\u5CF0\u8C37\u9650\u6D41\uFF09" : "\u505A\u597D\u6216\u9A8C\u6536\u65F6\u4F1A\u63D0\u9192\u4F60\u3002"}`
-        };
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "ticket", reply: `\u8BB0\u4EFB\u52A1\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "draft") {
-      try {
-        const drafted = await callTool("wb_plan", {
-          action: "draft",
-          text: parsed.text,
-          summary: parsed.text,
-          topic: "mobile-idea"
-        });
-        result = {
-          ok: true,
-          mode: "local",
-          action: "draft",
-          data: drafted,
-          reply: `\u{1F4A1} \u5DF2\u8BB0\u5165\u684C\u9762\u7AEF\u300C\u84DD\u56FE\u8349\u7A3F\u7BB1\u300D\uFF08${clipText2(parsed.text, 36)}\uFF09\uFF0C\u53EF\u5728\u84DD\u56FE\u9762\u677F\u968F\u65F6\u6536\u5F55\u6216\u6D3E\u5355\u3002`
-        };
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "draft", reply: `\u8BB0\u8349\u7A3F\u5931\u8D25\uFF1A${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "reply") {
-      if (snap.questions.length === 0) {
-        result = { ok: true, mode: "local", action: "reply", reply: "\u2705 \u76EE\u524D\u6CA1\u6709\u5F85\u62CD\u677F\u7684\u95EE\u9898\uFF0C\u76F4\u63A5\u53D1\u300C\u65B0\u5EFA\uFF1A\u4F60\u7684\u60F3\u6CD5\u300D\u5373\u53EF\u52A0\u4EFB\u52A1\u3002" };
-      } else {
-        const target = parsed.questionRef ? snap.questions.find((q) => q.questionId === parsed.questionRef) : parsed.index ? snap.questions[parsed.index - 1] : snap.questions.length === 1 ? snap.questions[0] : void 0;
-        if (!target) {
-          const list2 = snap.questions.map((q, i) => `${i + 1}. ${clipText2(q.question, 60)}`).join("\n");
-          result = { ok: false, mode: "unhandled", action: "reply", reply: `\u5F53\u524D\u6709 ${snap.questions.length} \u4E2A\u95EE\u9898\u5728\u7B49\u62CD\u677F\uFF0C\u8BF7\u5E26\u9898\u53F7\u56DE\u590D\uFF08\u6BD4\u5982\u300C1 \u90092\u300D\uFF09\uFF1A
-${list2}` };
-        } else {
-          try {
-            const answer = resolveOptionAnswer(target, parsed.answer);
-            const resolved = await callTool("wb_ticket", { action: "resolve_question", questionId: target.questionId, answer });
-            result = { ok: true, mode: "local", action: "reply", reply: `\u{1F44D} \u5DF2\u6536\u5230\u4F60\u7684\u51B3\u5B9A\uFF1A\u300C${clipText2(answer, 60)}\u300D\uFF0C\u5DF2\u8F6C\u544A AI \u7EE7\u7EED\u5F80\u4E0B\u505A\uFF01`, data: resolved };
-          } catch (err) {
-            result = { ok: false, mode: "unhandled", action: "reply", reply: `\u88C1\u51B3\u63D0\u4EA4\u5931\u8D25\uFF08\u53EF\u80FD\u8BE5\u95EE\u9898\u5DF2\u88AB\u5173\u95ED\uFF09\uFF1A${err instanceof Error ? err.message : String(err)}` };
-          }
-        }
-      }
-    } else if (parsed.kind === "reincarnate") {
-      result = await runReincarnateCommand(parsed.note, actor, deps);
-    } else if (hasStructuredFields(input)) {
-      const prompt = formatStructuredRemotePrompt(input);
-      const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
-      result = { ...res, contractVersion: 2 };
+    const effectiveTier = input.escalateToMainBrain || input.tier && input.tier !== "auto" ? input.tier === "l1_web" ? "l1_web" : "l3_main" : void 0;
+    const isLifeRoute = input.contextMode === "life" || input.channel === "shellmind" && input.contextMode !== "engineering";
+    if (isLifeRoute) {
+      result = await dispatchLifePrompt(input, { requestId, mobileSessionId, waitMs, effectiveTier }, deps);
     } else {
-      result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
+      const structured = hasStructuredFields(input);
+      const prompt = structured ? formatStructuredRemotePrompt(input) : parsed.kind === "wish" ? parsed.text : input.text.trim();
+      const trackReply = Boolean(
+        input.channel === "shellmind" || input.waitMs !== void 0 || input.requestId !== void 0 || input.contextMode === "engineering"
+      );
+      result = await dispatchCoordinatorPrompt(prompt, actor, {
+        requestId,
+        mobileSessionId,
+        waitMs,
+        trackReply,
+        contractV2: structured,
+        effectiveTier
+      }, deps);
     }
   }
   if (idKey && result.ok) deps.store.rememberCommand(idKey, result);
@@ -16369,7 +16876,7 @@ function registerRemoteRoutes(deps) {
   mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const t = body.template;
     const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-    const targetDir = body.scope === "workspace" ? join51(deps.workspaceDir, ".workbench", "parts") : join51(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join52(deps.workspaceDir, ".workbench", "parts") : join52(deps.homeDir, "parts");
     if (template === "companion") {
       const mounted = await ensureCompanionMounted(deps, { force: true, targetDir });
       sendJson8(ctx.res, mounted.ok ? 200 : 500, mounted);
@@ -16451,11 +16958,16 @@ function registerRemoteRoutes(deps) {
     sendJson8(ctx.res, 200, await bindChatToSession(deps.getDshIm, botId, targetId, deps.getCoordinatorSessionId().trim()));
   }));
   mountRoute("/remote/command", guardPost({}, async (body, ctx) => {
+    const rawWait = typeof body.waitMs === "number" ? body.waitMs : typeof body.waitMs === "string" && body.waitMs.trim() ? Number(body.waitMs) : void 0;
     const out = await executeRemoteCommand({
       channel: typeof body.channel === "string" ? body.channel : "http",
       senderId: typeof body.senderId === "string" ? body.senderId : "remote",
       text: typeof body.text === "string" ? body.text : "",
       idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : void 0,
+      requestId: typeof body.requestId === "string" ? body.requestId : void 0,
+      mobileSessionId: typeof body.mobileSessionId === "string" ? body.mobileSessionId : void 0,
+      mobileSessionTitle: typeof body.mobileSessionTitle === "string" ? body.mobileSessionTitle : void 0,
+      waitMs: typeof rawWait === "number" && Number.isFinite(rawWait) ? rawWait : void 0,
       contextMode: body.contextMode === "life" || body.contextMode === "engineering" ? body.contextMode : void 0,
       tier: body.tier === "auto" || body.tier === "l1_web" || body.tier === "errand_no_qa" || body.tier === "l3_main" ? body.tier : void 0,
       escalateToMainBrain: body.escalateToMainBrain === true,
@@ -16467,6 +16979,17 @@ function registerRemoteRoutes(deps) {
       ...typeof body.roleId === "string" && body.roleId.trim() ? { roleId: body.roleId.trim() } : {}
     }, deps);
     sendJson8(ctx.res, 200, out);
+  }));
+  mountRoute("/remote/replies", guardGet((ctx) => {
+    const reqId = ctx.url?.searchParams?.get("requestId")?.trim() || "";
+    if (reqId) {
+      const item = deps.replyTracker?.get(reqId) ?? null;
+      sendJson8(ctx.res, 200, { ok: true, status: item ? item.status : "not_found", item });
+      return;
+    }
+    const mobileSessionId = ctx.url?.searchParams?.get("mobileSessionId")?.trim() || void 0;
+    const since = ctx.url?.searchParams?.get("since")?.trim() || void 0;
+    sendJson8(ctx.res, 200, { ok: true, items: deps.replyTracker?.list({ mobileSessionId, since }) ?? [] });
   }));
   mountRoute("/remote/token", guardPost({ loopbackOnly: true }, (body, ctx) => {
     const action = typeof body.action === "string" ? body.action.trim() : "reveal";
@@ -16783,7 +17306,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync32(join52(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync32(join53(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -16803,6 +17326,7 @@ var remoteCommanderPart = {
     "route:/remote/test",
     "route:/remote/bind",
     "route:/remote/command",
+    "route:/remote/replies",
     "route:/remote/token",
     "route:/remote/ui",
     "route:/remote/guide",
@@ -16811,7 +17335,8 @@ var remoteCommanderPart = {
     "route:/remote/mcp",
     "route:/remote/mobile",
     "route:/remote/companion/install",
-    "event:remote.notify"
+    "event:remote.notify",
+    "event:remote.reply"
   ],
   standalone: true,
   mount(chassis, env) {
@@ -16853,13 +17378,18 @@ var remoteCommanderPart = {
       }
       return "";
     };
+    const getRuntime = () => {
+      const direct = config.sessionRuntime;
+      if (direct && typeof direct.send === "function") return direct;
+      return [...chassis.getRuntimes?.() ?? []].find((d) => typeof d.send === "function");
+    };
     const sendToCoordinator = async (sessionId, message) => {
       if (sessionId.startsWith("external:")) {
         chassis.timeline.append({ kind: "sync", topic: "remote-wish", actor: "human:remote", to: "@coordinator", summary: message });
         chassis.emit("agent.sync", { to: "@coordinator", topic: "remote-wish", summary: message, at: (/* @__PURE__ */ new Date()).toISOString() });
         return { ok: true };
       }
-      const rt = config.sessionRuntime ?? [...chassis.getRuntimes?.() ?? []].find((d) => typeof d.send === "function");
+      const rt = getRuntime();
       if (!rt || typeof rt.send !== "function") return { ok: false, error: "\u5F53\u524D\u73AF\u5883\u5C1A\u672A\u5C31\u7EEA" };
       try {
         const res = await rt.send(sessionId, message, "queue");
@@ -16874,6 +17404,7 @@ var remoteCommanderPart = {
       fetchImpl: typeof config.remoteFetch === "function" ? config.remoteFetch : void 0,
       onNotify: (ev) => chassis.emit("remote.notify", { event: "remote.notify", ...ev })
     });
+    const replyTracker = new RemoteReplyTracker();
     const spawnCoordinator = typeof config.spawnCoordinator === "function" ? (opts) => config.spawnCoordinator(opts) : void 0;
     const routerDeps = {
       chassis,
@@ -16885,6 +17416,8 @@ var remoteCommanderPart = {
       feishuIntake,
       getDshIm,
       getCoordinatorSessionId,
+      getRuntime,
+      replyTracker,
       sendToCoordinator,
       spawnCoordinator,
       getApiBase
@@ -16934,7 +17467,7 @@ var remoteCommanderPart = {
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-          const targetDir = args.scope === "workspace" ? join52(env.workspaceDir, ".workbench", "parts") : join52(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join53(env.workspaceDir, ".workbench", "parts") : join53(env.homeDir, "parts");
           if (template === "companion") {
             return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
           }
@@ -16990,7 +17523,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync46(join52(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync46(join53(env.workspaceDir, ".workbench"))
         };
       }
     });
@@ -17204,6 +17737,7 @@ var BRIDGE_EVENTS = [
   "reload.recovered",
   "remote.updated",
   "remote.notify",
+  "remote.reply",
   "mobile.updated",
   "coordinator.reincarnated"
 ];

@@ -84,6 +84,23 @@ export interface AgentSessionHandle {
   meta?: Record<string, unknown>;
 }
 
+export interface RuntimeSessionState {
+  cursor: number;
+  active: boolean;
+  running: boolean;
+  queue?: unknown[];
+  pendingInput?: unknown;
+}
+
+export interface RuntimeWaitReplyResult {
+  reason: string;
+  cursor: number;
+  reply: string;
+  model?: string;
+  provider?: string;
+  pendingInput?: unknown;
+}
+
 /** Generic outbound driver for any agent runtime (built-in DSH session, ACP, CLI, or remote). */
 export interface AgentRuntimeDriver {
   id: string;
@@ -104,6 +121,11 @@ export interface AgentRuntimeDriver {
     content: string,
     mode?: "queue" | "steer",
   ) => Promise<{ accepted: boolean; reply?: string }>;
+  getState?: (sessionId: string) => Promise<RuntimeSessionState | null>;
+  waitForReply?: (
+    sessionId: string,
+    opts?: { afterSeq?: number; timeoutMs?: number; maxMessages?: number; signal?: AbortSignal },
+  ) => Promise<RuntimeWaitReplyResult>;
   subscribe?: (
     sessionId: string,
     onEvent: (ev: { type: string; payload: unknown }) => void,

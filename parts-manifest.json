@@ -222,6 +222,7 @@
         "route:/remote/test",
         "route:/remote/bind",
         "route:/remote/command",
+        "route:/remote/replies",
         "route:/remote/token",
         "route:/remote/ui",
         "route:/remote/guide",
@@ -230,7 +231,8 @@
         "route:/remote/mcp",
         "route:/remote/mobile",
         "route:/remote/companion/install",
-        "event:remote.notify"
+        "event:remote.notify",
+        "event:remote.reply"
       ],
       "standalone": true,
       "path": "parts/remote-commander"

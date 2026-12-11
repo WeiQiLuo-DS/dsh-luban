@@ -20,7 +20,17 @@ const DEFAULT_NOTIFY: RemoteNotifyPrefs = {
 
 const MAX_DELIVERIES = 20;
 const MAX_IDEMPOTENCY = 200;
+const MAX_LIFE_SESSIONS = 20;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
+function normalizeLifeSessions(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .map(([k, v]) => [k.trim(), typeof v === "string" ? v.trim() : ""] as const)
+    .filter(([k, v]) => k.length > 0 && v.length > 0)
+    .slice(-MAX_LIFE_SESSIONS);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
 
 export function maskToken(token: string): string {
   const clean = token.trim();
@@ -159,6 +169,7 @@ export class RemoteConfigStore {
     let lanPort: number | undefined;
     try { lanPort = normalizeLanPort(parsed.lanPort); } catch { lanPort = undefined; }
     const errandRoleId = typeof parsed.errandRoleId === "string" && parsed.errandRoleId.trim() ? parsed.errandRoleId.trim() : undefined;
+    const lifeSessions = normalizeLifeSessions(parsed.lifeSessions);
     const cfg: RemoteConfig = {
       version: 1,
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : false,
@@ -170,6 +181,7 @@ export class RemoteConfigStore {
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
+      ...(lifeSessions ? { lifeSessions } : {}),
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : new Date().toISOString(),
     };
     if (!loadedFromDisk || !existingToken) {
@@ -193,6 +205,7 @@ export class RemoteConfigStore {
       targets: this.config.targets.map((t) => ({ ...t })),
       notify: { ...this.config.notify },
       ...(this.config.feishuAllowedSenders ? { feishuAllowedSenders: [...this.config.feishuAllowedSenders] } : {}),
+      ...(this.config.lifeSessions ? { lifeSessions: { ...this.config.lifeSessions } } : {}),
     };
   }
 
@@ -232,11 +245,32 @@ export class RemoteConfigStore {
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
+      ...(cur.lifeSessions ? { lifeSessions: { ...cur.lifeSessions } } : {}),
       updatedAt: new Date().toISOString(),
     };
     this.saveConfig(next);
     this.config = next;
     return this.getConfig();
+  }
+
+  getLifeSessionId(mobileSessionId?: string): string {
+    this.syncFromDisk();
+    const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
+    return this.config.lifeSessions?.[key] || "";
+  }
+
+  setLifeSessionId(mobileSessionId: string | undefined, dshSessionId: string): void {
+    this.syncFromDisk();
+    const key = (typeof mobileSessionId === "string" ? mobileSessionId.trim() : "") || "default";
+    const sid = dshSessionId.trim();
+    if (!sid) return;
+    const map: Record<string, string> = { ...(this.config.lifeSessions ?? {}) };
+    delete map[key];
+    map[key] = sid;
+    const lifeSessions = normalizeLifeSessions(map);
+    const next: RemoteConfig = { ...this.config, ...(lifeSessions ? { lifeSessions } : {}), updatedAt: new Date().toISOString() };
+    this.saveConfig(next);
+    this.config = next;
   }
 
   revealToken(): string {

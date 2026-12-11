@@ -740,4 +740,144 @@ describe("toDshParameters manifest contract", () => {
       await loader.stop();
     }
   });
+
+  it("calls sc.rename on spawn without selectModel when model absent, and exposes getState & waitForReply", async () => {
+    const createCalls: Array<Record<string, unknown>> = [];
+    const renameCalls: Array<Record<string, unknown>> = [];
+    const selectModelCalls: Array<Record<string, unknown>> = [];
+    const waitCalls: Array<Record<string, unknown>> = [];
+
+    const rt = createDshSessionRuntime({
+      create: async (opts: Record<string, unknown>) => {
+        createCalls.push(opts);
+        return { sessionId: "life-s-1" };
+      },
+      rename: async (opts: Record<string, unknown>) => {
+        renameCalls.push(opts);
+      },
+      selectModel: async (opts: Record<string, unknown>) => {
+        selectModelCalls.push(opts);
+      },
+      state: async () => ({
+        cursor: 12,
+        active: true,
+        running: false,
+        queue: [],
+        pendingInput: null,
+      }),
+      wait: async (opts: Record<string, unknown>) => {
+        waitCalls.push(opts);
+        return {
+          reason: "idle",
+          cursor: 15,
+          pendingInput: null,
+          // newest-first records
+          records: [
+            {
+              seq: 15,
+              type: "assistant/message",
+              data: {
+                message: {
+                  role: "assistant",
+                  source: { model: "deepseek-chat", provider: "deepseek" },
+                  content: [
+                    { type: "thinking", thinking: "hidden thoughts" },
+                    { type: "tool-call", name: "read_file" },
+                    { type: "text", text: "最终答复：**北京明天晴**。" },
+                  ],
+                },
+              },
+            },
+            {
+              seq: 13,
+              type: "assistant/message",
+              data: {
+                message: {
+                  role: "assistant",
+                  source: { model: "old-model", provider: "old" },
+                  content: [{ type: "text", text: "旧消息不应被选中" }],
+                },
+              },
+            },
+          ],
+        };
+      },
+      prompt: async () => ({}),
+    });
+
+    const handle = await rt!.spawn({ roleId: "", cwd: "/tmp/life-ws", title: "📱 ShellMind 随身大脑" });
+    expect(handle.sessionId).toBe("life-s-1");
+    expect(createCalls).toEqual([{ cwd: "/tmp/life-ws" }]);
+    expect(renameCalls).toEqual([{ sessionId: "life-s-1", title: "📱 ShellMind 随身大脑" }]);
+    expect(selectModelCalls).toHaveLength(0);
+
+    const st = await rt!.getState!("life-s-1");
+    expect(st).toEqual({ cursor: 12, active: true, running: false, queue: [], pendingInput: null });
+
+    const waited = await rt!.waitForReply!("life-s-1", { afterSeq: 12, timeoutMs: 5000 });
+    expect(waitCalls[0]).toMatchObject({ sessionId: "life-s-1", afterSeq: 12, timeoutMs: 5000, maxMessages: 50 });
+    expect(waited).toEqual({
+      reason: "idle",
+      cursor: 15,
+      reply: "最终答复：**北京明天晴**。",
+      model: "deepseek-chat",
+      provider: "deepseek",
+      pendingInput: null,
+    });
+  });
+
+  it("extracts latest assistant reply from nested DSH sc.wait output.records in chronological seq order", async () => {
+    const rt = createDshSessionRuntime({
+      create: async () => ({ sessionId: "life-s-2" }),
+      wait: async () => ({
+        reason: "idle",
+        state: { cursor: 18, active: true, running: false, queue: null, pendingInput: [] },
+        output: {
+          truncated: false,
+          records: [
+            {
+              type: "event",
+              event: {
+                type: "assistant/message",
+                seq: 14,
+                time: 1797007610000,
+                data: {
+                  message: {
+                    role: "assistant",
+                    source: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
+                    content: [{ type: "tool-call", name: "read_file" }],
+                  },
+                },
+              },
+            },
+            {
+              type: "event",
+              event: {
+                type: "assistant/message",
+                seq: 16,
+                time: 1797007616092,
+                data: {
+                  message: {
+                    role: "assistant",
+                    source: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
+                    content: [{ type: "text", text: "浙江省" }],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    const waited = await rt!.waitForReply!("life-s-2", { afterSeq: 4, timeoutMs: 5000 });
+    expect(waited).toEqual({
+      reason: "idle",
+      cursor: 18,
+      reply: "浙江省",
+      model: "gemini-4-neon-xhigh",
+      provider: "external-agy",
+      pendingInput: [],
+    });
+  });
 });

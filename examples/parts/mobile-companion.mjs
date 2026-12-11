@@ -1688,7 +1688,7 @@ export default {
         const suffix = targetUrl.pathname.slice("/api/workbench-v2".length);
         const route = matchChassisRoute(routes, suffix);
         if (route) {
-          const defaultGet = suffix === "/state" || suffix === "/remote/state" || suffix === "/remote/ping" || suffix === "/remote/discover" || suffix === "/remote/guide" || suffix === "/remote/skill.md";
+          const defaultGet = suffix === "/state" || suffix === "/remote/state" || suffix === "/remote/ping" || suffix === "/remote/discover" || suffix === "/remote/guide" || suffix === "/remote/skill.md" || suffix === "/remote/replies";
           const method = typeof payload.method === "string" && payload.method.trim()
             ? payload.method.trim().toUpperCase()
             : defaultGet ? "GET" : "POST";
@@ -1893,6 +1893,9 @@ export default {
 
     const saveAndRegisterArtifact = async ({
       imageJpegB64 = "",
+      audioWavB64 = "",
+      mediaBase64 = "",
+      mimeType = "",
       html = "",
       label = "",
       ticketId = "",
@@ -1902,24 +1905,53 @@ export default {
     }) => {
       const rawImg = typeof imageJpegB64 === "string" ? imageJpegB64.trim() : "";
       const cleanImgB64 = rawImg.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "").trim();
+      const rawAudio = typeof audioWavB64 === "string" ? audioWavB64.trim() : "";
+      const cleanAudioB64 = rawAudio.replace(/^data:audio\/[a-z0-9+.-]+;base64,/i, "").trim();
+      const rawMedia = typeof mediaBase64 === "string" ? mediaBase64.trim() : "";
+      const cleanMediaB64 = rawMedia.replace(/^data:[^;]+;base64,/i, "").trim();
+      const normMime = typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
       const rawHtml = typeof html === "string" ? html : "";
-      if (!cleanImgB64 && !rawHtml.trim()) {
-        throw new Error("需要提供 imageJpegB64 或 html 内容");
+      if (!cleanImgB64 && !cleanAudioB64 && !cleanMediaB64 && !rawHtml.trim()) {
+        throw new Error("需要提供 imageJpegB64、audioWavB64、mediaBase64 或 html 内容");
       }
       const assetId = `mob-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
       const previewDir = join(env.workspaceDir, ".workbench", "preview");
       mkdirSync(previewDir, { recursive: true });
 
       let imageFile;
-      if (cleanImgB64) {
-        const imgBuf = Buffer.from(cleanImgB64, "base64");
+      let imageFileName = "";
+      let audioFile;
+      let audioFileName = "";
+      let mediaFile;
+      let mediaFileName = "";
+      const effectiveImgB64 = cleanImgB64 || (normMime.startsWith("image/") ? cleanMediaB64 : "");
+      if (effectiveImgB64) {
+        const imgBuf = Buffer.from(effectiveImgB64, "base64");
         if (imgBuf.length === 0) throw new Error("imageJpegB64 解码结果为空");
-        writeFileSync(join(previewDir, `${assetId}.jpg`), imgBuf);
-        imageFile = `.workbench/preview/${assetId}.jpg`;
+        const imgExt = normMime === "image/png" ? "png" : "jpg";
+        imageFileName = `${assetId}.${imgExt}`;
+        writeFileSync(join(previewDir, imageFileName), imgBuf);
+        imageFile = `.workbench/preview/${imageFileName}`;
+      }
+      const effectiveAudioB64 = cleanAudioB64 || (!effectiveImgB64 && normMime.startsWith("audio/") ? cleanMediaB64 : "");
+      if (effectiveAudioB64) {
+        const audioBuf = Buffer.from(effectiveAudioB64, "base64");
+        if (audioBuf.length === 0) throw new Error("audioWavB64 解码结果为空");
+        const audioExt = normMime.includes("mp3") || normMime.includes("mpeg") ? "mp3" : normMime.includes("ogg") ? "ogg" : "wav";
+        audioFileName = `${assetId}.${audioExt}`;
+        writeFileSync(join(previewDir, audioFileName), audioBuf);
+        audioFile = `.workbench/preview/${audioFileName}`;
+      } else if (!effectiveImgB64 && cleanMediaB64) {
+        const mediaBuf = Buffer.from(cleanMediaB64, "base64");
+        if (mediaBuf.length === 0) throw new Error("mediaBase64 解码结果为空");
+        mediaFileName = `${assetId}.bin`;
+        writeFileSync(join(previewDir, mediaFileName), mediaBuf);
+        mediaFile = `.workbench/preview/${mediaFileName}`;
       }
 
       const cleanTicketId = typeof ticketId === "string" ? ticketId.trim() : "";
-      const displayLabel = (typeof label === "string" && label.trim()) || (cleanTicketId ? `手机实拍 (${cleanTicketId})` : "手机实拍产物");
+      const displayLabel = (typeof label === "string" && label.trim())
+        || (cleanTicketId ? `手机回传 (${cleanTicketId})` : (audioFile ? "手机语音回传" : "手机实拍产物"));
       const noteText = typeof note === "string" ? note.trim() : "";
       const htmlContent = rawHtml.trim()
         ? rawHtml
@@ -1928,10 +1960,12 @@ export default {
             '<html lang="zh-CN">',
             '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
             `<title>${escapeHtmlText(displayLabel)}</title>`,
-            "<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;padding:16px;box-sizing:border-box}img{max-width:100%;max-height:85vh;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45)}.meta{margin-top:12px;font-size:13px;opacity:.85}</style>",
+            "<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;padding:16px;box-sizing:border-box}img{max-width:100%;max-height:85vh;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45)}audio{width:min(420px,100%);margin-top:12px}.meta{margin-top:12px;font-size:13px;opacity:.85}</style>",
             "</head>",
             "<body>",
-            ...(imageFile ? [`<img src="${assetId}.jpg" alt="${escapeHtmlText(displayLabel)}">`] : []),
+            ...(imageFileName ? [`<img src="${imageFileName}" alt="${escapeHtmlText(displayLabel)}">`] : []),
+            ...(audioFileName ? [`<audio controls src="${audioFileName}"></audio>`] : []),
+            ...(mediaFileName ? [`<a href="${mediaFileName}" style="color:#38bdf8">下载媒体附件 (${mediaFileName})</a>`] : []),
             ...(noteText ? [`<div class="meta">${escapeHtmlText(noteText)}</div>`] : []),
             "</body></html>",
           ].join("\n");
@@ -1969,6 +2003,9 @@ export default {
             versionId,
             entryFile,
             ...(imageFile ? { imageFile } : {}),
+            ...(audioFile ? { audioFile } : {}),
+            ...(mediaFile ? { mediaFile } : {}),
+            ...(normMime ? { mimeType: normMime } : {}),
             ...(noteText ? { note: noteText } : {}),
           },
         });
@@ -1982,7 +2019,17 @@ export default {
         });
       }
 
-      return { assetId, versionId, label: displayLabel, entryFile, ...(imageFile ? { imageFile } : {}), previewRegistered };
+      return {
+        assetId,
+        versionId,
+        label: displayLabel,
+        entryFile,
+        ...(imageFile ? { imageFile } : {}),
+        ...(audioFile ? { audioFile } : {}),
+        ...(mediaFile ? { mediaFile } : {}),
+        ...(normMime ? { mimeType: normMime } : {}),
+        previewRegistered,
+      };
     };
 
     chassis.registerRoute?.("/remote/ping", (ctx) => {
@@ -2025,6 +2072,9 @@ export default {
       try {
         const artifact = await saveAndRegisterArtifact({
           imageJpegB64: typeof body.imageJpegB64 === "string" ? body.imageJpegB64 : (typeof body.screenshotJpegB64 === "string" ? body.screenshotJpegB64 : ""),
+          audioWavB64: typeof body.audioWavB64 === "string" ? body.audioWavB64 : "",
+          mediaBase64: typeof body.mediaBase64 === "string" ? body.mediaBase64 : "",
+          mimeType: typeof body.mimeType === "string" ? body.mimeType : "",
           html: typeof body.html === "string" ? body.html : "",
           label: typeof body.label === "string" ? body.label : "",
           ticketId: typeof body.ticketId === "string" ? body.ticketId : "",
@@ -2468,6 +2518,46 @@ export default {
       };
     });
 
+    const pushRemoteReplyToPhone = async (rec) => {
+      if (disposed || chassis.signal.aborted || !rec || typeof rec !== "object") return;
+      const snap = cfgReader.snapshot();
+      const targetHost = activePhoneHost || snap.companionHost;
+      if (!targetHost || !snap.token) return;
+      const postOnce = async (host, token) => {
+        const res = await requestCompanionJson(host, "POST", "/companion/reply", {
+          token,
+          body: rec,
+          timeoutMs: 4000,
+        });
+        const status = res?.[HTTP_STATUS_SYM] || 0;
+        if (status >= 500 || status === 429) {
+          throw new Error(`HTTP ${status}`);
+        }
+        return res;
+      };
+      try {
+        await postOnce(targetHost, snap.token);
+      } catch (err) {
+        if (disposed || chassis.signal.aborted) return;
+        await new Promise((r) => {
+          const t = setTimeout(r, 1500);
+          t.unref?.();
+        });
+        if (disposed || chassis.signal.aborted) return;
+        const nextSnap = cfgReader.snapshot();
+        const retryHost = activePhoneHost || nextSnap.companionHost || targetHost;
+        try {
+          await postOnce(retryHost, nextSnap.token || snap.token);
+        } catch (retryErr) {
+          lastOutboundError = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        }
+      }
+    };
+
+    const offRemoteReply = chassis.on("remote.reply", (rec) => {
+      void pushRemoteReplyToPhone(rec);
+    });
+
     const offRemoteUpdated = chassis.on("remote.updated", () => {
       if (!disposed) {
         void syncLan();
@@ -2478,6 +2568,7 @@ export default {
     const dispose = async () => {
       if (disposed) return;
       disposed = true;
+      offRemoteReply();
       offRemoteUpdated();
       if (outboundTimer) { clearTimeout(outboundTimer); outboundTimer = null; }
       for (const ctrl of activeAbortControllers) {

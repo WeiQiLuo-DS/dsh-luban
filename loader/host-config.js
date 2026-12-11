@@ -155,6 +155,49 @@ function extractPromptReply(res) {
   return "";
 }
 
+function extractAssistantReplyFromRecords(records) {
+  if (!Array.isArray(records)) return { reply: "", model: undefined, provider: undefined };
+  const ordered = records
+    .map((rec, idx) => {
+      const ev = rec && typeof rec === "object" && rec.event && typeof rec.event === "object" ? rec.event : rec;
+      const seq = typeof ev?.seq === "number" ? ev.seq : (typeof rec?.seq === "number" ? rec.seq : null);
+      return { rec, idx, seq };
+    })
+    .sort((a, b) => {
+      if (a.seq !== null && b.seq !== null && a.seq !== b.seq) return b.seq - a.seq;
+      return a.idx - b.idx;
+    });
+  for (const { rec } of ordered) {
+    if (!rec || typeof rec !== "object") continue;
+    const ev = rec.event && typeof rec.event === "object" ? rec.event : rec;
+    const evType = ev.type ?? rec.type;
+    const msg = ev.data?.message ?? ev.message ?? rec.data?.message ?? (evType === "assistant/message" ? ev.data : undefined);
+    if (!msg || typeof msg !== "object") continue;
+    const isAssistant = evType === "assistant/message" || msg.role === "assistant";
+    if (!isAssistant) continue;
+    let reply = "";
+    if (Array.isArray(msg.content)) {
+      reply = msg.content
+        .filter((b) => b && typeof b === "object" && b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text)
+        .filter((t) => t.trim().length > 0)
+        .join("\n\n")
+        .trim();
+    } else if (typeof msg.content === "string") {
+      reply = msg.content.trim();
+    }
+    if (!reply && typeof msg.text === "string") {
+      reply = msg.text.trim();
+    }
+    if (!reply) continue;
+    const src = msg.source && typeof msg.source === "object" ? msg.source : undefined;
+    const model = typeof src?.model === "string" && src.model.trim() ? src.model.trim() : undefined;
+    const provider = typeof src?.provider === "string" && src.provider.trim() ? src.provider.trim() : undefined;
+    return { reply, model, provider };
+  }
+  return { reply: "", model: undefined, provider: undefined };
+}
+
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
 export function createDshSessionRuntime(sc, onBeforeCreate) {
   if (!sc || typeof sc.create !== "function") return null;
@@ -166,7 +209,7 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
       const undoPending = typeof onBeforeCreate === "function" ? onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd }) : null;
       let created;
       try {
-        created = await sc.create({ cwd: opts.cwd, title: opts.title });
+        created = await sc.create({ cwd: opts.cwd });
       } catch (err) {
         if (typeof undoPending === "function") undoPending();
         throw err;
@@ -176,17 +219,21 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
         if (typeof undoPending === "function") undoPending();
         throw new Error("DSH sessionController.create returned no sessionId");
       }
-      if (opts.model?.model && typeof sc.selectModel === "function") {
+      if (opts.title && typeof sc.rename === "function") {
+        await sc.rename({ sessionId, title: opts.title }).catch(() => {});
+      }
+      const modelId = typeof opts.model?.model === "string" ? opts.model.model.trim() : "";
+      if (modelId && typeof sc.selectModel === "function") {
         try {
           await sc.selectModel({
             sessionId,
             ...(opts.model.provider ? { provider: opts.model.provider } : {}),
-            model: opts.model.model,
+            model: modelId,
             ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
           });
         } catch (err) {
           console.warn(
-            `[dsh-workbench-v2] selectModel fallback to host default for role "${opts.roleId}" (${opts.model.provider ? `${opts.model.provider}/` : ""}${opts.model.model}):`,
+            `[dsh-workbench-v2] selectModel fallback to host default for role "${opts.roleId}" (${opts.model.provider ? `${opts.model.provider}/` : ""}${modelId}):`,
             err instanceof Error ? err.message : String(err),
           );
         }
@@ -211,6 +258,48 @@ export function createDshSessionRuntime(sc, onBeforeCreate) {
         }
         throw err;
       }
+    },
+    async getState(sessionId) {
+      if (typeof sc.state !== "function" || !sessionId) return null;
+      try {
+        const st = await sc.state({ sessionId }, AbortSignal.timeout(5000));
+        if (!st || typeof st !== "object") return null;
+        return {
+          cursor: typeof st.cursor === "number" ? st.cursor : -1,
+          active: st.active !== undefined ? Boolean(st.active) : true,
+          running: Boolean(st.running),
+          queue: Array.isArray(st.queue) ? st.queue : [],
+          pendingInput: st.pendingInput ?? null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async waitForReply(sessionId, opts = {}) {
+      if (typeof sc.wait !== "function") {
+        throw new Error("DSH sessionController.wait is unavailable");
+      }
+      const out = await sc.wait(
+        {
+          sessionId,
+          ...(typeof opts.afterSeq === "number" ? { afterSeq: opts.afterSeq } : {}),
+          ...(typeof opts.timeoutMs === "number" ? { timeoutMs: opts.timeoutMs } : {}),
+          maxMessages: typeof opts.maxMessages === "number" ? opts.maxMessages : 50,
+        },
+        opts.signal,
+      );
+      const rawRecords = Array.isArray(out?.output?.records) ? out.output.records : out?.records;
+      const extracted = extractAssistantReplyFromRecords(rawRecords);
+      const rawCursor = out?.state?.cursor ?? out?.cursor;
+      const pendingInput = out?.state?.pendingInput ?? out?.pendingInput ?? null;
+      return {
+        reason: typeof out?.reason === "string" ? out.reason : "unknown",
+        cursor: typeof rawCursor === "number" ? rawCursor : (typeof opts.afterSeq === "number" ? opts.afterSeq : -1),
+        reply: extracted.reply,
+        model: extracted.model,
+        provider: extracted.provider,
+        pendingInput,
+      };
     },
     async stop(sessionId) {
       if (typeof sc.cancel === "function") await sc.cancel({ sessionId }).catch(() => {});

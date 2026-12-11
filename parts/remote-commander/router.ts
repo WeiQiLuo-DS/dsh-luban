@@ -1,4 +1,5 @@
-/** Pure core /remote/* HTTP gateway: zero-LLM local commands, generic quick-worker & structured pass-through. */
+/** Pure core /remote/* HTTP gateway: zero-LLM local commands, isolated life session & reply tracking. */
+import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
 import {
@@ -7,12 +8,14 @@ import {
 } from "./auth.ts";
 import { ensureCompanionMounted } from "./companion-lazy.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
-import { clipText, formatHelpCard, formatStatusCard, formatTestCard } from "./formatter.ts";
+import { clipText, formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
+import { dispatchLifePrompt } from "./life-session.ts";
+import { executeLocalParsedCommand } from "./local-verbs.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
-import { parseRemoteCommand, resolveOptionAnswer } from "./parser.ts";
-import { deliverOrAutoSpawnWish, runReincarnateCommand } from "./reincarnate.ts";
-import { maskToken, setWorkspacePaused } from "./store.ts";
+import { parseRemoteCommand } from "./parser.ts";
+import { dispatchCoordinatorPrompt } from "./reincarnate.ts";
+import { maskToken } from "./store.ts";
 import { formatStructuredRemotePrompt, hasStructuredFields } from "./structured.ts";
 import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
 
@@ -28,14 +31,29 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
 
   const snap = readBoardSnapshot(deps.chassis, deps.workspaceDir);
   const actor = input.senderId?.trim() || input.channel?.trim() || "remote";
+  const requestId = typeof input.requestId === "string" && input.requestId.trim() ? input.requestId.trim() : randomUUID();
+  const mobileSessionId = typeof input.mobileSessionId === "string" && input.mobileSessionId.trim() ? input.mobileSessionId.trim() : "default";
+  const rawWait = typeof input.waitMs === "number" && Number.isFinite(input.waitMs)
+    ? input.waitMs
+    : input.channel === "shellmind" ? 10_000 : 0;
+  const waitMs = Math.min(25_000, Math.max(0, Math.floor(rawWait)));
   const callTool = async (name: string, args: Record<string, unknown>) => {
     const tool = deps.chassis.getTools().find((t) => t.name === name);
     if (!tool) throw new Error(`工具 ${name} 当前未启用`);
     return tool.execute(args, { actor, role: "coordinator", workspaceDir: deps.workspaceDir });
   };
 
+  const parsed = parseRemoteCommand(input.text, snap.questions);
+  const hasText = input.text.trim().length > 0;
+  const isExplicitVerb =
+    parsed.kind !== "wish" &&
+    (hasText || (!input.directWorker && input.tier !== "errand_no_qa" && !hasStructuredFields(input))) &&
+    !(parsed.kind === "reply" && !parsed.explicit && input.contextMode === "life");
+
   let result: RemoteCommandResult;
-  if (input.directWorker || input.tier === "errand_no_qa") {
+  if (isExplicitVerb) {
+    result = await executeLocalParsedCommand(parsed, snap, actor, callTool, deps);
+  } else if (input.directWorker || input.tier === "errand_no_qa") {
     const prompt = formatStructuredRemotePrompt(input);
     const title = clipText(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "远程快单任务", 32);
     const roleId = input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand";
@@ -56,108 +74,22 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
         reply: `快单直派失败：${err instanceof Error ? err.message : String(err)}`,
       };
     }
-  } else if (input.escalateToMainBrain || (input.tier && input.tier !== "auto")) {
-    const prompt = formatStructuredRemotePrompt(input);
-    const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
-    result = { ...res, contractVersion: 2, effectiveTier: input.tier === "l1_web" ? "l1_web" : "l3_main" };
   } else {
-    const parsed = parseRemoteCommand(input.text, snap.questions);
-    if (parsed.kind === "help") {
-      result = { ok: true, mode: "local", action: "help", reply: formatHelpCard() };
-    } else if (parsed.kind === "status") {
-      result = { ok: true, mode: "local", action: "status", reply: formatStatusCard(snap), data: snap };
-    } else if (parsed.kind === "pause") {
-      setWorkspacePaused(deps.workspaceDir, true, `remote:${actor}`);
-      deps.chassis.emit("remote.updated", { paused: true, at: new Date().toISOString() });
-      result = {
-        ok: true, mode: "local", action: "pause", data: { paused: true },
-        reply: "⏸ 已暂停自动往下派单！正在做的任务会安全收尾，新任务会先排队等你恢复（发「继续」即可开闸）。",
-      };
-    } else if (parsed.kind === "resume") {
-      setWorkspacePaused(deps.workspaceDir, false);
-      deps.chassis.emit("remote.updated", { paused: false, at: new Date().toISOString() });
-      result = {
-        ok: true, mode: "local", action: "resume", data: { paused: false },
-        reply: snap.held > 0 ? `▶ 已恢复自动派单（另有 ${snap.held} 个手动暂存任务保持待确认状态）。` : "▶ 已恢复自动派单，工作台继续往前推。",
-      };
-    } else if (parsed.kind === "restart") {
-      try {
-        const reloadRes = (await callTool("wb_reload", { mode: "auto" })) as Record<string, unknown>;
-        if (reloadRes && reloadRes.ok === false) {
-          result = { ok: false, mode: "local", action: "restart", reply: `暂时无法重启：${String(reloadRes.error || reloadRes.reason || "当前宿主环境不支持")}`, data: reloadRes };
-        } else {
-          const tier = String(reloadRes?.tier || reloadRes?.mode || "hot");
-          result = {
-            ok: true, mode: "local", action: "restart", data: reloadRes,
-            reply: tier === "hot" ? "♻️ 已执行无感热更新，工作台不用重启就已是最新状态。" : "🟡 已预约无打扰静默重启，等当前代理和电脑操作空闲几秒后就会自动重启并向你报平安。",
-          };
-        }
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "restart", reply: `暂时无法重启：${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "ticket") {
-      try {
-        const title = clipText(parsed.text, 28) || "手机新增任务";
-        const urgent = parsed.urgent === true;
-        const created = (await callTool("wb_ticket", {
-          action: "quick",
-          title,
-          goal: parsed.text,
-          ...(urgent ? { urgent: true } : {}),
-        })) as Record<string, unknown>;
-        const tid = String(created?.ticketId || "");
-        result = {
-          ok: true, mode: "local", action: "ticket", data: created,
-          reply: snap.paused
-            ? `📝 已记入暂存队列（${tid || title}），等你发「继续」就会立刻安排 AI 开始做。`
-            : `${urgent ? "⚡ 已加急派单" : "🚀 已新建任务"} ${tid ? `（${tid}）` : ""} 并送入执行队列！${urgent ? "（豁免峰谷限流）" : "做好或验收时会提醒你。"}`,
-        };
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "ticket", reply: `记任务失败：${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "draft") {
-      try {
-        const drafted = (await callTool("wb_plan", {
-          action: "draft",
-          text: parsed.text,
-          summary: parsed.text,
-          topic: "mobile-idea",
-        })) as Record<string, unknown>;
-        result = {
-          ok: true, mode: "local", action: "draft", data: drafted,
-          reply: `💡 已记入桌面端「蓝图草稿箱」（${clipText(parsed.text, 36)}），可在蓝图面板随时收录或派单。`,
-        };
-      } catch (err) {
-        result = { ok: false, mode: "local", action: "draft", reply: `记草稿失败：${err instanceof Error ? err.message : String(err)}` };
-      }
-    } else if (parsed.kind === "reply") {
-      if (snap.questions.length === 0) {
-        result = { ok: true, mode: "local", action: "reply", reply: "✅ 目前没有待拍板的问题，直接发「新建：你的想法」即可加任务。" };
-      } else {
-        const target = parsed.questionRef
-          ? snap.questions.find((q) => q.questionId === parsed.questionRef)
-          : parsed.index ? snap.questions[parsed.index - 1] : snap.questions.length === 1 ? snap.questions[0] : undefined;
-        if (!target) {
-          const list = snap.questions.map((q, i) => `${i + 1}. ${clipText(q.question, 60)}`).join("\n");
-          result = { ok: false, mode: "unhandled", action: "reply", reply: `当前有 ${snap.questions.length} 个问题在等拍板，请带题号回复（比如「1 选2」）：\n${list}` };
-        } else {
-          try {
-            const answer = resolveOptionAnswer(target, parsed.answer);
-            const resolved = await callTool("wb_ticket", { action: "resolve_question", questionId: target.questionId, answer });
-            result = { ok: true, mode: "local", action: "reply", reply: `👍 已收到你的决定：「${clipText(answer, 60)}」，已转告 AI 继续往下做！`, data: resolved };
-          } catch (err) {
-            result = { ok: false, mode: "unhandled", action: "reply", reply: `裁决提交失败（可能该问题已被关闭）：${err instanceof Error ? err.message : String(err)}` };
-          }
-        }
-      }
-    } else if (parsed.kind === "reincarnate") {
-      result = await runReincarnateCommand(parsed.note, actor, deps);
-    } else if (hasStructuredFields(input)) {
-      const prompt = formatStructuredRemotePrompt(input);
-      const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
-      result = { ...res, contractVersion: 2 };
+    const effectiveTier = (input.escalateToMainBrain || (input.tier && input.tier !== "auto"))
+      ? (input.tier === "l1_web" ? "l1_web" : "l3_main")
+      : undefined;
+    const isLifeRoute = input.contextMode === "life" || (input.channel === "shellmind" && input.contextMode !== "engineering");
+    if (isLifeRoute) {
+      result = await dispatchLifePrompt(input, { requestId, mobileSessionId, waitMs, effectiveTier }, deps);
     } else {
-      result = await deliverOrAutoSpawnWish(parsed.text, actor, deps);
+      const structured = hasStructuredFields(input);
+      const prompt = structured ? formatStructuredRemotePrompt(input) : (parsed.kind === "wish" ? parsed.text : input.text.trim());
+      const trackReply = Boolean(
+        input.channel === "shellmind" || input.waitMs !== undefined || input.requestId !== undefined || input.contextMode === "engineering",
+      );
+      result = await dispatchCoordinatorPrompt(prompt, actor, {
+        requestId, mobileSessionId, waitMs, trackReply, contractV2: structured, effectiveTier,
+      }, deps);
     }
   }
 
@@ -304,11 +236,16 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
   }));
 
   mountRoute("/remote/command", guardPost({}, async (body, ctx) => {
+    const rawWait = typeof body.waitMs === "number" ? body.waitMs : typeof body.waitMs === "string" && body.waitMs.trim() ? Number(body.waitMs) : undefined;
     const out = await executeRemoteCommand({
       channel: typeof body.channel === "string" ? body.channel : "http",
       senderId: typeof body.senderId === "string" ? body.senderId : "remote",
       text: typeof body.text === "string" ? body.text : "",
       idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
+      requestId: typeof body.requestId === "string" ? body.requestId : undefined,
+      mobileSessionId: typeof body.mobileSessionId === "string" ? body.mobileSessionId : undefined,
+      mobileSessionTitle: typeof body.mobileSessionTitle === "string" ? body.mobileSessionTitle : undefined,
+      waitMs: typeof rawWait === "number" && Number.isFinite(rawWait) ? rawWait : undefined,
       contextMode: body.contextMode === "life" || body.contextMode === "engineering" ? body.contextMode : undefined,
       tier: body.tier === "auto" || body.tier === "l1_web" || body.tier === "errand_no_qa" || body.tier === "l3_main" ? body.tier : undefined,
       escalateToMainBrain: body.escalateToMainBrain === true,
@@ -320,6 +257,18 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
       ...(typeof body.roleId === "string" && body.roleId.trim() ? { roleId: body.roleId.trim() } : {}),
     }, deps);
     sendJson(ctx.res as ResLike, 200, out);
+  }));
+
+  mountRoute("/remote/replies", guardGet((ctx) => {
+    const reqId = ctx.url?.searchParams?.get("requestId")?.trim() || "";
+    if (reqId) {
+      const item = deps.replyTracker?.get(reqId) ?? null;
+      sendJson(ctx.res as ResLike, 200, { ok: true, status: item ? item.status : "not_found", item });
+      return;
+    }
+    const mobileSessionId = ctx.url?.searchParams?.get("mobileSessionId")?.trim() || undefined;
+    const since = ctx.url?.searchParams?.get("since")?.trim() || undefined;
+    sendJson(ctx.res as ResLike, 200, { ok: true, items: deps.replyTracker?.list({ mobileSessionId, since }) ?? [] });
   }));
 
   mountRoute("/remote/token", guardPost({ loopbackOnly: true }, (body, ctx) => {

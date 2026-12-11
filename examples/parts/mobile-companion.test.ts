@@ -1119,4 +1119,115 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       "skill=/api/workbench-v2/remote/skill.md",
     ]);
   });
+
+  it("pushes remote.reply events to /companion/reply with retry, exposes /remote/replies on :8952, and accepts audioWavB64 artifacts", async () => {
+    const workspaceDir = makeTemp("wb-mc-reply-ws-");
+    const homeDir = makeTemp("wb-mc-reply-home-");
+    const cfgStore = new (await import("../../parts/remote-commander/store.ts")).RemoteConfigStore(homeDir);
+    const token = cfgStore.revealToken();
+
+    const replyPosts: Array<{ auth: string; body: Record<string, unknown> }> = [];
+    let failFirstReply = true;
+    const phoneServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const send = (status: number, data: unknown) => {
+        res.statusCode = status;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify(data));
+      };
+      if (req.method === "GET" && url.pathname === "/companion/ping") {
+        send(200, { ok: true, service: "shellmind-mobile", contractVersion: 2, paired: true });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/companion/pair") {
+        send(200, { ok: true, paired: true });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/companion/reply") {
+        if (failFirstReply) {
+          failFirstReply = false;
+          send(503, { ok: false, error: "busy" });
+          return;
+        }
+        replyPosts.push({ auth: String(req.headers.authorization || ""), body });
+        send(200, { ok: true });
+        return;
+      }
+      send(404, { ok: false });
+    });
+    await new Promise<void>((resolve) => phoneServer.listen(0, "127.0.0.1", () => resolve()));
+    const phonePort = (phoneServer.address() as { port: number }).port;
+    cleanups.push(() => new Promise<void>((resolve) => phoneServer.close(() => resolve())));
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [blueprintBoardPart, remoteCommanderPart, mobileCompanionPart],
+      config: {
+        enabled: true,
+        lanPort: 0,
+        companionHost: `127.0.0.1:${phonePort}`,
+        disableLanDiscovery: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+      },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const chassis = kernel.getChassis();
+    const routes = chassis.getRoutes?.() ?? [];
+    const pairRoute = routes.find((r) => r.suffix === "/remote/mobile/pair")!;
+    const pairRes = { statusCode: 200, headers: {} as Record<string, string>, body: "", setHeader(k: string, v: string) { this.headers[k] = v; }, end(b?: string) { this.body = b || ""; } };
+    await pairRoute.handler({
+      req: { method: "POST", headers: { host: "127.0.0.1", authorization: `Bearer ${token}` }, socket: { remoteAddress: "127.0.0.1" }, body: { phoneHost: `127.0.0.1:${phonePort}` } },
+      res: pairRes,
+      url: new URL("http://127.0.0.1/api/workbench-v2/remote/mobile/pair"),
+    });
+    expect(pairRes.statusCode).toBe(200);
+
+    // 1. Emit remote.reply -> proactive push to /companion/reply retries once after 1.5s on 503
+    const replyPayload = {
+      ok: true,
+      status: "done",
+      requestId: "req-push-1",
+      mobileSessionId: "mob-1",
+      dshSessionId: "life-1",
+      sessionScope: "life",
+      reply: "推送成功！",
+      model: "deepseek-chat",
+      completedAt: new Date().toISOString(),
+    };
+    chassis.emit("remote.reply", replyPayload);
+    await waitFor(() => replyPosts.length === 1, 4500);
+    expect(replyPosts[0].auth).toBe(`Bearer ${token}`);
+    expect(replyPosts[0].body).toMatchObject({ requestId: "req-push-1", reply: "推送成功！" });
+
+    // 2. GET /remote/replies exposed over :8952 LAN gateway
+    const state = kernel.getChassis().getStateContributions?.()?.mobileCompanion?.() as { lanPort: number };
+    expect(state.lanPort).toBeGreaterThan(0);
+    const lanRes = await fetch(`http://127.0.0.1:${state.lanPort}/api/workbench-v2/remote/replies?requestId=req-push-1`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(lanRes.status).toBe(200);
+    expect(await lanRes.json()).toMatchObject({ ok: true, status: "not_found", item: null });
+
+    // 3. POST /remote/mobile/artifact accepts audioWavB64 cleanly
+    const wavB64 = Buffer.from("RIFFdemoWAVEfmt ", "utf8").toString("base64");
+    const artRes = await fetch(`http://127.0.0.1:${state.lanPort}/api/workbench-v2/remote/mobile/artifact`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ audioWavB64: wavB64, mimeType: "audio/wav", label: "手机语音片段", note: "测试录音" }),
+    });
+    expect(artRes.status).toBe(200);
+    const artJson = (await artRes.json()) as { ok: boolean; audioFile?: string; entryFile?: string; mimeType?: string };
+    expect(artJson.ok).toBe(true);
+    expect(artJson.audioFile).toMatch(/^\.workbench\/preview\/mob-.*\.wav$/);
+    expect(artJson.mimeType).toBe("audio/wav");
+    expect(existsSync(join(workspaceDir, artJson.audioFile!))).toBe(true);
+    expect(readFileSync(join(workspaceDir, artJson.entryFile!), "utf8")).toContain("<audio controls");
+  });
 });

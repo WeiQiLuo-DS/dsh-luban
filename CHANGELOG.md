@@ -6,6 +6,9 @@
 
 ## 未发布（主分支最新）
 
+- **手机随身大脑独立会话隔离 & 思考完成自动回传（`life-session` + `reply-tracker` + `mobile-companion`）**：
+  - **独立随身生活会话隔离（`parts/remote-commander/life-session.ts` + `store.ts`）**：手机端 `contextMode: "life"` 或来自 `shellmind` 渠道的常规提问自动路由至专属干净目录 `mobile-life-workspace`（零工作台 `.workbench/` 污染、保留全局默认模型并支持 `sc.rename` 标题与最多 20 条会话映射复用），彻底避免日常对话混入电脑端工程主控或改写工程代码；`帮助 / 进度 / 暂停 / 继续 / 新建` 等明确工作台指令依然优先即时响应。
+  - **回合完成捕获与「直出 / 拉取 / 主动推送」三路回传（`loader/host-config.js` + `parts/remote-commander/reply-tracker.ts` + `examples/parts/mobile-companion.mjs`）**：静态外壳新增 `getState` 与 `waitForReply`（按最新倒序提取最终助手 Markdown 回复并附带模型来源）；短思考（默认 10 秒内）直接随请求返回完整回答，长思考先返回等待提示并在后台分段监听完成，通过 `remote.reply` 事件主动向手机伴侣 `/companion/reply` 推送（瞬时失败自动重试），同时开放 `GET /api/workbench-v2/remote/replies`（含 `:8952` 局域网网关与反向中继）供按单号拉取；`/remote/mobile/artifact` 同步支持 `audioWavB64` / `mediaBase64` 音频回传。
 - **文档与在线演示页全面小白化改版 & 开源「外骨骼」生态展示**：重写中英文 [`README.md`](README.md) 与 [`README.en.md`](README.en.md)，首屏前 5 行直给在线体验网址并用大白话讲清用法，主正文零代码黑话、端口号与测试命令（所有目录结构、命令行安装、6 大原则、16 零件表与 `ACP / MCP / RoleToolGrant` 扩展指南收敛至底部 3 个折叠区）；同步重构 [`docs/demo/index.html`](docs/demo/index.html)「关于与安装」弹窗，集中展示 `dsh-exoskeleton`、`ShellMind（随身外骨骼）` 与 `ChemSmith（化学科研外挂）` 三合一开源外骨骼生态。
 
 ---
