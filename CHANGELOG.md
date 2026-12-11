@@ -6,6 +6,8 @@
 
 ## 未发布（主分支最新）
 
+- **文档与在线演示页全面小白化改版 & 开源「外骨骼」生态展示**：重写中英文 [`README.md`](README.md) 与 [`README.en.md`](README.en.md)，首屏前 5 行直给在线体验网址并用大白话讲清用法，主正文零代码黑话、端口号与测试命令（所有目录结构、命令行安装、6 大原则、16 零件表与 `ACP / MCP / RoleToolGrant` 扩展指南收敛至底部 3 个折叠区）；同步重构 [`docs/demo/index.html`](docs/demo/index.html)「关于与安装」弹窗，集中展示 `dsh-exoskeleton`、`ShellMind（随身外骨骼）` 与 `ChemSmith（化学科研外挂）` 三合一开源外骨骼生态。
+
 ---
 
 ## v0.3.0（2026-12-11）
