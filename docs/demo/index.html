@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>dsh-luban（鲁班工作台）· 在线交互预览</title>
+<title>dsh-exoskeleton（DSH 外骨骼工作台）· 在线交互预览</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -138,8 +138,8 @@
 <div class="dsh-shell">
   <div class="dsh-top">
     <div class="dsh-brand">
-      <div class="dsh-logo">鲁</div>
-      <span>DeepSeek Harness · 鲁班工作台</span>
+      <div class="dsh-logo">外</div>
+      <span>DeepSeek Harness · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
     </div>
     <div class="dsh-top-actions">
@@ -150,7 +150,7 @@
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">🧩 伴侣扩展</button>
       <button type="button" class="demo-btn hide-in-shot" id="btn-run-demo">✨ 演练流转</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
-      <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
       <span class="hide-until-shot" style="display:none;color:#646a73;font-size:12px;font-weight:400;">主控 Gemini 4 Neon · 施工 DeepSeek Flash</span>
     </div>
   </div>
@@ -195,32 +195,32 @@
 <div class="modal-backdrop" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title">
   <div class="modal-card">
     <div class="modal-head">
-      <h2 id="about-title">关于 dsh-luban（鲁班工作台）与安装方式</h2>
+      <h2 id="about-title">关于 dsh-exoskeleton（DSH 外骨骼工作台）与安装方式</h2>
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>dsh-luban</b> 是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的开源多 Agent 协作工作台插件（MIT 协议，零第三方运行时依赖）。核心定位：<b>「小模型的脚手架，大模型的省事儿通道，不限死任何东西」</b>。
+      <b>dsh-exoskeleton</b>（DSH 外骨骼工作台 · 简称「外骨骼 / DSH-Exo」）是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的开源多 Agent 协作工作台插件（MIT 协议，零第三方运行时依赖）。核心定位：<b>「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」</b>。
     </p>
     <div class="qa-item">
       <b>本页可交互体验的核心特性</b>
       • <b>🏔 同源沙盘</b>：纯净同源 <code>/preview</code>（无 <code>CSP: sandbox</code> 与探针注入，支持外链 CDN 与直读 DOM）。<br/>
       • <b>🌙 实时谷价错峰发车</b>：顶栏点击「🌙 谷价」切换峰谷态，实机运行时实时抓取 DeepSeek 谷价窗口与法定节假日（ACP 主控/QA 不受阻，支持「⚡ 急单」豁免）。<br/>
       • <b>✨ 半圆扇形编队</b>：点击「✨ 演练流转」，多光标聚集时自动按半圆扇形防叠展开。<br/>
-      • <b>🧩 热插拔伴侣扩展 &amp; 自描述 MCP</b>：点击顶栏「🧩 伴侣扩展」进入「📱 手机遥控」，可一键热装入 <code>mobile-companion.mjs</code>（或访问 <code>/remote/mobile/*</code> 零点击懒挂载）长出 <code>:8952</code> 无线网关、UDP <code>:8954</code> + mDNS <code>_dsh-luban._tcp.local.</code>、纯前端 SVG 二维码与伴侣 <code>manifest</code> 透出；支持 <b>「📋 复制 AI 接入引导卡」</b> 直出 <code>GET /remote/skill.md</code> 与 Streamable HTTP <code>POST /remote/mcp</code>，动态放行 <code>wb_mobile</code>（<code>registerPreview</code> 自动透传截图）。
+      • <b>🧩 热插拔伴侣扩展 &amp; 自描述 MCP</b>：点击顶栏「🧩 伴侣扩展」进入「📱 手机遥控」，可一键热装入 <code>mobile-companion.mjs</code>（或访问 <code>/remote/mobile/*</code> 零点击懒挂载）长出 <code>:8952</code> 无线网关、UDP <code>:8954</code> + mDNS <code>_dsh-exoskeleton._tcp.local.</code>、纯前端 SVG 二维码与伴侣 <code>manifest</code> 透出；支持 <b>「📋 复制 AI 接入引导卡」</b> 直出 <code>GET /remote/skill.md</code> 与 Streamable HTTP <code>POST /remote/mcp</code>，动态放行 <code>wb_mobile</code>（<code>registerPreview</code> 自动透传截图）。
     </div>
     <div class="copy-row">
       <b>方式 1 · 一句话让电脑上的 AI 帮你装（推荐）</b>
       <button type="button" class="demo-btn" data-copy-target="prompt-copy">复制这句话</button>
     </div>
-    <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-HIAS/dsh-luban 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。</div>
+    <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。</div>
     <div class="copy-row">
       <b>方式 2 · 桌面端直粘 / Web CLI 安装（免编译）</b>
       <button type="button" class="demo-btn" data-copy-target="cli-copy">复制链接</button>
     </div>
-    <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-luban</div>
+    <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton</div>
     <p style="margin:4px 0 8px;color:#475569;font-size:12px;">
       • <b>DSH 桌面端</b>：左侧栏「插件 → 添加插件」直接粘贴上方仓库地址点安装（桌面端不要在命令行跑 <code>--profile desktop</code>）。<br/>
-      • <b>DSH Web / CLI</b>：终端执行 <code>dsh plugin --profile web install WeiQiLuo-HIAS/dsh-luban</code>。
+      • <b>DSH Web / CLI</b>：终端执行 <code>dsh plugin --profile web install WeiQiLuo-HIAS/dsh-exoskeleton</code>。
     </p>
     <div class="qa-item">
       <b>手机下载的 DeepSeek App 能用吗？</b>
@@ -231,7 +231,7 @@
       发给电脑上已经装好的 DSH，或者电脑端 AI 编程助手（如 Claude Code、Antigravity、Codex 等），让它在本机拉取仓库并执行安装。
     </div>
     <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-luban" target="_blank" rel="noopener">前往 GitHub 仓库 ↗</a>
+      <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">前往 GitHub 仓库 ↗</a>
       <a class="demo-btn" href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">下载 DeepSeek Harness (DSH) ↗</a>
     </p>
   </div>

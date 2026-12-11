@@ -75,7 +75,7 @@ function buildRemoteAiBootstrapCard(state, rc, tok) {
   var base = String(rawBase || "").replace(/\/+$/, "");
   var tokenText = String(tok || "").trim();
   var lines = [
-    "### DSH 鲁班工作台 · AI 接入引导卡",
+    "### DSH 外骨骼工作台 (dsh-exoskeleton) · AI 接入引导卡",
     "- Skill 说明书: " + base + "/skill.md" + (tokenText ? ("?token=" + tokenText) : ""),
     "- Streamable HTTP MCP: " + base + "/mcp",
     tokenText ? ("- Authorization: Bearer " + tokenText) : "- Authorization: Bearer <token>",

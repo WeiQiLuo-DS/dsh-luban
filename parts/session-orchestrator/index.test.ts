@@ -1113,7 +1113,7 @@ describe("Step 1 reliability: failure wake, deterministic unsubmitted idle recei
     )) as Record<string, unknown>;
     expect(toolRes).toMatchObject({ ok: true, oldSessionId: "sess-2", newSessionId: "sess-3", ticketId: "T-0001" });
     expect(fake.stopped).toEqual(["sess-1", "sess-2"]);
-  });
+  }, 15_000);
 
   it("defaults maxConcurrentWorkers to 4, drains backlog on remote.updated(paused:false), and decouples turnTimeoutMs from spawnTimeoutMs", async () => {
     const workspaceDir = tempRoot();

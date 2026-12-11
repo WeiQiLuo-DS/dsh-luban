@@ -17,12 +17,13 @@
 
 - **开放自描述接入协议（`GET /remote/skill.md` + Streamable HTTP `POST /remote/mcp` + 「📋 复制 AI 接入引导卡」）**：新增 [`parts/remote-commander/self-describe.ts`](parts/remote-commander/self-describe.ts) 提供 `GET /remote/skill.md`（支持 `?token=` / `Bearer` / 本机回环免密，实时输出工具列表与伴侣 `manifest`）与 Streamable HTTP `POST /remote/mcp`（支持 `initialize`、`notifications/initialized` 202、`tools/list`、`tools/call` 并透传图像多模态块）；桌面「📱 手机遥控」新增 **「📋 复制 AI 接入引导卡」**，一键生成包含 `skill.md`、`/remote/mcp`、Bearer 密钥与伴侣入口的纯正中立接入卡。
 - **零点击 `/remote/mobile/*` 懒挂载 + `builtin` 动态角色放行**：新增 [`parts/remote-commander/companion-lazy.ts`](parts/remote-commander/companion-lazy.ts)，首次访问 `/remote/mobile/*` 即可零点击自动播种并热挂载 `mobile-companion.mjs`（尊重手动 `disabled` 状态且并发去重）；`parts/role-confinement/index.ts` 与 `loader/host-bridge.js` 对 `builtin: true` 核心角色（`coordinator` / `worker.*` / `qa.blackbox`）通过 `matchingRegisteredTools` 动态放行匹配其角色/类别的热插拔工具（如 `wb_mobile`），彻底消除硬编码白名单门槛。
-- **伴侣 `manifest` 吸收、`companionSummary` 透出、`includeScreenshot` 透传与 mDNS `_dsh-luban._tcp.local.`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在配对时吸收 `/companion/manifest`（`ops` / `savedRecipes` / `recentApps`）并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 统一透出 `companionSummary`；调用 `wb_mobile` 传入 `registerPreview: true` 时自动补全 `includeScreenshot: true` 将手机画面直接注册进同源 `/preview` 沙盘；新增 RFC 6762/6763 **mDNS `_dsh-luban._tcp.local.`** 应答器与纯中立命名/哲学清理（消除特定伴侣硬编码与多余门禁，测试覆盖扩充至 `29` 套 / `392` 个单测）。
+- **品牌重塑为 `dsh-exoskeleton`（DSH 外骨骼工作台 · `DSH-Exo`）**：统一更新包仓库链接、UDP `:8954`（`DSH_EXOSKELETON_FIND_HUB` / `DSH_EXOSKELETON_DISCOVER`）、RFC 6762/6763 mDNS（`_dsh-exoskeleton._tcp.local.`）、`/remote/ping`（`service: "dsh-exoskeleton"`）、伴侣配对字段（`hubUrl` / `hubUrls` / `hubToken`）、User-Agent（`dsh-exoskeleton-offpeak/1.0`）、文档、在线交互页与预览截图。
+- **伴侣 `manifest` 吸收、`companionSummary` 透出、`includeScreenshot` 透传与 mDNS `_dsh-exoskeleton._tcp.local.`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在配对时吸收 `/companion/manifest`（`ops` / `savedRecipes` / `recentApps`）并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 统一透出 `companionSummary`；调用 `wb_mobile` 传入 `registerPreview: true` 时自动补全 `includeScreenshot: true` 将手机画面直接注册进同源 `/preview` 沙盘；新增 RFC 6762/6763 **mDNS `_dsh-exoskeleton._tcp.local.`** 应答器与纯中立命名/哲学清理（消除特定伴侣硬编码与多余门禁，测试覆盖扩充至 `29` 套 / `392` 个单测）。
 
 ### 📡 无线伴侣 `:8952` 端口自愈顺延 · UDP `:8954` Hub 应答 · Tailscale / ADB 自动发现 · 纯 ES5 SVG 二维码
 
 - **`:8952` `EADDRINUSE` 自动顺延与 `lanFallbackFrom`**：[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs) 在 `:8952` 被占用时自动按 `8955..8962 -> 0` 顺延监听并向前端报告 `lanFallbackFrom`，不再因端口冲突导致网关静默离线。
-- **UDP `:8954` 桌面 Hub 应答器（`DSH_LUBAN_FIND_HUB`）**：电脑端同步监听 UDP `:8954`，响应局域网/回环内的 `DSH_LUBAN_FIND_HUB` 探测包，返回 `{ ok: true, service: "dsh-luban", role: "desktop-hub", lanPort, urls }` 供手机端自动发现当前端口。
+- **UDP `:8954` 桌面 Hub 应答器（`DSH_EXOSKELETON_FIND_HUB`）**：电脑端同步监听 UDP `:8954`，响应局域网/回环内的 `DSH_EXOSKELETON_FIND_HUB` 探测包，返回 `{ ok: true, service: "dsh-exoskeleton", role: "desktop-hub", lanPort, urls }` 供手机端自动发现当前端口。
 - **Tailscale `100.64.0.0/10` + 真实子网掩码广播 + ADB 回环 + DHCP 自愈**：`isPrivateOrLoopbackPeer` 放行 Tailscale CGNAT 网段 `100.64.0.0/10`；UDP 发现基于网卡真实子网掩码计算广播地址，串联回环/ADB USB 隧道（`127.0.0.1:18953`）自动发现并支持 DHCP 换 IP 后自动重连自愈。
 - **统一 `/remote/mobile/discover` 契约 + `lanMobileUiUrl` + 纯 ES5 SVG 二维码（`37-a-qr-svg.js`）**：`/remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`；`/remote/state` 新增 `lanMobileUiUrl`（基于活跃 LAN IP + Hub 端口）；前端新增零依赖纯 ES5 ISO 18004 SVG 二维码模块 [`parts/virtual-cursors/client/37-a-qr-svg.js`](parts/virtual-cursors/client/37-a-qr-svg.js) 供手机扫码直连。
 
@@ -122,9 +123,9 @@
 
 ## v0.2.0（2026-12-07）
 
-### 🎉 `dsh-luban`（鲁班工作台）首次开源发布
+### 🎉 `dsh-exoskeleton`（DSH 外骨骼工作台）首次开源发布
 
-- 正式确立 **`dsh-luban`（鲁班工作台）** 品牌与开源发布规范（仓库内保留 `dsh-workbench-v2` 包名与路径完全兼容）。
+- 正式确立 **`dsh-exoskeleton`（DSH 外骨骼工作台 · `DSH-Exo`）** 品牌与开源发布规范（仓库内保留 `dsh-workbench-v2` 包名与路径完全兼容）。
 - 完整发布 **极薄底板 + 16 个零横向耦合独立零件**：
   - `worktree-isolation`（多路隔离沙盒与先验后合）、`python-runtime`（跨轮持久 Python 解释器 + 看图）、`knowledge-vault`（纯文本知识库 + FTS5 全文检索）、`temporal-pulse`（零空转跨代理增量同步脉冲）；
   - `role-confinement`（四位一体角色分工与物理能力封闭）、`blueprint-board`（原型沙盘 / 活蓝图 / 四列看板分离）、`blackbox-qa`（防替身黑盒 QA 验收出口）、`session-orchestrator`（并发槽位复用与无人值守唤醒）；

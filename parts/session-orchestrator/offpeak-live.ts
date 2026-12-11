@@ -230,7 +230,7 @@ export function readLocalCustomSchedules(dshRoot: string): LivePricingSchedule[]
 
 async function fetchText(url: string, fetchFn: typeof fetch): Promise<string> {
   const res = await fetchFn(url, {
-    headers: { "user-agent": "dsh-luban-offpeak/1.0" },
+    headers: { "user-agent": "dsh-exoskeleton-offpeak/1.0" },
     signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(8000) : undefined,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} (${url})`);

@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "cd3b4d787415";
+      var CLIENT_BUNDLE_HASH = "2939f6fbcb07";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -5096,7 +5096,7 @@ function buildRemoteAiBootstrapCard(state, rc, tok) {
   var base = String(rawBase || "").replace(/\/+$/, "");
   var tokenText = String(tok || "").trim();
   var lines = [
-    "### DSH 鲁班工作台 · AI 接入引导卡",
+    "### DSH 外骨骼工作台 (dsh-exoskeleton) · AI 接入引导卡",
     "- Skill 说明书: " + base + "/skill.md" + (tokenText ? ("?token=" + tokenText) : ""),
     "- Streamable HTTP MCP: " + base + "/mcp",
     tokenText ? ("- Authorization: Bearer " + tokenText) : "- Authorization: Bearer <token>",

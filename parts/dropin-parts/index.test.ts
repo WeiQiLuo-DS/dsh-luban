@@ -328,7 +328,7 @@ describe("dropin-parts", () => {
       expect(pingRes.status).toBe(200);
       expect(await pingRes.json()).toMatchObject({
         ok: true,
-        service: "dsh-luban",
+        service: "dsh-exoskeleton",
         contractVersion: 2,
         lanPort: boundPort,
         lanListening: true,

@@ -758,7 +758,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(s2.candidateUrls).toEqual([]);
   });
 
-  it("responds to UDP DSH_LUBAN_FIND_HUB and discover_hub with dynamic lanPort and urls", async () => {
+  it("responds to UDP DSH_EXOSKELETON_FIND_HUB and discover_hub with dynamic lanPort and urls", async () => {
     const ws = makeTemp("wb-mob-udp-");
     const homeDir = makeTemp("wb-mob-udp-home-");
     const token = "tok_test_udp_responder";
@@ -810,10 +810,10 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       client.send(Buffer.from(payload, "utf8"), udpPort, "127.0.0.1");
     });
 
-    const r1 = await queryUdp("DSH_LUBAN_FIND_HUB");
+    const r1 = await queryUdp("DSH_EXOSKELETON_FIND_HUB");
     expect(r1).toMatchObject({
       ok: true,
-      service: "dsh-luban",
+      service: "dsh-exoskeleton",
       role: "desktop-hub",
       contractVersion: 2,
       lanPort: state.lanPort,
@@ -823,7 +823,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     const r2 = await queryUdp(JSON.stringify({ op: "discover_hub" }));
     expect(r2).toMatchObject({
       ok: true,
-      service: "dsh-luban",
+      service: "dsh-exoskeleton",
       role: "desktop-hub",
       contractVersion: 2,
       lanPort: state.lanPort,
@@ -971,7 +971,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     });
   });
 
-  it("responds to RFC 6762/6763 mDNS _dsh-luban._tcp.local. queries with SRV port and TXT records", async () => {
+  it("responds to RFC 6762/6763 mDNS _dsh-exoskeleton._tcp.local. queries with SRV port and TXT records", async () => {
     const ws = makeTemp("wb-mob-mdns-");
     const homeDir = makeTemp("wb-mob-mdns-home-");
     const token = "tok_test_mdns_123";
@@ -1047,7 +1047,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     }));
     await new Promise<void>((resolve) => client.bind(0, "127.0.0.1", () => resolve()));
 
-    // Build PTR query for _dsh-luban._tcp.local.
+    // Build PTR query for _dsh-exoskeleton._tcp.local.
     const hdr = Buffer.alloc(12);
     hdr.writeUInt16BE(0x1234, 0);
     hdr.writeUInt16BE(0x0000, 2); // QR=0 standard query
@@ -1055,7 +1055,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     const qTail = Buffer.alloc(4);
     qTail.writeUInt16BE(12, 0); // PTR
     qTail.writeUInt16BE(1, 2); // IN
-    const queryPkt = Buffer.concat([hdr, encodeQName("_dsh-luban._tcp.local."), qTail]);
+    const queryPkt = Buffer.concat([hdr, encodeQName("_dsh-exoskeleton._tcp.local."), qTail]);
 
     const respPkt = await new Promise<Buffer>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -1095,7 +1095,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       offset += rdlen;
     }
 
-    const ptrRec = records.find((r) => r.type === 12 && r.name === "_dsh-luban._tcp.local.");
+    const ptrRec = records.find((r) => r.type === 12 && r.name === "_dsh-exoskeleton._tcp.local.");
     expect(ptrRec).toBeDefined();
     const srvRec = records.find((r) => r.type === 33);
     expect(srvRec).toBeDefined();
@@ -1113,7 +1113,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     }
     expect(txtStrings).toEqual([
       "v=2",
-      "service=dsh-luban",
+      "service=dsh-exoskeleton",
       "path=/api/workbench-v2/remote",
       "mcp=/api/workbench-v2/remote/mcp",
       "skill=/api/workbench-v2/remote/skill.md",

@@ -115,7 +115,7 @@ function buildSections(ctx: {
       summary: "不用改宿主、不用重新编译：把 `.mjs`/`.ts` 或带 `# @wb-part` 头的 `.py` 丢进 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，工作台自动热长出工具、角色与路由。",
       steps: [
         "典型官方样板 `examples/parts/mobile-companion.mjs`：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」、直接访问 `/remote/mobile/*` 触发零点击懒挂载，或手动放进全局 `parts/` 目录。",
-        "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`；遇 `EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`）、UDP `:8954`（`DSH_LUBAN_FIND_HUB`）、mDNS `_dsh-luban._tcp.local.` 应答器与 `:8953` 反向引擎。",
+        "装入后免改内核立刻热挂载多工作区共享 `:8952` 多租户网关（`/remote/ping`、`/remote/mobile/{poll,result,artifact}`；遇 `EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`）、UDP `:8954`（`DSH_EXOSKELETON_FIND_HUB`）、mDNS `_dsh-exoskeleton._tcp.local.` 应答器与 `:8953` 反向引擎。",
         "自动发现与开放权限闭环：`POST /remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`（Tailscale `100.64.0.0/10` / 子网广播 / ADB `127.0.0.1:18953`）；`builtin: true` 核心角色及继承派生角色动态放行匹配工具，第三方单文件插件亦可通过 `roleToolGrants`（精确名或前缀 `*`）向指定角色零硬编码授权（`tools.deny` 红线永远不可绕过），同时支持 `skipQa: true` 角色如 `worker.errand`。",
         "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 工作台」开关里；删文件或停用即零残留退场（含关联 `RoleToolGrant` 自动注销）。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",

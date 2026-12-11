@@ -1,7 +1,7 @@
-# dsh-luban (Luban Workbench)
+# dsh-exoskeleton (DSH Exoskeleton Workbench)
 
 <p>
-  <a href="https://weiqiluo-hias.github.io/dsh-luban/"><strong>▶ Live Interactive Demo</strong></a> ·
+  <a href="https://weiqiluo-hias.github.io/dsh-exoskeleton/"><strong>▶ Live Interactive Demo</strong></a> ·
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><strong>English</strong></a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -11,13 +11,13 @@
   <a href="docs/HOST-SEAMS.md">Host Seams &amp; Self-Healing</a>
 </p>
 
-> **`dsh-luban` (Luban Workbench) is an open-source multi-agent collaboration workbench plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness)** (Windows / macOS / Linux, zero third-party runtime dependencies, powered by Node 24 shipped with DSH, with built-in mobile remote control once installed).
+> **`dsh-exoskeleton` (DSH Exoskeleton Workbench · short: `DSH-Exo`) is an open-source multi-agent collaboration workbench plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness)** (Windows / macOS / Linux, zero third-party runtime dependencies, powered by Node 24 shipped with DSH, with built-in mobile remote control once installed).
 >
-> It stays effectively invisible during everyday chat, and opens a non-occluding Right-Side Studio Dock plus 3-layer collaboration visuals on demand—coordinating frontier models as Coordinator & Black-Box QA with cost-effective DeepSeek workers backed by plain-text `.workbench/` disk truth.
+> **Core positioning: "An exoskeleton for small models, an external toolbox for frontier models — without locking anything down"** (**「小模型的支撑骨架，大模型的外挂工具箱」**). It stays effectively invisible during everyday chat, and opens a non-occluding Right-Side Studio Dock plus 3-layer collaboration visuals on demand—coordinating frontier models as Coordinator & Black-Box QA with cost-effective DeepSeek workers backed by plain-text `.workbench/` disk truth.
 
-![dsh-luban UI Preview](docs/assets/preview.png)
+![dsh-exoskeleton UI Preview](docs/assets/preview.png)
 
-*UI preview rendered from the real client bundle (`client/index.js`): left native chat stays unobstructed while the Right-Side Studio Dock splits Blueprint & Task Board with live neural link beams and holographic tactical cursors. Try clicking panels, the Formation Star-Map, and the About/Install modal in the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-luban/)**.*
+*UI preview rendered from the real client bundle (`client/index.js`): left native chat stays unobstructed while the Right-Side Studio Dock splits Blueprint & Task Board with live neural link beams and holographic tactical cursors. Try clicking panels, the Formation Star-Map, and the About/Install modal in the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**.*
 
 ---
 
@@ -32,28 +32,28 @@ Install **[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harne
 Send this prompt to DSH or any desktop AI coding assistant (`Claude Code`, `Antigravity`, `Codex`, etc.):
 
 ```text
-Install https://github.com/WeiQiLuo-HIAS/dsh-luban as a DeepSeek Harness (DSH) plugin on my machine, then run node scripts/wb.mjs doctor to verify all checks pass.
+Install https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton as a DeepSeek Harness (DSH) plugin on my machine, then run node scripts/wb.mjs doctor to verify all checks pass.
 ```
 
 ### Option 2: Install into Desktop or Web DSH (Zero-Build Out of the Box)
 
 Prebuilt kernel and client overlay artifacts (`dist/kernel.mjs`, `client/index.js`) ship directly in the repository:
 
-- **DSH Desktop (zero CLI, recommended)**: Open **Plugins → Add Plugin** in the DSH sidebar, paste `https://github.com/WeiQiLuo-HIAS/dsh-luban`, and click **Install**. *(Note: the `desktop` profile is exclusively managed by the Electron app, so avoid running `dsh plugin --profile desktop` in a terminal.)*
+- **DSH Desktop (zero CLI, recommended)**: Open **Plugins → Add Plugin** in the DSH sidebar, paste `https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton`, and click **Install**. *(Note: the `desktop` profile is exclusively managed by the Electron app, so avoid running `dsh plugin --profile desktop` in a terminal.)*
 - **DSH Web / CLI**:
 
 ```bash
-dsh plugin --profile web install WeiQiLuo-HIAS/dsh-luban
+dsh plugin --profile web install WeiQiLuo-HIAS/dsh-exoskeleton
 # Or clone locally first:
-git clone https://github.com/WeiQiLuo-HIAS/dsh-luban.git
-dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
+git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
+dsh plugin --profile web add /ABS/PATH/TO/dsh-exoskeleton
 ```
 
 - **Instant cross-model team & live off-peak gate setup**: Open **Settings → Workbench** in DSH to select Coordinator, Worker, Research, and Black-Box QA models from grouped provider dropdowns, and optionally enable the **Role-Aware Live Off-Peak Gate** (fetches DeepSeek pricing & statutory holidays live at runtime—zero hardcoded calendars—deferring peak-billed workers while letting ACP Coordinator/QA keep flowing, with `⚡ Urgent` per-ticket bypass). Click **「📋 复制 AI 检索引导词」** to have your active agent detect local ACP binaries and API key env-var names automatically.
 
 ### Preview the UI First
 
-- **Live Online Demo (desktop & mobile friendly)**: Visit **[https://weiqiluo-hias.github.io/dsh-luban/](https://weiqiluo-hias.github.io/dsh-luban/)** (loads the repository's real `client/index.js`, includes interactive dock split, Formation Star-Map, ticket mini-windows, and an **About & Install** guide).
+- **Live Online Demo (desktop & mobile friendly)**: Visit **[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/)** (loads the repository's real `client/index.js`, includes interactive dock split, Formation Star-Map, ticket mini-windows, and an **About & Install** guide).
 - **Early static concept sandbox**: [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) is an earlier floating-window prototype — **clone or download the repository first and double-click it locally in a browser** (clicking it on GitHub displays raw HTML source).
 
 ---
@@ -62,7 +62,7 @@ dsh plugin --profile web add /ABS/PATH/TO/dsh-luban
 
 A single AI chat window works great for quick questions, but falls apart on multi-file projects: decisions vanish across context compaction, parallel edits collide, and the same agent that wrote the code rubber-stamps its own work.
 
-**`dsh-luban`** (package / DSH plugin ID: `dsh-workbench-v2`) follows one core philosophy: **"Scaffolding for small models, a shortcut channel for frontier models — without locking anything down"** (**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**). Its core kernel keeps only **16 zero-coupling engineering parts**, **4 core built-in roles** (`coordinator`, `worker.dev`, `worker.research`, `qa.blackbox`), a **pure same-origin `/preview` sandbox** (with zero custom header threshold on local bridge routes), and **3 true guardrails** (process-kill approval gate, worker/QA human-interruption confinement, honest black-box QA verification), while preserving the **Role-Aware Live Off-Peak Gate** and **multi-cursor semicircle flocking** (`applyCursorFlocking`):
+**`dsh-exoskeleton`** (DSH Exoskeleton Workbench · `DSH-Exo`, package / DSH plugin ID: `dsh-workbench-v2`) follows one core philosophy: **"An exoskeleton for small models, an external toolbox for frontier models — without locking anything down"** (**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**). Its core kernel keeps only **16 zero-coupling engineering parts**, **4 core built-in roles** (`coordinator`, `worker.dev`, `worker.research`, `qa.blackbox`), a **pure same-origin `/preview` sandbox** (with zero custom header threshold on local bridge routes), and **3 true guardrails** (process-kill approval gate, worker/QA human-interruption confinement, honest black-box QA verification), while preserving the **Role-Aware Live Off-Peak Gate** and **multi-cursor semicircle flocking** (`applyCursorFlocking`):
 
 - **For everyday tasks**: Effectively invisible — **0 buttons** added to DSH's native topbar, sidebar, or composer, leaving only a single translucent bottom-right Drawer capsule.
 - **For complex projects**: Unfolds a non-occluding **Right-Side Studio Dock** (`🏔 Sandpit` / `📐 Blueprint` / `📋 Task Board` / `⚡ Live Stream`) plus 3-layer multi-agent telemetry—delegating tickets across physically confined Coordinator, isolated Workers, and independent Black-Box QA.
@@ -111,7 +111,7 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
   1. **Zero-click lazy activation / one-click hot install**: Click **「🧩 一键装入无线移动伴侣扩展零件」** inside **「📱 手机遥控」**, or simply hit any `/remote/mobile/*` route to trigger zero-click lazy seeding and hot-mount (or copy `examples/parts/mobile-companion.mjs` into `~/.dsh/workbench-v2/parts/` or `.workbench/parts/`).
   2. **Multi-workspace `:8952` Hub, `manifest` ingestion & open `wb_mobile`**: `dropin-parts` hot-mounts the **multi-workspace shared `:8952` multi-tenant Hub** (`GET /remote/ping` with `workspaceCount`, `POST /remote/mobile/{poll,result,artifact}`), **`wb_mobile` opened to `@coordinator` / `@worker.*` / `@qa.blackbox`**, and **`skipQa: true` `worker.errand`**. Pairing ingests `/companion/manifest` (`ops` / `savedRecipes` / `recentApps`) and surfaces `companionSummary` in `/state`, `wb_remote(guide)`, and `wb_orchestrator(status)`.
   3. **Cross-device closed loop (`includeScreenshot: true`, `POST /remote/mobile/artifact`, `急单：`, `草稿：`, `?sinceSeq=`)**: Calling `wb_mobile` with `registerPreview: true` automatically forwards `includeScreenshot: true` so phone photos/screenshots land straight in the same-origin Prototype Sandbox and wake tickets; remote commands support `急单：` (bypasses peak gate), `草稿：` (writes directly to Blueprint Scratchpad), and `GET /remote/state?sinceSeq=<n>`.
-  4. **📡 `:8953` + UDP `:8954` + mDNS `_dsh-luban._tcp.local.` Discovery & `:8952` Auto-Fallback**: If `:8952` hits `EADDRINUSE`, the Hub automatically falls back through `8955..8962 -> 0` and reports `lanFallbackFrom`; UDP `:8954` answers `DSH_LUBAN_FIND_HUB` alongside RFC 6762/6763 **mDNS `_dsh-luban._tcp.local.`** queries. `POST /remote/mobile/discover` returns a unified `{ found, phoneHost, pairError, devices }` contract supporting **Tailscale `100.64.0.0/10`**, real-netmask broadcast, **ADB loopback auto-discovery** (`127.0.0.1:18953`), and **DHCP IP self-healing**.
+  4. **📡 `:8953` + UDP `:8954` + mDNS `_dsh-exoskeleton._tcp.local.` Discovery & `:8952` Auto-Fallback**: If `:8952` hits `EADDRINUSE`, the Hub automatically falls back through `8955..8962 -> 0` and reports `lanFallbackFrom`; UDP `:8954` answers `DSH_EXOSKELETON_FIND_HUB` alongside RFC 6762/6763 **mDNS `_dsh-exoskeleton._tcp.local.`** queries. `POST /remote/mobile/discover` returns a unified `{ found, phoneHost, pairError, devices }` contract supporting **Tailscale `100.64.0.0/10`**, real-netmask broadcast, **ADB loopback auto-discovery** (`127.0.0.1:18953`), and **DHCP IP self-healing**.
   5. **📱 Zero-Dependency ES5 SVG QR Code (`37-a-qr-svg.js`) & `lanMobileUiUrl`**: `/remote/state` exposes `lanMobileUiUrl` (real LAN `/remote/ui`, never `127.0.0.1`), and the client renders pure ES5 ISO 18004 SVG QR codes for instant phone scanning into compatible mobile companions (such as **ShellMind**) or the built-in mobile web UI.
   - **Third-Party Domain Plugin Socket (`RoleToolGrant` + `/preview`)**: External domain plugins can declare exact tool names or prefix `*` grants via `DropinModule.roleToolGrants`, `chassis.registerRoleToolGrant`, or `config.roleToolGrants` to wire new tools into role confinement and the same-origin `/preview` sandbox with zero kernel hardcoding (while `tools.deny` red lines remain unbypassable). See [ChemSmith](https://github.com/WeiQiLuo-HIAS/chemsmith) as an external scientific plugin example.
 
@@ -166,14 +166,14 @@ Think of the workbench as a small engineering team backed by plain-text disk sta
 Only needed if modifying plugin source (Node.js ≥ 24):
 
 ```bash
-cd dsh-luban
+cd dsh-exoskeleton
 npm install
 npm run verify     # tsc --noEmit + check:parts + vitest run (29 suites / 394 tests) + esbuild bundle
 node scripts/wb.mjs doctor
 ```
 
 ```text
-dsh-luban/                       # package / DSH plugin ID: dsh-workbench-v2
+dsh-exoskeleton/                 # package / DSH plugin ID: dsh-workbench-v2
 ├── loader/                      # Immutable static proxy shell & workspace pool
 ├── core/                        # Thin chassis (5 contracts, timeline spine, E2E tests)
 ├── parts/                       # 16 zero-coupling standalone parts (<= 350 LOC each)
@@ -190,15 +190,15 @@ dsh-luban/                       # package / DSH plugin ID: dsh-workbench-v2
 ## FAQ
 
 - **Q: Why do I only see text/code when opening the GitHub URL on my phone?**  
-  **A:** GitHub repository pages host source code and documentation rather than a live web app. Open the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-luban/)** to explore the UI directly in desktop or mobile browsers.
+  **A:** GitHub repository pages host source code and documentation rather than a live web app. Open the **[Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/)** to explore the UI directly in desktop or mobile browsers.
 - **Q: Can I install this into the official mobile DeepSeek App or `chat.deepseek.com`?**  
-  **A:** **No.** Neither the mobile DeepSeek App nor the public web chat supports plugins or local filesystem access. `dsh-luban` installs inside desktop **[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness)**.
+  **A:** **No.** Neither the mobile DeepSeek App nor the public web chat supports plugins or local filesystem access. `dsh-exoskeleton` installs inside desktop **[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness)**.
 - **Q: Can I manage tasks from my phone after installing it on my PC?**  
-  **A:** **Yes.** Once DSH is running on your computer with `dsh-luban` enabled, use the built-in mobile remote web UI (`/api/workbench-v2/remote/ui`) or connect Webhook / `dsh-im` to monitor status, nudge workers, approve prototypes, or trigger coordinator reincarnation remotely.
+  **A:** **Yes.** Once DSH is running on your computer with `dsh-exoskeleton` enabled, use the built-in mobile remote web UI (`/api/workbench-v2/remote/ui`) or connect Webhook / `dsh-im` to monitor status, nudge workers, approve prototypes, or trigger coordinator reincarnation remotely.
 - **Q: Which AI should I send the one-sentence install prompt to?**  
   **A:** Send it to your desktop DSH or a desktop AI coding tool that can run commands on your PC (such as Claude Code, Antigravity, or Codex) — not a phone chat app.
 - **Q: Does this compete with Claude Code, Antigravity, or Codex?**  
-  **A:** Not at all — `dsh-luban` is a neutral cockpit and disk-state guardrail. Plug any frontier coding brain in as Coordinator or Black-Box QA via ACP or `client-bridge`, while routing parallel execution to cost-effective DeepSeek workers.
+  **A:** Not at all — `dsh-exoskeleton` (DSH Exoskeleton Workbench) is a neutral cockpit and disk-state guardrail. Plug any frontier coding brain in as Coordinator or Black-Box QA via ACP or `client-bridge`, while routing parallel execution to cost-effective DeepSeek workers.
 
 ---
 

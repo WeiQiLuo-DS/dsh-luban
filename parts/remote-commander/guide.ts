@@ -170,7 +170,7 @@ export function buildRemoteGuide(opts: {
       skill: `GET ${env.apiBase}/remote/skill.md（支持 ?token= / Bearer / 回环免密，输出动态工具清单与伴侣 manifest）`,
       mcp: `POST ${env.apiBase}/remote/mcp（Streamable HTTP JSON-RPC 2.0，支持 ?role=<roleId> 按 builtin 动态放行）`,
       state: `GET ${env.apiBase}/remote/state?sinceSeq=<n>（含 lanMobileUiUrl、companionSummary、manifest 与增量 seq 事件）`,
-      discover: `POST ${env.apiBase}/remote/mobile/discover（首次访问 /remote/mobile/* 自动懒挂载；支持 UDP :8954、mDNS _dsh-luban._tcp.local.、Tailscale、子网广播与 ADB）`,
+      discover: `POST ${env.apiBase}/remote/mobile/discover（首次访问 /remote/mobile/* 自动懒挂载；支持 UDP :8954、mDNS _dsh-exoskeleton._tcp.local.、Tailscale、子网广播与 ADB）`,
       artifact: `POST ${env.apiBase}/remote/mobile/artifact（支持手机实拍/截图落盘、wb_mobile registerPreview 自动透传 includeScreenshot 入 /preview）`,
       auth: "本机回环请求直接放行（无需额外 X-Workbench-* 自定义头，有浏览器 Origin 时校验同源）；跨设备带 `Authorization: Bearer <token>` 或 `?token=`（/remote/skill.md & /remote/mcp）",
       body: { channel: "string", senderId: "string", text: "进度 | 1 | 新建：xxx | 急单：xxx（豁免峰谷） | 草稿：xxx（落蓝图草稿本） | 暂停 | 继续 | 重启 | 主控转生", idempotencyKey: "optional string" },
@@ -196,7 +196,7 @@ export function buildRemoteGuide(opts: {
       fitFor: "想让电脑和手机副屏双向闭环（@coordinator/@worker/@qa 动态放行 wb_mobile、实拍 includeScreenshot 直达沙盘、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「📋 复制 AI 接入引导卡」获取 /remote/skill.md 与 /remote/mcp，或点「🧩 一键装入无线移动伴侣扩展零件」（访问 /remote/mobile/* 也会自动零点击懒挂载）",
-        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954、mDNS _dsh-luban._tcp.local.、:8953 反向引擎、wb_mobile 与 worker.errand",
+        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954、mDNS _dsh-exoskeleton._tcp.local.、:8953 反向引擎、wb_mobile 与 worker.errand",
         "点「🔍 扫描局域网手机」走统一 /remote/mobile/discover（found/phoneHost/pairError/devices），自动串联 UDP、mDNS、Tailscale 100.64.0.0/10、ADB 回环（127.0.0.1:18953）与 DHCP 换 IP 自愈",
       ],
     },

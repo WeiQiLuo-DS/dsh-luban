@@ -17,7 +17,7 @@ const DEFAULT_COMPANION_PORT = 8953;
 const DISCOVER_UDP_PORT = 8954;
 const MDNS_PORT = 5353;
 const MDNS_MULTICAST_ADDR = "224.0.0.251";
-const MDNS_SERVICE_TYPE = "_dsh-luban._tcp.local.";
+const MDNS_SERVICE_TYPE = "_dsh-exoskeleton._tcp.local.";
 const MDNS_META_QUERY = "_services._dns-sd._udp.local.";
 const FALLBACK_LAN_PORTS = [8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962, 0];
 const OUTBOX_MAX_PROCESSED = 256;
@@ -112,7 +112,7 @@ async function openHubUdpResponder(hub, port) {
       if (!hub.listening || hub.port <= 0) return;
       if (!isPrivateOrLoopbackPeer(rinfo?.address)) return;
       const raw = msg.toString("utf8").trim();
-      let isFindHub = raw === "DSH_LUBAN_FIND_HUB";
+      let isFindHub = raw === "DSH_EXOSKELETON_FIND_HUB";
       if (!isFindHub && raw.startsWith("{")) {
         try {
           const parsed = JSON.parse(raw);
@@ -122,7 +122,7 @@ async function openHubUdpResponder(hub, port) {
       if (!isFindHub) return;
       const reply = Buffer.from(JSON.stringify({
         ok: true,
-        service: "dsh-luban",
+        service: "dsh-exoskeleton",
         role: "desktop-hub",
         contractVersion: 2,
         hostname: hostname(),
@@ -247,15 +247,15 @@ function buildMdnsResponsePacket(msg, hubPort) {
   }
   if (questions.length === 0) return null;
 
-  const rawHost = String(hostname() || "dsh-luban")
+  const rawHost = String(hostname() || "dsh-exoskeleton")
     .replace(/\.local\.?$/i, "")
     .replace(/[^a-zA-Z0-9-]/g, "-")
-    .replace(/^-+|-+$/g, "") || "dsh-luban";
+    .replace(/^-+|-+$/g, "") || "dsh-exoskeleton";
   const hostFqdn = `${rawHost.slice(0, 63)}.local.`;
   const instanceFqdn = `${rawHost.slice(0, 48)}.${MDNS_SERVICE_TYPE}`;
   const txtRdata = encodeDnsTxtRdata([
     "v=2",
-    "service=dsh-luban",
+    "service=dsh-exoskeleton",
     "path=/api/workbench-v2/remote",
     "mcp=/api/workbench-v2/remote/mcp",
     "skill=/api/workbench-v2/remote/skill.md",
@@ -465,7 +465,7 @@ function createHubHttpServer(hub) {
       }
       sendJson(res, 200, {
         ok: true,
-        service: "dsh-luban",
+        service: "dsh-exoskeleton",
         contractVersion: 2,
         hostname: hostname(),
         lanPort: hub.port,
@@ -1347,7 +1347,7 @@ export default {
         sock.bind(0, () => {
           if (finished) return;
           try { sock.setBroadcast(true); } catch { /* ignore */ }
-          const packet = Buffer.from("DSH_LUBAN_DISCOVER", "utf8");
+          const packet = Buffer.from("DSH_EXOSKELETON_DISCOVER", "utf8");
           for (const addr of targets) {
             try { sock.send(packet, discoverPort, addr); } catch { /* ignore */ }
           }
@@ -1553,15 +1553,15 @@ export default {
         let pairRes;
         try {
           const lanPort = activeLanPort();
-          const lubanUrls = computeCandidateUrls(lanPort);
+          const hubUrls = computeCandidateUrls(lanPort);
           pairRes = await requestCompanionJson(normalizedHost, "POST", "/companion/pair", {
             token: snap.token,
             body: {
               pairingCode: code,
-              lubanUrl: lubanUrls[0] || "",
-              lubanUrls,
+              hubUrl: hubUrls[0] || "",
+              hubUrls,
               lanPort,
-              lubanToken: snap.token,
+              hubToken: snap.token,
               desktopName: hostname(),
             },
             timeoutMs: 3000,
@@ -1996,7 +1996,7 @@ export default {
       if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "仅允许局域网或热点私有网段探测。" }); return; }
       sendJson(res, 200, {
         ok: true,
-        service: "dsh-luban",
+        service: "dsh-exoskeleton",
         contractVersion: 2,
         hostname: hostname(),
         lanPort: activeLanPort(),

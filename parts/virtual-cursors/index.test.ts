@@ -3850,9 +3850,9 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     for (const vec of [
       "http://1.2.3.4",
       "http://192.168.1.5:8955/ui?token=abc123",
-      `https://luban.local/${"a".repeat(95)}`,
-      `https://luban.local/${"b".repeat(125)}`,
-      `https://luban.local/${"c".repeat(235)}`,
+      `https://dsh-exo.test/${"a".repeat(94)}`,
+      `https://dsh-exo.test/${"b".repeat(124)}`,
+      `https://dsh-exo.test/${"c".repeat(234)}`,
     ]) {
       expect(decodeAndVerifyQr(qrApi.encodeQrMatrix(vec))).toBe(vec);
     }

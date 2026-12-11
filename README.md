@@ -1,7 +1,7 @@
-# dsh-luban（鲁班工作台）
+# dsh-exoskeleton（DSH 外骨骼工作台）
 
 <p>
-  <a href="https://weiqiluo-hias.github.io/dsh-luban/"><strong>▶ 在线交互体验</strong></a> ·
+  <a href="https://weiqiluo-hias.github.io/dsh-exoskeleton/"><strong>▶ 在线交互体验</strong></a> ·
   <a href="README.md"><strong>简体中文</strong></a> ·
   <a href="README.en.md">English</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -11,13 +11,13 @@
   <a href="docs/HOST-SEAMS.md">宿主焊点与自愈</a>
 </p>
 
-> **`dsh-luban`（鲁班工作台）是装在电脑端 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 上的开源多 Agent 协作工作台插件**（支持 Windows / macOS / Linux，零第三方运行时依赖，仅使用 DSH 自带的 Node 24；装好后也支持用手机远程遥控电脑干活）。
+> **`dsh-exoskeleton`（DSH 外骨骼工作台 · 简称「外骨骼 / DSH-Exo」）是装在电脑端 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 上的开源多 Agent 协作工作台插件**（支持 Windows / macOS / Linux，零第三方运行时依赖，仅使用 DSH 自带的 Node 24；装好后也支持用手机远程遥控电脑干活）。
 >
-> **核心定位：「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——日常聊天只在右下角留一枚小胶囊；遇到复杂工程，就在右侧展开不遮挡对话流的灵动停靠坞与编队星图，给便宜快速的小模型套上隔离沙盒与黑盒 QA 脚手架，同时给强模型留足自由同源沙盘、一行 `curl` 极简桥接与热插拔扩展通道。
+> **核心定位：「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**——日常聊天只在右下角留一枚小胶囊；遇到复杂工程，就在右侧展开不遮挡对话流的灵动停靠坞与编队星图，给便宜快速的小模型套上隔离沙盒与黑盒 QA 支撑骨架，同时给强模型留足自由同源沙盘、一行 `curl` 极简桥接与热插拔外挂工具箱通道。
 
-![dsh-luban 界面预览](docs/assets/preview.png)
+![dsh-exoskeleton 界面预览](docs/assets/preview.png)
 
-*界面预览（基于真实前端包渲染）：左侧保持原生对话流，右侧灵动停靠坞同屏展示活蓝图、任务看板、神经关联光束与全息战术光标。想直接在浏览器点着体验（含手机端适配与「关于与安装」卡片），请打开 **[在线交互体验页](https://weiqiluo-hias.github.io/dsh-luban/)**。*
+*界面预览（基于真实前端包渲染）：左侧保持原生对话流，右侧灵动停靠坞同屏展示活蓝图、任务看板、神经关联光束与全息战术光标。想直接在浏览器点着体验（含手机端适配与「关于与安装」卡片），请打开 **[在线交互体验页](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**。*
 
 ---
 
@@ -32,20 +32,20 @@
 如果你电脑上已经装好 DSH（或任意电脑端 AI 编程工具，如 Claude Code、Antigravity、Codex 等），直接把下面这句话发给它：
 
 ```text
-帮我把 https://github.com/WeiQiLuo-HIAS/dsh-luban 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。
+帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成 DeepSeek Harness (DSH) 插件，装完后帮我运行 node scripts/wb.mjs doctor 检查是否全部 PASS。
 ```
 
 ### 方式 2 · 安装到电脑端 DSH（桌面版直粘 / Web CLI 两行）
 
 仓库已随附稳定的预编译内核与前端包（`dist/kernel.mjs`、`client/index.js`），无需安装构建依赖即可开箱使用：
 
-- **DSH 桌面端（无需命令行，推荐）**：打开 DSH 侧栏 **「插件 → 添加插件」**，直接粘贴 `https://github.com/WeiQiLuo-HIAS/dsh-luban` 并点击 **安装**（或已在内置市场刷新后搜 `WeiQiLuo-HIAS/dsh-luban` 一键安装）。*注：`desktop` profile 由桌面端独占，请勿在命令行跑 `dsh plugin --profile desktop`。*
+- **DSH 桌面端（无需命令行，推荐）**：打开 DSH 侧栏 **「插件 → 添加插件」**，直接粘贴 `https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton` 并点击 **安装**（或已在内置市场刷新后搜 `WeiQiLuo-HIAS/dsh-exoskeleton` 一键安装）。*注：`desktop` profile 由桌面端独占，请勿在命令行跑 `dsh plugin --profile desktop`。*
 - **DSH Web 端 / CLI**：
 
 ```bash
-dsh plugin --profile web install WeiQiLuo-HIAS/dsh-luban
+dsh plugin --profile web install WeiQiLuo-HIAS/dsh-exoskeleton
 # 或先克隆本地再挂载：
-git clone https://github.com/WeiQiLuo-HIAS/dsh-luban.git
+git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
 dsh plugin --profile web add <本仓库本地路径>
 ```
 
@@ -53,7 +53,7 @@ dsh plugin --profile web add <本仓库本地路径>
 
 ### 先看界面再决定
 
-- **在线直接试玩（桌面 / 手机都能打开）**：访问 **[https://weiqiluo-hias.github.io/dsh-luban/](https://weiqiluo-hias.github.io/dsh-luban/)**，直接加载仓库真实前端界面，支持切换「双栏协作」「编队星图」、体验工单小窗与「✨ 演练流转」，右上角点击 **「关于与安装」** 随时查看说明。
+- **在线直接试玩（桌面 / 手机都能打开）**：访问 **[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**，直接加载仓库真实前端界面，支持切换「双栏协作」「编队星图」、体验工单小窗与「✨ 演练流转」，右上角点击 **「关于与安装」** 随时查看说明。
 - **早期历史原型（本地打开）**：仓库内的 [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) 是早期独立浮窗设计原型，**请克隆或下载仓库后在本地双击用浏览器打开**（在 GitHub 网页直接点击会看到 HTML 源码）。
 
 ---
@@ -62,12 +62,12 @@ dsh plugin --profile web add <本仓库本地路径>
 
 平时用 AI 聊天做简单问答很顺，但一开始做完整项目（多模块软件、一套实验数据、带界面的工具），单窗口很快就乱：需求聊着聊着忘了、多个改动互相覆盖、AI 改完自己说「好了」结果一跑就崩。
 
-**`dsh-luban`**（内部包名 / DSH 插件 ID：`dsh-workbench-v2`）的核心设计哲学是：**「小模型的脚手架，大模型的省事儿通道，不限死任何东西」**——内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（取消多余 Header 前置门槛）与 **3 条真底线**（防误杀人类审批、物理禁弹窗打扰人类、黑盒 QA 零放水），同时完整保留**角色级实时峰谷工单闸门**与**多光标半圆扇形防叠编队**，把体验拆成两副面孔：
+**`dsh-exoskeleton`**（DSH 外骨骼工作台 · 简称「外骨骼 / DSH-Exo」，内部包名 / DSH 插件 ID：`dsh-workbench-v2`）的核心设计哲学是：**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**——内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（取消多余 Header 前置门槛）与 **3 条真底线**（防误杀人类审批、物理禁弹窗打扰人类、黑盒 QA 零放水），同时完整保留**角色级实时峰谷工单闸门**与**多光标半圆扇形防叠编队**，把体验拆成两副面孔：
 
 - **日常小事**：界面上几乎隐形——DSH 原生顶栏、侧栏、输入框**一个按钮都不加**，只在右下角留一枚半透明「🧰 工作台」胶囊。
 - **复杂工程**：工作台按对话需要，在右侧展开不遮挡主对话流的**灵动停靠坞**与 **3 层协作可视化**（活蓝图、任务看板、原型沙盘、编队星图与全息战术光标），并把工程拆成互不覆盖的切片工单交给分工明确的代理团队。
 
-它为什么能让强大脑与便宜快速的 Flash 模型稳定配合？因为**给小模型提供物理能力封闭与黑盒验收脚手架，同时给大模型留足自由同源 `/preview` 与热插拔零件通道，不限死任何扩展空间**。
+它为什么能让强大脑与便宜快速的 Flash 模型稳定配合？因为**给小模型提供物理能力封闭与黑盒验收支撑骨架，同时给大模型留足自由同源 `/preview` 与热插拔外挂工具箱通道，不限死任何扩展空间**。
 
 ## 六大设计原则
 
@@ -82,11 +82,11 @@ dsh plugin --profile web add <本仓库本地路径>
 
 ## 一、活体工程导览：这个仓库自己就是教科书
 
-我们用 `dsh-luban`（内部包名 `dsh-workbench-v2`）自己建了自己。所以整个建设过程**原样冻结在仓库里**，把仓库克隆下来、在 DSH 里打开这个工程目录，就能亲眼看到它是怎么从零长出来的。
+我们用 `dsh-exoskeleton`（内部包名 `dsh-workbench-v2`）自己建了自己。所以整个建设过程**原样冻结在仓库里**，把仓库克隆下来、在 DSH 里打开这个工程目录，就能亲眼看到它是怎么从零长出来的。
 
 | 你想看什么 | 打开哪里 | 你会看到 |
 |---|---|---|
-| 在线前端交互体验 | [GitHub Pages 在线预览](https://weiqiluo-hias.github.io/dsh-luban/) | 直接基于 `client/index.js` 运行的右侧停靠坞、编队星图、神经光束与工单小窗 |
+| 在线前端交互体验 | [GitHub Pages 在线预览](https://weiqiluo-hias.github.io/dsh-exoskeleton/) | 直接基于 `client/index.js` 运行的右侧停靠坞、编队星图、神经光束与工单小窗 |
 | 完整设计真值 | `.workbench/blueprint.json`（**6 章 20 节**） | 从 6 条总纲红线逐层拆到 20 个小节，含真实甲方原话批注 |
 | 真实切片工单 | `.workbench/tickets/done/`（T-0001 … 逐张排列） | 每张工单的正文、`usage-guide.md` 使用说明、`review.md` 黑盒验收长文 |
 | 早期历史原型 | [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html) | 早期独立浮窗概念原型（请克隆或下载后在本地双击用浏览器打开） |
@@ -157,7 +157,7 @@ wb_ticket  action: "quick"
 1. **零点击懒挂载 / 一键热装入**：在「📱 手机遥控」点 **「🧩 一键装入无线移动伴侣扩展零件」**，或首次请求任意 `/remote/mobile/*` 路由时由前缀代理零点击自动播种并热挂载（也可手动复制到 `~/.dsh/workbench-v2/parts/mobile-companion.mjs`）。
 2. **免重启长出多租户网关、自描述协议与开放工具**：`dropin-parts` 热加载后，免改内核长出**多工作区共享 `:8952` 多租户网关**（`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `coordinator` / `worker` / `qa` 全开放的 `wb_mobile` 工具**、以及 **`skipQa: true` 的 `worker.errand`（外勤轻骑）角色**；同时内置 **`GET /remote/skill.md`**（支持 `?token=` / `Bearer` / 回环免密）与 **Streamable HTTP `POST /remote/mcp`**，点 **「📋 复制 AI 接入引导卡」** 即可把自描述说明书、MCP 地址与伴侣能力清单一键交给任意 AI 客户端。
 3. **伴侣 `manifest` 吸收与跨端实拍直达沙盘**：配对时自动吸收 `/companion/manifest` 并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 透出 `companionSummary` 与 `manifest`（`ops` / `savedRecipes` / `recentApps`）；调用 `wb_mobile` 传入 `registerPreview: true` 时自动透传 `includeScreenshot: true`，将手机端实拍图直接落盘注册到同源 **原型沙盘** 并唤醒工单；同时支持 **`急单：xxx`**（豁免峰谷）、**`草稿：xxx`**（直落草稿本）与 **`GET /remote/state?sinceSeq=<n>`**。
-4. **📡 `:8953` + UDP `:8954` + mDNS `_dsh-luban._tcp.local.` 自动发现与 `:8952` 顺延**：当 `:8952` 遇到 `EADDRINUSE` 端口占用时自动顺延 `8955..8962 -> 0` 并报告 `lanFallbackFrom`；UDP `:8954` 应答 `DSH_LUBAN_FIND_HUB` 且同步开启 RFC 6762/6763 **mDNS `_dsh-luban._tcp.local.`** 应答器；点 **「🔍 扫描局域网手机」**（`POST /remote/mobile/discover` 统一返回 `found` / `phoneHost` / `pairError` / `devices`）支持 **Tailscale `100.64.0.0/10`**、真实子网掩码广播、**ADB 回环隧道**（`127.0.0.1:18953`）与 **DHCP 换 IP 自愈**。
+4. **📡 `:8953` + UDP `:8954` + mDNS `_dsh-exoskeleton._tcp.local.` 自动发现与 `:8952` 顺延**：当 `:8952` 遇到 `EADDRINUSE` 端口占用时自动顺延 `8955..8962 -> 0` 并报告 `lanFallbackFrom`；UDP `:8954` 应答 `DSH_EXOSKELETON_FIND_HUB` 且同步开启 RFC 6762/6763 **mDNS `_dsh-exoskeleton._tcp.local.`** 应答器；点 **「🔍 扫描局域网手机」**（`POST /remote/mobile/discover` 统一返回 `found` / `phoneHost` / `pairError` / `devices`）支持 **Tailscale `100.64.0.0/10`**、真实子网掩码广播、**ADB 回环隧道**（`127.0.0.1:18953`）与 **DHCP 换 IP 自愈**。
 5. **📱 零依赖纯 ES5 SVG 二维码直连 + `lanMobileUiUrl`**：前端内置纯 ES5 ISO 18004 SVG 二维码生成器（`37-a-qr-svg.js`），直接对 `candidateUrls` 与 `/remote/state` 暴露的 `lanMobileUiUrl`（真实局域网 `/remote/ui`）生成高清矢量二维码，手机扫码即连兼容伴侣客户端或自带遥控网页。
 6. **🔌 零硬编码 `RoleToolGrant` + `/preview` 第三方领域插件生态**：任何第三方领域插件（例如计算化学/科研工具集或自定义 MCP 服务器）只需通过单文件外挂的 `roleToolGrants`（或 `chassis.registerRoleToolGrant` / `config.roleToolGrants`）声明精确工具名或前缀 `*` 授权，即可在不改内核任何代码的前提下接入各角色权限与 `/preview` 同源沙盘（`tools.deny` 红线永远不可绕过）。外部科研插件参考示例：[ChemSmith](https://github.com/WeiQiLuo-HIAS/chemsmith)。
 
@@ -180,7 +180,7 @@ wb_ticket  action: "quick"
 
 ## 三、跨端与远程互联：自由跨模型配队
 
-`dsh-luban` 不绑死单一模型厂商：你可以把强模型请上主控与独立黑盒 QA 座位，把高频并发施工交给便宜快速的 DeepSeek Flash，全部在 **设置 → 工作台 → 角色模型分工** 里按渠道分组勾选。
+`dsh-exoskeleton` 不绑死单一模型厂商：你可以把强模型请上主控与独立黑盒 QA 座位，把高频并发施工交给便宜快速的 DeepSeek Flash，全部在 **设置 → 工作台 → 角色模型分工** 里按渠道分组勾选。
 
 ### ① 内接模式：把本机外部强模型接成主控 / QA（ACP，免海外 API）
 
@@ -205,7 +205,7 @@ node scripts/wb.mjs doctor                       # 宿主 7 大焊点体检
 ### ③ 手机远程遥控（自描述网关 + `mobile-companion.mjs` 无线伴侣生态）
 
 - **极简核心远程网关与自描述 MCP（`remote-commander`）**：内置 `POST /api/workbench-v2/remote/command`、`GET /remote/state?sinceSeq=<n>`、`remote.notify`（SSE / 可选 HMAC Webhook）、免插件网页 `GET /api/workbench-v2/remote/ui`、`wb_remote(action:"guide")`（对接 `dsh-im`），以及 **`GET /remote/skill.md`**（`?token=` / Bearer / 回环免密）+ **Streamable HTTP `POST /remote/mcp`** + UI 一键 **「📋 复制 AI 接入引导卡」**；对着未绑定主控的新工程发远程需求时自动拉起主控会话并转达。
-- **热插拔无线伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：支持点击安装或访问 `/remote/mobile/*` **零点击懒挂载**，免改内核热长出 `:8952` 局域网/热点 HTTP 网关（`GET /remote/ping`、`POST /remote/mobile/{poll,result,artifact}`）、**`:8953` + UDP `:8954` + mDNS `_dsh-luban._tcp.local.` 免防火墙主动发现与双向反连协议**、`manifest` 吸收与 `companionSummary` 透出、`wb_mobile` 工具（对 `@coordinator` / `@worker.*` / `@qa.blackbox` 动态放行，且 `registerPreview: true` 自动透传 `includeScreenshot: true`）与 `skipQa: true` 的 `worker.errand` 外勤角色。
+- **热插拔无线伴侣零件 [`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)**：支持点击安装或访问 `/remote/mobile/*` **零点击懒挂载**，免改内核热长出 `:8952` 局域网/热点 HTTP 网关（`GET /remote/ping`、`POST /remote/mobile/{poll,result,artifact}`）、**`:8953` + UDP `:8954` + mDNS `_dsh-exoskeleton._tcp.local.` 免防火墙主动发现与双向反连协议**、`manifest` 吸收与 `companionSummary` 透出、`wb_mobile` 工具（对 `@coordinator` / `@worker.*` / `@qa.blackbox` 动态放行，且 `registerPreview: true` 自动透传 `includeScreenshot: true`）与 `skipQa: true` 的 `worker.errand` 外勤角色。
 
 ## 四、16 个零耦合零件
 
@@ -242,7 +242,7 @@ node scripts/wb.mjs doctor                       # 宿主 7 大焊点体检
 ## 六、仓库结构与二次开发
 
 ```text
-dsh-luban/                       # 内部包名 / DSH 插件 ID：dsh-workbench-v2
+dsh-exoskeleton/                 # 内部包名 / DSH 插件 ID：dsh-workbench-v2
 ├── loader/                      # 静态保护壳（工具代理注册、工作区内核池、热换芯与回滚）
 ├── core/                        # 极薄底板（5 大正交契约、时间轴与全链路 E2E）
 ├── parts/                       # 16 个零横向耦合独立零件（非测试源码均 <= 350 行）
@@ -257,7 +257,7 @@ dsh-luban/                       # 内部包名 / DSH 插件 ID：dsh-workbench-
 只有在**修改了插件源码**之后才需要本地构建与全量回归（需 Node.js ≥ 24）：
 
 ```bash
-cd dsh-luban
+cd dsh-exoskeleton
 npm install
 npm run verify     # 类型检查 + 16 零件零耦合/350行门禁 + 29套/394个单测 + 打包
 ```
@@ -276,15 +276,15 @@ node scripts/wb.mjs doctor --json   # 机读 JSON（存在 FAIL 时退出码为 
 ## 常见问题（Q&A）
 
 - **Q：为什么在手机上点开 GitHub 链接只有文字介绍，看不到使用界面？**  
-  **A**：GitHub 仓库页本身就是放源码和说明书的站点，不是运行软件的网页。如果你想先看看界面长什么样、点点看板和编队星图，请直接打开 **[在线交互体验页](https://weiqiluo-hias.github.io/dsh-luban/)**。
+  **A**：GitHub 仓库页本身就是放源码和说明书的站点，不是运行软件的网页。如果你想先看看界面长什么样、点点看板和编队星图，请直接打开 **[在线交互体验页](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**。
 - **Q：我手机上下载的那个官方 DeepSeek App（或者网页版 `chat.deepseek.com`）能装这个插件吗？**  
-  **A**：**不能。** 手机官方 DeepSeek App 和公开网页版都不开放第三方插件接口，也无法读写你电脑上的项目文件。`dsh-luban` 需要装在电脑端运行的开源宿主 **[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)** 里。
+  **A**：**不能。** 手机官方 DeepSeek App 和公开网页版都不开放第三方插件接口，也无法读写你电脑上的项目文件。`dsh-exoskeleton` 需要装在电脑端运行的开源宿主 **[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)** 里。
 - **Q：那出门不在电脑前的时候，手机还能用来干什么？**  
-  **A**：电脑端 DSH 装好 `dsh-luban` 后，你可以用内置的 **「手机遥控与远程通知」**（免插件网页 `/api/workbench-v2/remote/ui` 或通过 `dsh-im` / Webhook 接进常用聊天软件），在手机上随时给电脑上的开发团队发任务、收进度通知、拍板审核甚至触发 `主控转生`。
+  **A**：电脑端 DSH 装好 `dsh-exoskeleton` 后，你可以用内置的 **「手机遥控与远程通知」**（免插件网页 `/api/workbench-v2/remote/ui` 或通过 `dsh-im` / Webhook 接进常用聊天软件），在手机上随时给电脑上的开发团队发任务、收进度通知、拍板审核甚至触发 `主控转生`。
 - **Q：「把 GitHub 链接发给 AI 帮你装」是发给哪个 AI？**  
   **A**：发给你**电脑上**的 DSH，或者电脑端能操作本机终端与目录的 AI 编程助手（如 Claude Code、Antigravity、Codex 等）。不要发给无法操作你电脑硬盘的手机聊天 App。
 - **Q：这套工作台和 Claude Code / Antigravity / Codex 是竞争关系吗？**  
-  **A**：不是。`dsh-luban` 做的是中立的多模型驾驶舱与纯文本磁盘护栏：你可以直接把它们通过 ACP 或 **`🔌 跨端大脑触手`** 请进来当主控大脑或独立黑盒 QA，底层再搭配高性价比的 DeepSeek 执行代理并发写代码与跑实验。
+  **A**：不是。`dsh-exoskeleton`（外骨骼 / DSH-Exo）做的是中立的多模型驾驶舱与纯文本磁盘护栏：你可以直接把它们通过 ACP 或 **`🔌 跨端大脑触手`** 请进来当主控大脑或独立黑盒 QA，底层再搭配高性价比的 DeepSeek 执行代理并发写代码与跑实验。
 
 ## 八、灵感与致谢
 
